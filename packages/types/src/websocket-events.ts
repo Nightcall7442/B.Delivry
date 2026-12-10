@@ -2,7 +2,7 @@
  * websocket-events types / DTOs.
  */
 import type { HaggleDto } from './haggle.js';
-import type { ChatMessageDto } from './order.js';
+import type { ChatMessageDto, SubstitutionAskDto } from './order.js';
 import type { OrderStatus, PaymentStatus } from '@bazar/constants';
 import type { Id, IsoDateTime, LatLngDto } from './common.js';
 import type { DeliveryOfferDto } from './delivery.js';
@@ -18,7 +18,9 @@ export const WS_EVENT = {
   ORDER_REPRICED: 'order.repriced',
   /** A chat line for the order's thread. */
   ORDER_MESSAGE: 'order.message',
-  /** The vendor answered a discount request. */
+  /** The courier asked about a line the stall did not have, or the question was answered. */
+  ORDER_SUBSTITUTION: 'order.substitution',
+  /** The desk answered a discount request for the stall. */
   HAGGLE_ANSWERED: 'haggle.answered',
   COURIER_LOCATION: 'courier.location',
   DELIVERY_OFFER: 'delivery.offer',
@@ -67,6 +69,8 @@ export interface ServerEvents {
   [WS_EVENT.ORDER_PAYMENT_UPDATED]: { orderId: Id | null; paymentStatus: PaymentStatus };
   [WS_EVENT.ORDER_REPRICED]: { orderId: Id; previousTotal: number; total: number };
   [WS_EVENT.ORDER_MESSAGE]: ChatMessageDto;
+  /** The whole question as it stands now: open (answer null) or settled. */
+  [WS_EVENT.ORDER_SUBSTITUTION]: SubstitutionAskDto & { orderId: Id };
   [WS_EVENT.HAGGLE_ANSWERED]: HaggleDto;
   [WS_EVENT.COURIER_LOCATION]: CourierLocationEvent;
   [WS_EVENT.DELIVERY_OFFER]: DeliveryOfferDto;

@@ -53,3 +53,19 @@ export function boughtSoFar(item: { quantity: unknown; actualQuantity?: unknown 
     ? Number(item.quantity)
     : Number(item.actualQuantity);
 }
+
+/**
+ * The most the customer agreed to pay, once weighed goods come out heavier: the checkout total and
+ * their chosen share of the weighed lines on top. Counted goods cannot come out above what was
+ * ordered, so they add nothing. Rounded up: the limit never falls a tiyin short of the promise.
+ */
+export function billLimit(
+  total: number,
+  lines: readonly { unit: ProductUnit; total: number }[],
+  overrunPercent: number,
+): number {
+  const weighed = lines
+    .filter((line) => WEIGHTED_UNITS.includes(line.unit))
+    .reduce((sum, line) => sum + line.total, 0);
+  return total + Math.ceil((weighed * overrunPercent) / 100);
+}

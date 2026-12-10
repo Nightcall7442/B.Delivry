@@ -7,15 +7,21 @@ import {
   PERMISSION,
   REVIEW_FALLBACK,
   SENSORS,
+  SUBSTITUTIONS,
+  SUBSTITUTION_ANSWER,
   type AutomationMode,
   type PaymentMethod,
+  type ReviewFallback,
+  type SubstitutionAnswer,
 } from '@bazar/constants';
+import { parsePriceInput, priceInputText, type InputResult } from '@bazar/storefront';
 import type {
   AutomationDecisionDto,
   AutomationPolicyDto,
   AutomationStatsDto,
   OrderConfirmPolicy,
   SensorsPolicy,
+  SubstitutionsPolicy,
 } from '@bazar/types';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
@@ -28,7 +34,8 @@ import {
   describeReason,
   reasonTitle,
 } from '@/features/automation';
-import { api } from '@/lib/api';
+import { when } from '@/features/labels';
+import { api, apiErrorText } from '@/lib/api';
 
 const METHOD_LABEL: Record<PaymentMethod, string> = {
   CASH: 'Наличные',
@@ -41,9 +48,142 @@ const METHOD_LABEL: Record<PaymentMethod, string> = {
 const percent = (value: number | null) => (value === null ? '—' : `${Math.round(value * 100)}%`);
 const minutes = (seconds: number | null) =>
   seconds === null ? '—' : seconds < 60 ? `${seconds} с` : `${Math.round(seconds / 60)} мин`;
-/** Sum on screen, tiyin on the wire. */
-const toSum = (minor: number | null) => (minor === null ? '' : String(Math.round(minor / 100)));
-const fromSum = (text: string) => (text.trim() === '' ? null : Math.round(Number(text) * 100));
+
+/** Lines above this the API refuses to set as a limit. */
+const MAX_ITEMS_LIMIT = 500;
+
+/**
+ * A whole number as typed. The text is kept as it is while the desk types (no clamping under the
+ * cursor); this runs on blur and on save. Empty is `null` — «без ограничения» — where the rule
+ * allows it.
+ */
+function parseWhole(
+  text: string,
+  min: number,
+  max: number,
+  optional: boolean,
+): InputResult<number | null> {
+  const cleaned = text.replace(/[\s  ]/g, '');
+  if (cleaned === '') {
+    return optional ? { ok: true, value: null } : { ok: false, error: 'Впишите число' };
+  }
+  if (!/^\d+$/.test(cleaned)) return { ok: false, error: 'Целое число, без дробей' };
+  const value = Number(cleaned);
+  if (value < min || value > max) return { ok: false, error: `От ${min} до ${max}` };
+  return { ok: true, value };
+}
+
+/** A sum in soum as typed («1 000 000», «12500,5») → tiyin; empty — no limit. */
+function parseLimitSum(text: string): InputResult<number | null> {
+  if (text.trim() === '') return { ok: true, value: null };
+  const parsed = parsePriceInput(text);
+  if (parsed.ok) return parsed;
+  if (parsed.error.startsWith('Слишком')) return { ok: false, error: 'Слишком большая сумма' };
+  return { ok: false, error: 'Сумма больше нуля, например 1 000 000 — или пусто: без лимита' };
+}
+
+/** The rules as the fields hold them: numbers stay text until they are checked. */
+interface RulesForm {
+  maxTotal: string;
+  maxItems: string;
+  minDeliveredOrders: string;
+  maxRecentProblems: string;
+  reviewMinutes: string;
+  methods: PaymentMethod[];
+  fallback: ReviewFallback;
+}
+type RulesField =
+  'maxTotal' | 'maxItems' | 'minDeliveredOrders' | 'maxRecentProblems' | 'reviewMinutes';
+type Errors<F extends string> = Partial<Record<F, string>>;
+
+const RULE_CHECK: Record<RulesField, (text: string) => InputResult<number | null>> = {
+  maxTotal: parseLimitSum,
+  maxItems: (text) => parseWhole(text, 1, MAX_ITEMS_LIMIT, true),
+  minDeliveredOrders: (text) => parseWhole(text, 0, 100, false),
+  maxRecentProblems: (text) => parseWhole(text, 0, 100, false),
+  reviewMinutes: (text) => parseWhole(text, 1, AUTOMATION.REVIEW_MINUTES_MAX, true),
+};
+
+const textOf = (value: number | null) => (value === null ? '' : String(value));
+
+const rulesForm = (policy: OrderConfirmPolicy): RulesForm => ({
+  maxTotal: policy.maxTotal === null ? '' : priceInputText(policy.maxTotal),
+  maxItems: textOf(policy.maxItems),
+  minDeliveredOrders: String(policy.minDeliveredOrders),
+  maxRecentProblems: String(policy.maxRecentProblems),
+  reviewMinutes: textOf(policy.reviewMinutes),
+  methods: policy.methods,
+  fallback: policy.fallback,
+});
+
+const sameForm = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
+
+/** The form → the policy under `mode`, or every field that is wrong. */
+function parseRules(
+  form: RulesForm,
+  mode: AutomationMode,
+): { ok: true; value: OrderConfirmPolicy } | { ok: false; errors: Errors<RulesField> } {
+  const values: Partial<Record<RulesField, number | null>> = {};
+  const errors: Errors<RulesField> = {};
+  for (const field of Object.keys(RULE_CHECK) as RulesField[]) {
+    const result = RULE_CHECK[field](form[field]);
+    if (result.ok) values[field] = result.value;
+    else errors[field] = result.error;
+  }
+  if (Object.keys(errors).length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      mode,
+      maxTotal: values.maxTotal ?? null,
+      maxItems: values.maxItems ?? null,
+      minDeliveredOrders: values.minDeliveredOrders ?? 0,
+      maxRecentProblems: values.maxRecentProblems ?? 0,
+      methods: form.methods,
+      reviewMinutes: values.reviewMinutes ?? null,
+      fallback: form.fallback,
+    },
+  };
+}
+
+/** One number field with its own error under it. */
+function NumberField({
+  label,
+  value,
+  placeholder,
+  error,
+  disabled,
+  hint,
+  onChange,
+  onBlur,
+}: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  error: string | undefined;
+  disabled: boolean;
+  hint?: string;
+  onChange: (text: string) => void;
+  onBlur: () => void;
+}) {
+  return (
+    <label className="block">
+      <span className="eyebrow">{label}</span>
+      <input
+        className={`field mt-1 tabular-nums ${error ? 'border-danger' : ''}`}
+        inputMode="numeric"
+        placeholder={placeholder}
+        disabled={disabled}
+        value={value}
+        aria-invalid={error ? true : undefined}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={onBlur}
+      />
+      {error ? <span className="mt-1 block text-xs text-danger">{error}</span> : null}
+      {hint ? <span className="mt-1 block text-xs text-ink-muted">{hint}</span> : null}
+    </label>
+  );
+}
 
 /**
  * The desk's autopilot. The rules for which orders confirm themselves, the record of how often the
@@ -54,7 +194,9 @@ export default function AutomationPage() {
   const { user } = useAuth();
   const canEdit = user?.permissions.includes(PERMISSION.SETTINGS_WRITE) ?? false;
   const [policy, setPolicy] = useState<AutomationPolicyDto | null>(null);
-  const [draft, setDraft] = useState<OrderConfirmPolicy | null>(null);
+  /** The rules being edited. The mode is not part of it: a mode card saves the mode alone. */
+  const [form, setForm] = useState<RulesForm | null>(null);
+  const [errors, setErrors] = useState<Errors<RulesField>>({});
   const [stats, setStats] = useState<AutomationStatsDto | null>(null);
   const [decisions, setDecisions] = useState<AutomationDecisionDto[]>([]);
   const [days, setDays] = useState(7);
@@ -68,7 +210,7 @@ export default function AutomationPage() {
       api().automation.decisions({ limit: 50 }),
     ]);
     setPolicy(current);
-    setDraft((before) => before ?? current.orderConfirm);
+    setForm((before) => before ?? rulesForm(current.orderConfirm));
     setStats(record);
     setDecisions(latest);
   }, [days]);
@@ -77,28 +219,61 @@ export default function AutomationPage() {
     load().catch(() => setNote('Не удалось загрузить автопилот'));
   }, [load]);
 
-  const change = <K extends keyof OrderConfirmPolicy>(key: K, value: OrderConfirmPolicy[K]) =>
-    setDraft((before) => (before === null ? before : { ...before, [key]: value }));
+  const change = <K extends keyof RulesForm>(key: K, value: RulesForm[K]) => {
+    setForm((before) => (before === null ? before : { ...before, [key]: value }));
+    setErrors(({ [key as RulesField]: _gone, ...rest }) => rest);
+  };
+  const check = (field: RulesField) => {
+    if (!form) return;
+    const result = RULE_CHECK[field](form[field]);
+    setErrors((before) => {
+      const { [field]: _gone, ...rest } = before;
+      return result.ok ? rest : { ...rest, [field]: result.error };
+    });
+  };
 
-  const save = async (next: OrderConfirmPolicy) => {
+  /**
+   * A saved policy came back. Rules nobody touched follow it (another admin may have changed them);
+   * rules being edited stay as they are, still unsaved.
+   */
+  const adopt = (saved: AutomationPolicyDto) => {
+    const before = policy;
+    setPolicy(saved);
+    setForm((current) =>
+      current === null || before === null || sameForm(current, rulesForm(before.orderConfirm))
+        ? rulesForm(saved.orderConfirm)
+        : current,
+    );
+  };
+
+  const saveRules = async () => {
+    if (!form || !policy) return;
+    const parsed = parseRules(form, policy.orderConfirm.mode);
+    if (!parsed.ok) {
+      setErrors(parsed.errors);
+      setNote('Проверьте отмеченные поля — ничего не сохранено');
+      return;
+    }
     setBusy(true);
     setNote(null);
     try {
-      const saved = await api().automation.updatePolicy({ orderConfirm: next });
+      const saved = await api().automation.updatePolicy({ orderConfirm: parsed.value });
       setPolicy(saved);
-      setDraft(saved.orderConfirm);
+      setForm(rulesForm(saved.orderConfirm));
+      setErrors({});
       setNote(
         `Сохранено, версия ${saved.version}. Действует на новые заказы в течение пяти минут.`,
       );
-    } catch {
-      setNote('Не сохранилось — проверьте значения и права');
+    } catch (cause) {
+      setNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
     } finally {
       setBusy(false);
     }
   };
 
-  const goLive = (mode: AutomationMode) => {
-    if (!draft) return;
+  /** The mode alone, on the rules as saved: unsaved edits to the rules are not sent with it. */
+  const switchMode = async (mode: AutomationMode) => {
+    if (!policy) return;
     if (
       mode === AUTOMATION_MODE.LIVE &&
       stats?.readyForLive !== true &&
@@ -108,15 +283,34 @@ export default function AutomationPage() {
     ) {
       return;
     }
-    const next = { ...draft, mode };
-    setDraft(next);
-    void save(next);
+    setBusy(true);
+    setNote(null);
+    try {
+      const saved = await api().automation.updatePolicy({
+        orderConfirm: { ...policy.orderConfirm, mode },
+      });
+      const unsaved = form !== null && !sameForm(form, rulesForm(policy.orderConfirm));
+      adopt(saved);
+      setNote(
+        `Режим «${MODE_LABEL[saved.orderConfirm.mode].title}», версия ${saved.version}.` +
+          (unsaved ? ' Изменения правил ниже ещё не сохранены.' : ''),
+      );
+    } catch (cause) {
+      // Nothing was changed on screen before the answer, so there is nothing to put back.
+      setNote(apiErrorText(cause, 'Режим не переключился — проверьте связь и права'));
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const dirty =
-    policy !== null &&
-    draft !== null &&
-    JSON.stringify(policy.orderConfirm) !== JSON.stringify(draft);
+  const dirty = policy !== null && form !== null && !sameForm(form, rulesForm(policy.orderConfirm));
+  const field = (key: RulesField) => ({
+    value: form?.[key] ?? '',
+    error: errors[key],
+    disabled: !canEdit,
+    onChange: (text: string) => change(key, text),
+    onBlur: () => check(key),
+  });
 
   return (
     <div>
@@ -129,14 +323,16 @@ export default function AutomationPage() {
       {/* Mode first: it is the one decision that changes what happens to the next order. */}
       <div className="mt-4 grid gap-3 md:grid-cols-3">
         {Object.values(AUTOMATION_MODE).map((mode) => {
-          const active = draft?.mode === mode;
+          // What runs now is the saved mode, never an edit in progress.
+          const active = policy?.orderConfirm.mode === mode;
           return (
             <button
               key={mode}
               type="button"
               className={`card p-4 text-left ${active ? 'ring-2 ring-brand-500' : ''}`}
-              disabled={!canEdit || busy || !draft || active}
-              onClick={() => goLive(mode)}
+              disabled={!canEdit || busy || !policy || active}
+              aria-pressed={active}
+              onClick={() => void switchMode(mode)}
             >
               <span className="block font-bold">
                 {MODE_LABEL[mode].title}
@@ -151,62 +347,28 @@ export default function AutomationPage() {
       <Record stats={stats} days={days} setDays={setDays} />
 
       <h2 className="font-display mt-6 text-title font-bold text-[var(--cream)]">Правила</h2>
-      {draft ? (
+      {form ? (
         <div className="card mt-3 grid gap-4 p-4 sm:grid-cols-2">
-          <label className="block">
-            <span className="eyebrow">Лимит суммы заказа, сум</span>
-            <input
-              className="field mt-1"
-              inputMode="numeric"
-              placeholder="без лимита"
-              disabled={!canEdit}
-              value={toSum(draft.maxTotal)}
-              onChange={(e) => change('maxTotal', fromSum(e.target.value.replace(/\D/g, '')))}
-            />
-          </label>
-          <label className="block">
-            <span className="eyebrow">Больше позиций — к человеку</span>
-            <input
-              className="field mt-1"
-              inputMode="numeric"
-              placeholder="без лимита"
-              disabled={!canEdit}
-              value={draft.maxItems ?? ''}
-              onChange={(e) => {
-                const digits = e.target.value.replace(/\D/g, '');
-                change('maxItems', digits === '' ? null : Number(digits));
-              }}
-            />
-          </label>
-          <label className="block">
-            <span className="eyebrow">Доверять после доставленных заказов</span>
-            <input
-              className="field mt-1"
-              type="number"
-              min={0}
-              max={100}
-              disabled={!canEdit}
-              value={draft.minDeliveredOrders}
-              onChange={(e) => change('minDeliveredOrders', Math.max(0, Number(e.target.value)))}
-            />
-          </label>
-          <label className="block">
-            <span className="eyebrow">
-              Допустимо проблем за {AUTOMATION.PROBLEM_WINDOW_DAYS} дней
-            </span>
-            <input
-              className="field mt-1"
-              type="number"
-              min={0}
-              max={100}
-              disabled={!canEdit}
-              value={draft.maxRecentProblems}
-              onChange={(e) => change('maxRecentProblems', Math.max(0, Number(e.target.value)))}
-            />
-            <span className="mt-1 block text-xs text-ink-muted">
-              Проблема — заказ не доставлен или отменён уже после подтверждения.
-            </span>
-          </label>
+          <NumberField
+            label="Лимит суммы заказа, сум"
+            placeholder="без лимита"
+            {...field('maxTotal')}
+          />
+          <NumberField
+            label="Больше позиций — к человеку"
+            placeholder="без лимита"
+            {...field('maxItems')}
+          />
+          <NumberField
+            label="Доверять после доставленных заказов"
+            hint="От 0 до 100."
+            {...field('minDeliveredOrders')}
+          />
+          <NumberField
+            label={`Допустимо проблем за ${AUTOMATION.PROBLEM_WINDOW_DAYS} дней`}
+            hint="Проблема — заказ не доставлен или отменён уже после подтверждения."
+            {...field('maxRecentProblems')}
+          />
           <fieldset className="sm:col-span-2">
             <legend className="eyebrow">Способы оплаты, которые автопилот может подтвердить</legend>
             <div className="mt-2 flex flex-wrap gap-4">
@@ -215,13 +377,13 @@ export default function AutomationPage() {
                   <input
                     type="checkbox"
                     disabled={!canEdit}
-                    checked={draft.methods.includes(method)}
+                    checked={form.methods.includes(method)}
                     onChange={(e) =>
                       change(
                         'methods',
                         e.target.checked
-                          ? [...draft.methods, method]
-                          : draft.methods.filter((m) => m !== method),
+                          ? [...form.methods, method]
+                          : form.methods.filter((m) => m !== method),
                       )
                     }
                   />
@@ -233,32 +395,19 @@ export default function AutomationPage() {
               Онлайн-заказ в любом случае ждёт, пока деньги поступят.
             </span>
           </fieldset>
-          <label className="block">
-            <span className="eyebrow">Срок ответа диспетчера, минут</span>
-            <input
-              className="field mt-1"
-              inputMode="numeric"
-              placeholder="без срока"
-              disabled={!canEdit}
-              value={draft.reviewMinutes ?? ''}
-              onChange={(e) => {
-                const digits = e.target.value.replace(/\D/g, '');
-                change(
-                  'reviewMinutes',
-                  digits === ''
-                    ? null
-                    : Math.min(AUTOMATION.REVIEW_MINUTES_MAX, Math.max(1, Number(digits))),
-                );
-              }}
-            />
-          </label>
+          <NumberField
+            label="Срок ответа диспетчера, минут"
+            placeholder="без срока"
+            hint={`От 1 до ${AUTOMATION.REVIEW_MINUTES_MAX}; пусто — без срока.`}
+            {...field('reviewMinutes')}
+          />
           <label className="block">
             <span className="eyebrow">Если никто не ответил вовремя</span>
             <select
               className="field mt-1"
               disabled={!canEdit}
-              value={draft.fallback}
-              onChange={(e) => change('fallback', e.target.value as OrderConfirmPolicy['fallback'])}
+              value={form.fallback}
+              onChange={(e) => change('fallback', e.target.value as ReviewFallback)}
             >
               <option value={REVIEW_FALLBACK.ESCALATE}>Поднять тревогу у всех диспетчеров</option>
               <option value={REVIEW_FALLBACK.CANCEL}>
@@ -272,7 +421,7 @@ export default function AutomationPage() {
                 type="button"
                 className="btn-primary"
                 disabled={!dirty || busy}
-                onClick={() => draft && void save(draft)}
+                onClick={() => void saveRules()}
               >
                 Сохранить правила
               </button>
@@ -281,7 +430,11 @@ export default function AutomationPage() {
                   type="button"
                   className="btn-secondary"
                   disabled={busy}
-                  onClick={() => policy && setDraft(policy.orderConfirm)}
+                  onClick={() => {
+                    if (!policy) return;
+                    setForm(rulesForm(policy.orderConfirm));
+                    setErrors({});
+                  }}
                 >
                   Отменить изменения
                 </button>
@@ -299,7 +452,6 @@ export default function AutomationPage() {
 
       {policy ? (
         <Sensors
-          key={policy.version}
           policy={policy.sensors}
           stats={stats}
           canEdit={canEdit}
@@ -307,6 +459,20 @@ export default function AutomationPage() {
             setPolicy(saved);
             setNote(text);
           }}
+          onNote={setNote}
+        />
+      ) : null}
+
+      {policy ? (
+        <Substitutions
+          policy={policy.substitutions}
+          stats={stats}
+          canEdit={canEdit}
+          onSaved={(saved, text) => {
+            setPolicy(saved);
+            setNote(text);
+          }}
+          onNote={setNote}
         />
       ) : null}
 
@@ -324,6 +490,24 @@ export default function AutomationPage() {
   );
 }
 
+interface SensorsForm {
+  hideMissingHours: string;
+  scalePhotoMinutes: string;
+  courierLooks: boolean;
+}
+type SensorsField = 'hideMissingHours' | 'scalePhotoMinutes';
+
+const SENSOR_CHECK: Record<SensorsField, (text: string) => InputResult<number | null>> = {
+  hideMissingHours: (text) => parseWhole(text, 1, SENSORS.HIDE_HOURS_MAX, true),
+  scalePhotoMinutes: (text) => parseWhole(text, 5, SENSORS.SCALE_PHOTO_MINUTES_MAX, true),
+};
+
+const sensorsForm = (policy: SensorsPolicy): SensorsForm => ({
+  hideMissingHours: textOf(policy.hideMissingHours),
+  scalePhotoMinutes: textOf(policy.scalePhotoMinutes),
+  courierLooks: policy.courierLooks,
+});
+
 /**
  * The courier as the desk's eyes: what their weighing report does by itself, and how much of
  * «Покажите товар» it already takes off the desk.
@@ -333,26 +517,61 @@ function Sensors({
   stats,
   canEdit,
   onSaved,
+  onNote,
 }: {
   policy: SensorsPolicy;
   stats: AutomationStatsDto | null;
   canEdit: boolean;
   onSaved: (saved: AutomationPolicyDto, note: string) => void;
+  onNote: (note: string) => void;
 }) {
-  const [draft, setDraft] = useState(policy);
+  const [form, setForm] = useState(() => sensorsForm(policy));
+  const [errors, setErrors] = useState<Errors<SensorsField>>({});
   const [busy, setBusy] = useState(false);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(policy);
-  const digits = (text: string, min: number, max: number) => {
-    const only = text.replace(/\D/g, '');
-    return only === '' ? null : Math.min(max, Math.max(min, Number(only)));
+  // A new saved policy (this card's own save, the rules' save, a reload) replaces the fields only
+  // when nobody is editing them: a save elsewhere on the page must not wipe edits made here.
+  const [base, setBase] = useState(policy);
+  if (base !== policy) {
+    setBase(policy);
+    if (sameForm(form, sensorsForm(base))) setForm(sensorsForm(policy));
+  }
+  const dirty = !sameForm(form, sensorsForm(policy));
+
+  const set = (key: SensorsField, text: string) => {
+    setForm({ ...form, [key]: text });
+    setErrors(({ [key]: _gone, ...rest }) => rest);
   };
+  const check = (key: SensorsField) => {
+    const result = SENSOR_CHECK[key](form[key]);
+    setErrors(({ [key]: _gone, ...rest }) => (result.ok ? rest : { ...rest, [key]: result.error }));
+  };
+
   const save = async () => {
+    const hide = SENSOR_CHECK.hideMissingHours(form.hideMissingHours);
+    const photo = SENSOR_CHECK.scalePhotoMinutes(form.scalePhotoMinutes);
+    if (!hide.ok || !photo.ok) {
+      setErrors({
+        ...(hide.ok ? {} : { hideMissingHours: hide.error }),
+        ...(photo.ok ? {} : { scalePhotoMinutes: photo.error }),
+      });
+      onNote('Проверьте отмеченные поля — ничего не сохранено');
+      return;
+    }
     setBusy(true);
     try {
-      const saved = await api().automation.updatePolicy({ sensors: draft });
+      const saved = await api().automation.updatePolicy({
+        sensors: {
+          hideMissingHours: hide.value,
+          scalePhotoMinutes: photo.value,
+          courierLooks: form.courierLooks,
+        },
+      });
+      setForm(sensorsForm(saved.sensors));
+      setErrors({});
       onSaved(saved, `Сохранено, версия ${saved.version}.`);
-    } catch {
-      onSaved(await api().automation.policy(), 'Не сохранилось — проверьте значения и права');
+    } catch (cause) {
+      // The edits stay on screen to be fixed or tried again.
+      onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
     } finally {
       setBusy(false);
     }
@@ -395,53 +614,33 @@ function Sensors({
         </div>
       ) : null}
       <div className="card mt-3 grid gap-4 p-4 sm:grid-cols-2">
-        <label className="block">
-          <span className="eyebrow">Нет у продавца — снять с продажи на, часов</span>
-          <input
-            className="field mt-1"
-            inputMode="numeric"
-            placeholder="не снимать"
-            disabled={!canEdit}
-            value={draft.hideMissingHours ?? ''}
-            onChange={(e) =>
-              setDraft({
-                ...draft,
-                hideMissingHours: digits(e.target.value, 1, SENSORS.HIDE_HOURS_MAX),
-              })
-            }
-          />
-          <span className="mt-1 block text-xs text-ink-muted">
-            Потом товар вернётся сам. Включите его в прилавке раньше — останется включённым.
-          </span>
-        </label>
-        <label className="block">
-          <span className="eyebrow">
-            Фото с весов отвечает на «Покажите товар», если свежее, минут
-          </span>
-          <input
-            className="field mt-1"
-            inputMode="numeric"
-            placeholder="не отвечать"
-            disabled={!canEdit}
-            value={draft.scalePhotoMinutes ?? ''}
-            onChange={(e) =>
-              setDraft({
-                ...draft,
-                scalePhotoMinutes: digits(e.target.value, 5, SENSORS.SCALE_PHOTO_MINUTES_MAX),
-              })
-            }
-          />
-          <span className="mt-1 block text-xs text-ink-muted">
-            На странице товара фото подписано временем, когда его сняли.
-          </span>
-        </label>
+        <NumberField
+          label="Нет у продавца — снять с продажи на, часов"
+          placeholder="не снимать"
+          value={form.hideMissingHours}
+          error={errors.hideMissingHours}
+          disabled={!canEdit}
+          hint={`От 1 до ${SENSORS.HIDE_HOURS_MAX}. Потом товар вернётся сам. Включите его в прилавке раньше — останется включённым.`}
+          onChange={(text) => set('hideMissingHours', text)}
+          onBlur={() => check('hideMissingHours')}
+        />
+        <NumberField
+          label="Фото с весов отвечает на «Покажите товар», если свежее, минут"
+          placeholder="не отвечать"
+          value={form.scalePhotoMinutes}
+          error={errors.scalePhotoMinutes}
+          disabled={!canEdit}
+          hint={`От 5 до ${SENSORS.SCALE_PHOTO_MINUTES_MAX}. На странице товара фото подписано временем, когда его сняли.`}
+          onChange={(text) => set('scalePhotoMinutes', text)}
+          onBlur={() => check('scalePhotoMinutes')}
+        />
         <label className="flex items-start gap-3 sm:col-span-2">
           <input
             type="checkbox"
             className="mt-1 h-5 w-5 shrink-0"
             disabled={!canEdit}
-            checked={draft.courierLooks}
-            onChange={(e) => setDraft({ ...draft, courierLooks: e.target.checked })}
+            checked={form.courierLooks}
+            onChange={(e) => setForm({ ...form, courierLooks: e.target.checked })}
           />
           <span>
             <span className="block font-bold">Курьер у прилавка отвечает на «Покажите товар»</span>
@@ -461,6 +660,190 @@ function Sensors({
             >
               Сохранить
             </button>
+            {dirty ? (
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy}
+                onClick={() => {
+                  setForm(sensorsForm(policy));
+                  setErrors({});
+                }}
+              >
+                Отменить изменения
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+const FALLBACK_TEXT: Record<SubstitutionAnswer, string> = {
+  REPLACE: 'Курьер берёт похожий товар',
+  REMOVE: 'Строку убираем из заказа',
+};
+
+interface SubstitutionsForm {
+  askMinutes: string;
+  unanswered: SubstitutionAnswer;
+}
+
+const substitutionsForm = (policy: SubstitutionsPolicy): SubstitutionsForm => ({
+  askMinutes: String(policy.askMinutes),
+  unanswered: policy.unanswered,
+});
+
+const checkAskMinutes = (text: string) =>
+  parseWhole(text, SUBSTITUTIONS.ASK_MINUTES_MIN, SUBSTITUTIONS.ASK_MINUTES_MAX, false);
+
+/**
+ * «Нет у продавца» on an order where the customer chose «Позвонить мне»: the courier asks in the
+ * app instead of anyone phoning, and the clock settles what nobody answers.
+ */
+function Substitutions({
+  policy,
+  stats,
+  canEdit,
+  onSaved,
+  onNote,
+}: {
+  policy: SubstitutionsPolicy;
+  stats: AutomationStatsDto | null;
+  canEdit: boolean;
+  onSaved: (saved: AutomationPolicyDto, note: string) => void;
+  onNote: (note: string) => void;
+}) {
+  const [form, setForm] = useState(() => substitutionsForm(policy));
+  const [error, setError] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  // As in the sensors card: a policy saved elsewhere replaces the fields only when they are untouched.
+  const [base, setBase] = useState(policy);
+  if (base !== policy) {
+    setBase(policy);
+    if (sameForm(form, substitutionsForm(base))) setForm(substitutionsForm(policy));
+  }
+  const dirty = !sameForm(form, substitutionsForm(policy));
+
+  const save = async () => {
+    const minutesResult = checkAskMinutes(form.askMinutes);
+    if (!minutesResult.ok || minutesResult.value === null) {
+      setError(minutesResult.ok ? 'Впишите число' : minutesResult.error);
+      onNote('Проверьте отмеченные поля — ничего не сохранено');
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = await api().automation.updatePolicy({
+        substitutions: { askMinutes: minutesResult.value, unanswered: form.unanswered },
+      });
+      setForm(substitutionsForm(saved.substitutions));
+      setError(undefined);
+      onSaved(saved, `Сохранено, версия ${saved.version}.`);
+    } catch (cause) {
+      onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const counts = stats?.substitutions;
+  const settled = counts
+    ? counts.answeredBy.customer + counts.answeredBy.desk + counts.answeredBy.timeout
+    : 0;
+  const byCustomer = counts && settled > 0 ? counts.answeredBy.customer / settled : null;
+
+  return (
+    <>
+      <h2 className="font-display mt-6 text-title font-bold text-[var(--cream)]">
+        Вопросы о замене
+      </h2>
+      <p className="mt-1 text-sm text-[var(--cream-muted)]">
+        Если покупатель выбрал «Позвонить мне», а товара нет, курьер спрашивает в приложении:
+        заменить похожим или убрать. Звонить никому не нужно; диспетчер может ответить за покупателя
+        на странице заказа.
+      </p>
+      {counts ? (
+        <div className="mt-3 grid gap-3 sm:grid-cols-4">
+          {(
+            [
+              ['Спросили', String(counts.asked), 'за период'],
+              [
+                'Ответил покупатель',
+                percent(byCustomer),
+                `покупатель ${counts.answeredBy.customer}, диспетчер ${counts.answeredBy.desk}`,
+              ],
+              ['Решило время', String(counts.answeredBy.timeout), 'никто не ответил в срок'],
+            ] as const
+          ).map(([title, value, caption]) => (
+            <div key={title} className="card p-4">
+              <span className="eyebrow">{title}</span>
+              <span className="font-display block text-headline font-extrabold">{value}</span>
+              <span className="block text-xs text-ink-muted">{caption}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <div className="card mt-3 grid gap-4 p-4 sm:grid-cols-2">
+        <NumberField
+          label="Время на ответ, минут"
+          value={form.askMinutes}
+          error={error}
+          disabled={!canEdit}
+          hint={`От ${SUBSTITUTIONS.ASK_MINUTES_MIN} до ${SUBSTITUTIONS.ASK_MINUTES_MAX}. Курьер всё это время стоит у прилавка — держите коротким.`}
+          onChange={(text) => {
+            setForm({ ...form, askMinutes: text });
+            setError(undefined);
+          }}
+          onBlur={() => {
+            const result = checkAskMinutes(form.askMinutes);
+            setError(result.ok ? undefined : result.error);
+          }}
+        />
+        <fieldset>
+          <legend className="eyebrow">Если не ответили</legend>
+          <div className="mt-1 grid gap-2">
+            {Object.values(SUBSTITUTION_ANSWER).map((answer) => (
+              <label key={answer} className="flex items-center gap-2">
+                <input
+                  type="radio"
+                  name="substitution-unanswered"
+                  disabled={!canEdit}
+                  checked={form.unanswered === answer}
+                  onChange={() => setForm({ ...form, unanswered: answer })}
+                />
+                <span>{FALLBACK_TEXT[answer]}</span>
+              </label>
+            ))}
+          </div>
+          <span className="mt-1 block text-xs text-ink-muted">
+            Покупатель видит это под вопросом заранее. Похожий товар — по той же цене или дешевле.
+          </span>
+        </fieldset>
+        {canEdit ? (
+          <div className="flex items-center gap-3 sm:col-span-2">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={!dirty || busy}
+              onClick={() => void save()}
+            >
+              Сохранить
+            </button>
+            {dirty ? (
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy}
+                onClick={() => {
+                  setForm(substitutionsForm(policy));
+                  setError(undefined);
+                }}
+              >
+                Отменить изменения
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -565,14 +948,7 @@ function DecisionRow({ decision }: { decision: AutomationDecisionDto }) {
           <span className="text-ink-muted">без решения человека</span>
         )}
         {decision.escalatedAt ? <span className="block text-danger">просрочен</span> : null}
-        <span className="block text-ink-muted">
-          {new Date(decision.createdAt).toLocaleString('ru-RU', {
-            day: '2-digit',
-            month: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
-        </span>
+        <span className="block text-ink-muted">{when(decision.createdAt)}</span>
       </div>
     </div>
   );

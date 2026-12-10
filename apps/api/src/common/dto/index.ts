@@ -22,10 +22,11 @@ import type {
   ProductPriceTier,
   Store,
   StoreSchedule,
+  SubstitutionAsk,
   Tenant,
   User,
 } from '@prisma/client';
-import type { Currency } from '@bazar/constants';
+import type { Currency, SubstitutionAnswer, SubstitutionAnsweredBy } from '@bazar/constants';
 import type {
   AddressDto,
   CartSubscriptionDto,
@@ -41,6 +42,7 @@ import type {
   MoneyDto,
   OrderDto,
   OrderItemDto,
+  OrderReviewDto,
   OrderStatusHistoryDto,
   PaymentDto,
   ProductDto,
@@ -48,6 +50,7 @@ import type {
   PublicTenantDto,
   StoreDto,
   StoreScheduleDto,
+  SubstitutionAskDto,
   TenantBrandingDto,
   TenantDto,
   Translated,
@@ -233,6 +236,8 @@ export function toStatusHistoryDto(row: OrderStatusHistory): OrderStatusHistoryD
 export type OrderRow = Order & {
   items: OrderItem[];
   statusHistory: OrderStatusHistory[];
+  /** Absent on rows read without them (older callers, tests): read as none asked. */
+  substitutionAsks?: SubstitutionAsk[];
   delivery?: Pick<Delivery, 'id' | 'status' | 'courierId' | 'etaAt'> | null;
   customer?: {
     id: string;
@@ -256,7 +261,21 @@ export type OrderRow = Order & {
   >;
 };
 
-export function toOrderDto(row: OrderRow): OrderDto {
+export function toSubstitutionAskDto(row: SubstitutionAsk): SubstitutionAskDto {
+  return {
+    id: row.id,
+    orderItemId: row.orderItemId,
+    fallback: row.fallback as SubstitutionAnswer,
+    answer: row.answer as SubstitutionAnswer | null,
+    answeredBy: row.answeredBy as SubstitutionAnsweredBy | null,
+    dueAt: iso(row.dueAt),
+    answeredAt: row.answeredAt === null ? null : iso(row.answeredAt),
+    createdAt: iso(row.createdAt),
+  };
+}
+
+/** `review` is the desk's alone: callers pass it only for staff. */
+export function toOrderDto(row: OrderRow, review: OrderReviewDto | null = null): OrderDto {
   return {
     id: row.id,
     tenantId: row.tenantId,
@@ -303,6 +322,13 @@ export function toOrderDto(row: OrderRow): OrderDto {
     comment: row.comment,
     vendorComment: row.vendorComment,
     substitutionPolicy: row.substitutionPolicy,
+    review,
+    substitutionAsks: (row.substitutionAsks ?? []).map(toSubstitutionAskDto),
+    // `?? null`: a row cached before the column existed reads as "no limit", not as a crash.
+    billLimit:
+      row.maxTotal === null || row.maxTotal === undefined
+        ? null
+        : money(row.maxTotal, row.currency),
     recipientName: row.recipientName,
     recipientPhone: row.recipientPhone,
     groupId: row.groupId,
@@ -335,7 +361,9 @@ export function toOrderDto(row: OrderRow): OrderDto {
 
 /** The courier's trip. The courier profile is a tracking concern, not sent here. */
 export function toDeliveryDto(
-  row: Delivery & { order?: { number: string; store: { name: Prisma.JsonValue } } },
+  row: Delivery & {
+    order?: { number: string; storeId?: string; store: { name: Prisma.JsonValue } };
+  },
 ): DeliveryDto {
   return {
     id: row.id,
@@ -344,6 +372,7 @@ export function toDeliveryDto(
     updatedAt: iso(row.updatedAt),
     orderId: row.orderId,
     orderNumber: row.order?.number ?? null,
+    storeId: row.order?.storeId ?? null,
     storeName: row.order ? translated(row.order.store.name) : null,
     courierId: row.courierId,
     courier: null,

@@ -40,4 +40,4 @@ export * from './courier-history.js';
 export * from './orders-split.js';
 export * from './courier-offers.js';
 export * from './vendor-goods.js';
-export * from './vendor-stall.js';
+export * from './substitution-asks.js';

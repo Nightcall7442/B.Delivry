@@ -37,42 +37,65 @@ export function registerSensorHandlers(events: EventBus, deps: SensorHandlerDeps
     await runWithContext(systemContext(event.tenantId, `sensors:${event.id}`, 'uz'), async () => {
       const sensors = await deps.automation.sensors();
 
+      /** Off sale, its restore queued, the city's desk told. */
+      const hideMissing = async (productId: string, until: Date): Promise<void> => {
+        const hidden = await deps.products.hideAsMissing(productId, until);
+        if (hidden === null) return;
+        automationSensors.labels('hidden').inc();
+        const payload: RestoreHiddenProductJob = {
+          tenantId: event.tenantId,
+          productId,
+          until: until.toISOString(),
+        };
+        await deps.queue.enqueue(
+          JOB_QUEUE[JOB.RESTORE_HIDDEN_PRODUCT],
+          JOB.RESTORE_HIDDEN_PRODUCT,
+          payload,
+          {
+            // One restore per hide: `hideAsMissing` only hides a good that is on sale, so a later
+            // report while it is off neither moves the time on nor queues another job. A job lost
+            // here is the minute sweep's (`restoreAllDue`) to make up for.
+            jobId: `restore-hidden:${productId}:${until.getTime()}`,
+            delayMs: until.getTime() - Date.now(),
+          },
+        );
+        await deps.realtime.emit(room.operator(cityId), WS_EVENT.OPERATOR_ATTENTION, {
+          kind: 'product.hidden',
+          productId,
+          storeId: hidden.storeId,
+          cityId,
+          name: hidden.name['ru'] ?? Object.values(hidden.name)[0] ?? '',
+          until: until.toISOString(),
+        });
+        deps.logger.info({ productId, orderId, until }, 'good off sale on a courier report');
+      };
+
+      // Each good and each photo on its own: one that fails (a lost row, a queue or socket hiccup)
+      // is logged and skipped, and the rest of the report still counts.
       if (sensors.hideMissingHours !== null) {
         const until = new Date(Date.now() + sensors.hideMissingHours * 3_600_000);
         for (const productId of new Set(missing.flatMap((line) => line.productId ?? []))) {
-          const hidden = await deps.products.hideAsMissing(productId, until);
-          if (hidden === null) continue;
-          automationSensors.labels('hidden').inc();
-          const payload: RestoreHiddenProductJob = {
-            tenantId: event.tenantId,
-            productId,
-            until: until.toISOString(),
-          };
-          await deps.queue.enqueue(
-            JOB_QUEUE[JOB.RESTORE_HIDDEN_PRODUCT],
-            JOB.RESTORE_HIDDEN_PRODUCT,
-            payload,
-            {
-              // One restore per report: a later report sets a later time and its own job.
-              jobId: `restore-hidden:${productId}:${until.getTime()}`,
-              delayMs: until.getTime() - Date.now(),
-            },
-          );
-          await deps.realtime.emit(room.operator(cityId), WS_EVENT.OPERATOR_ATTENTION, {
-            kind: 'product.hidden',
-            productId,
-            storeId: hidden.storeId,
-            cityId,
-            name: hidden.name['ru'] ?? Object.values(hidden.name)[0] ?? '',
-            until: until.toISOString(),
-          });
-          deps.logger.info({ productId, orderId, until }, 'good off sale on a courier report');
+          try {
+            await hideMissing(productId, until);
+          } catch (error) {
+            deps.logger.error(
+              { err: error, productId, orderId },
+              'good not taken off sale on a courier report',
+            );
+          }
         }
       }
 
       for (const photo of photos) {
-        const answered = await deps.looks.answerFromScale(photo.productId, photo.url);
-        if (answered > 0) automationSensors.labels('scale_answer').inc(answered);
+        try {
+          const answered = await deps.looks.answerFromScale(photo.productId, photo.url);
+          if (answered > 0) automationSensors.labels('scale_answer').inc(answered);
+        } catch (error) {
+          deps.logger.error(
+            { err: error, productId: photo.productId, orderId },
+            '«Покажите товар» not answered from a scale photo',
+          );
+        }
       }
     });
   });

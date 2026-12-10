@@ -68,7 +68,9 @@ export interface CreateProductDto {
   stock?: number;
 }
 
-export type UpdateProductDto = Partial<Omit<CreateProductDto, 'storeId'>> & {
+export type UpdateProductDto = Partial<Omit<CreateProductDto, 'storeId' | 'stock'>> & {
+  /** null: stop counting stock. */
+  stock?: number | null;
   /** Only null: ends a sale. A sale starts through the sale endpoint, never with a typed price. */
   oldPrice?: null;
   available?: boolean;

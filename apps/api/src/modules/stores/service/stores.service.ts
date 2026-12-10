@@ -1,7 +1,7 @@
 /**
  * Stores business logic. Store profiles, schedules, opening state, nearby search.
  */
-import { PERMISSION, SEARCH_RADIUS } from '@bazar/constants';
+import { PERMISSION, SEARCH_RADIUS, STORE_STATUS, type StoreStatus } from '@bazar/constants';
 import { slugify } from '@bazar/utils';
 import { minutesOfDay, tashkentParts } from '@bazar/utils';
 import { Prisma } from '@prisma/client';
@@ -14,11 +14,35 @@ import {
   ForbiddenError,
   NotFoundError,
   StoreClosedError,
+  ValidationError,
 } from '../../../common/errors/domain.errors.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { ANONYMOUS, canSeeStore, currentViewer } from '../../catalog/domain/visibility.js';
 import type { StoresRepository, StoreWithSchedule } from '../repository/stores.repository.js';
 import type { OpenStore, ScheduleEntry, StoreListFilters } from '../types/index.js';
+
+/** What the desk does with a stall every day: open it in the morning, close it for the day. */
+const DAY_TO_DAY_STATUSES: readonly StoreStatus[] = [STORE_STATUS.ACTIVE, STORE_STATUS.CLOSED];
+
+/** Tashkent is UTC+5 all year (no DST): a local calendar date's midnight, as a UTC instant. */
+const tashkentMidnight = (date: string): Date => new Date(`${date}T00:00:00+05:00`);
+
+/**
+ * The report's window: `from` and `to` are Tashkent calendar days, both whole; with no `from`, the
+ * first of the current Tashkent month; with no `to`, up to now. The end is exclusive (the local
+ * midnight after `to`), so the last day's evening is in and the next morning is not.
+ */
+export function reportWindow(
+  from: string | undefined,
+  to: string | undefined,
+  now: Date = new Date(),
+): { start: Date; end: Date } {
+  const { year, month } = tashkentParts(now);
+  const monthStart = `${year}-${String(month).padStart(2, '0')}-01`;
+  const start = tashkentMidnight(from ?? monthStart);
+  const end = to !== undefined ? new Date(tashkentMidnight(to).getTime() + 86_400_000) : now;
+  return { start, end };
+}
 
 export interface StoresServiceDeps extends ServiceDeps {
   repository: StoresRepository;
@@ -54,6 +78,27 @@ export class StoresService extends BaseService {
     if (this.context().system !== true && store.tenantId !== this.tenantId()) {
       throw new ForbiddenError('A stall of another tenant');
     }
+  }
+
+  /**
+   * What only an admin decides about a stall: whether it trades at all (approval out of review,
+   * suspension and lifting it, removal), which chain it belongs to, and the money rules on its
+   * orders. The desk runs the stall day to day and touches no settings or money rules (see the
+   * OPERATOR role): `vendor:write` is the admins' say over who trades, `pricing:write` over money.
+   */
+  private authorizeStanding(): void {
+    this.authorize(PERMISSION.VENDOR_WRITE);
+  }
+
+  /**
+   * A status change the desk makes by itself is opening and closing a live stall for the day;
+   * every other move (out of review or a draft, into or out of a suspension) is the admins'.
+   */
+  private authorizeStatus(current: string, next: string): void {
+    if (current === next) return;
+    const dayToDay = (status: string) =>
+      (DAY_TO_DAY_STATUSES as readonly string[]).includes(status);
+    if (!dayToDay(current) || !dayToDay(next)) this.authorizeStanding();
   }
 
   /**
@@ -206,11 +251,11 @@ export class StoresService extends BaseService {
   async report(storeId: string, from?: string, to?: string): Promise<string> {
     const store = await this.get(storeId);
     this.authorizeStore(store);
-    const now = new Date();
-    const start = from ? new Date(from) : new Date(now.getFullYear(), now.getMonth(), 1);
-    const end = to ? new Date(`${to}T23:59:59.999Z`) : now;
+    // Days and months are Tashkent's, not the server's clock or UTC: an order delivered at 01:00
+    // on the 1st, local time, belongs to the new month's act.
+    const { start, end } = reportWindow(from, to);
     const orders = await this.prisma.order.findMany({
-      where: { storeId, status: 'DELIVERED', deliveredAt: { gte: start, lte: end } },
+      where: { storeId, status: 'DELIVERED', deliveredAt: { gte: start, lt: end } },
       orderBy: { deliveredAt: 'asc' },
       select: {
         number: true,
@@ -299,8 +344,12 @@ export class StoresService extends BaseService {
     preparationMinutes?: number;
     schedule?: ScheduleEntry[];
   }): Promise<StoreWithSchedule> {
-    // A new stall is opened by the desk for the vendor it will pay out to.
+    // A new stall is opened by the desk for the vendor it will pay out to — one of this tenant's,
+    // with an account that still exists. It starts in review: an admin approves it.
     this.authorizeStore({ tenantId: this.tenantId() });
+    if (!(await this.repository.vendorExists(input.vendorId))) {
+      throw new ValidationError({ vendorId: ['No such vendor'] }, 'No such vendor');
+    }
 
     // Slug is generated once, from whichever name the seller gave first, and
     // never regenerated: links to a store must not break when it is renamed.
@@ -347,9 +396,22 @@ export class StoresService extends BaseService {
     return promotedUntil;
   }
 
+  /**
+   * The desk keeps the card (names, photos, hours, phone, stand, tags) and opens and closes a live
+   * stall for the day; the stall's standing, its chain and its money rules are the admins'.
+   */
   async update(id: string, input: Record<string, unknown>): Promise<StoreWithSchedule> {
     const store = await this.get(id);
     this.authorizeStore(store);
+    // Checked on what actually changes: the cabinet's form posts the chain and the money rules
+    // back as they are along with the hours, and an operator saving the hours changes neither.
+    const changes = (key: 'chainSlug' | 'minOrder' | 'freeDeliveryThreshold') =>
+      input[key] !== undefined && input[key] !== store[key];
+    if (input.status !== undefined) this.authorizeStatus(store.status, input.status as string);
+    if (changes('chainSlug')) this.authorizeStanding();
+    if (changes('minOrder') || changes('freeDeliveryThreshold')) {
+      this.authorize(PERMISSION.PRICING_WRITE);
+    }
 
     const data: Prisma.StoreUpdateInput = {
       ...(input.name !== undefined ? { name: input.name as Prisma.InputJsonValue } : {}),
@@ -417,9 +479,11 @@ export class StoresService extends BaseService {
     return this.get(id);
   }
 
+  /** Removing a stall is a decision about who trades: the admins'. */
   async remove(id: string): Promise<void> {
     const store = await this.get(id);
     this.authorizeStore(store);
+    this.authorizeStanding();
     // Soft delete: past orders still reference this store.
     await this.repository.softDelete(id);
   }

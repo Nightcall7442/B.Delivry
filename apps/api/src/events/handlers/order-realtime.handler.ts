@@ -1,7 +1,13 @@
 /**
  * Order/Delivery events → websocket rooms.
  */
-import { ORDER_STATUS, PAYMENT_STATUS, type PaymentStatus } from '@bazar/constants';
+import {
+  ORDER_STATUS,
+  PAYMENT_STATUS,
+  type PaymentStatus,
+  type SubstitutionAnswer,
+  type SubstitutionAnsweredBy,
+} from '@bazar/constants';
 import { WS_EVENT } from '@bazar/types';
 import { money } from '../../common/dto/index.js';
 import type { RealtimePublisher } from '../../infrastructure/redis/realtime-events.js';
@@ -48,6 +54,43 @@ export function registerOrderRealtimeHandlers(events: EventBus, realtime: Realti
       { orderId, previousTotal, total },
     );
   });
+
+  // Substitution questions: the customer's screen shows the question, the courier's shows the
+  // answer. Both personal rooms too, in case either app never joined the order room.
+  const substitution = async (event: {
+    payload: {
+      orderId: string;
+      customerId: string;
+      courierId: string;
+      askId: string;
+      orderItemId: string;
+      fallback: SubstitutionAnswer;
+      dueAt: string;
+      createdAt: string;
+      answer?: SubstitutionAnswer;
+      answeredBy?: SubstitutionAnsweredBy;
+      answeredAt?: string;
+    };
+  }) => {
+    const { orderId, customerId, courierId } = event.payload;
+    await realtime.emitToRooms(
+      [room.order(orderId), room.customer(customerId), room.courier(courierId)],
+      WS_EVENT.ORDER_SUBSTITUTION,
+      {
+        orderId,
+        id: event.payload.askId,
+        orderItemId: event.payload.orderItemId,
+        fallback: event.payload.fallback,
+        answer: event.payload.answer ?? null,
+        answeredBy: event.payload.answeredBy ?? null,
+        answeredAt: event.payload.answeredAt ?? null,
+        dueAt: event.payload.dueAt,
+        createdAt: event.payload.createdAt,
+      },
+    );
+  };
+  events.on(ORDER_EVENT.SUBSTITUTION_ASKED, substitution);
+  events.on(ORDER_EVENT.SUBSTITUTION_ANSWERED, substitution);
 
   // Chat: both ends of the thread, plus the courier's own room in case the
   // courier app never joined the order room.

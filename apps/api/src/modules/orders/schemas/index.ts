@@ -11,6 +11,7 @@ export {
   quoteGroupOrderSchema,
   orderStatusSchema,
   quoteOrderSchema,
+  substitutionAnswerSchema,
 } from '@bazar/validation';
 
 import { PAYMENT_METHOD, PAYMENT_STATUS } from '@bazar/constants';
@@ -18,6 +19,8 @@ import { idSchema, listQuerySchema, orderStatusSchema, queryBoolean } from '@baz
 import { z } from 'zod';
 
 export const orderIdParamsSchema = z.object({ id: idSchema });
+export const orderItemParamsSchema = z.object({ id: idSchema, itemId: idSchema });
+export const substitutionAskParamsSchema = z.object({ id: idSchema, askId: idSchema });
 
 export const orderNumberParamsSchema = z.object({
   number: z.string().trim().min(4).max(32),

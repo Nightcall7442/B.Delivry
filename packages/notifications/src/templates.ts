@@ -16,6 +16,8 @@ export const TEMPLATE = {
   ORDER_FAILED: 'order.failed',
   /** The stall did not have something: the line left the bill, the order goes on. */
   ORDER_ITEMS_MISSING: 'order.items_missing',
+  /** The stall did not have something and the customer asked to be called: answer in the app. */
+  ORDER_SUBSTITUTION_ASK: 'order.substitution_ask',
   /** SMS to the person receiving an order placed for them. */
   ORDER_FOR_RECIPIENT: 'order.for_recipient',
   PAYMENT_CAPTURED: 'payment.captured',
@@ -90,6 +92,12 @@ export const TEMPLATE_CHANNELS: Record<TemplateKey, readonly NotificationChannel
     NOTIFICATION_CHANNEL.IN_APP,
   ],
   'order.items_missing': [
+    NOTIFICATION_CHANNEL.PUSH,
+    NOTIFICATION_CHANNEL.TELEGRAM,
+    NOTIFICATION_CHANNEL.IN_APP,
+  ],
+  // Minutes to answer: no SMS, which may arrive after the time is up.
+  'order.substitution_ask': [
     NOTIFICATION_CHANNEL.PUSH,
     NOTIFICATION_CHANNEL.TELEGRAM,
     NOTIFICATION_CHANNEL.IN_APP,

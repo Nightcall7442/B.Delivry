@@ -22,7 +22,7 @@ export const catalogApi = (http: Http) => ({
     http.request<PriceIndexDto>('GET', '/catalog/price-index', {
       query: cityId === undefined ? {} : { cityId },
     }),
-  /** Vendor/staff: the write side of the catalogue. */
+  /** The desk: the write side of the catalogue (it keeps every stall's shelf). */
   updateProduct: (id: string, body: UpdateProductDto) =>
     http.request<ProductDto>('PATCH', `/products/${id}`, { body }),
   /**

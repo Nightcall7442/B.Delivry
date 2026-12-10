@@ -5,6 +5,7 @@ import { createHash, createHmac } from 'node:crypto';
 import type { StorageConfig, StorageFolder } from '../../../config/index.js';
 import type { Logger } from '../../../infrastructure/logger/index.js';
 import { providerErrors } from '../../../infrastructure/telemetry/metrics.js';
+import { storageEndpoint, uploadBase } from '../public-url.js';
 import {
   isPrivateFolder,
   type StorageProvider,
@@ -40,10 +41,7 @@ export class S3StorageProvider implements StorageProvider {
     this.accessKey = config.accessKey ?? '';
     this.secretKey = config.secretKey ?? '';
     // Path-style so MinIO and R2 work without per-bucket DNS.
-    this.endpoint = (config.endpoint ?? `https://s3.${config.region}.amazonaws.com`).replace(
-      /\/$/,
-      '',
-    );
+    this.endpoint = storageEndpoint(config);
   }
 
   private objectPath(folder: StorageFolder, key: string): string {
@@ -81,7 +79,7 @@ export class S3StorageProvider implements StorageProvider {
       // Private folders have no public URL by design; callers must sign one.
       url: isPrivateFolder(input.folder)
         ? null
-        : `${this.config.publicUrl ?? this.endpoint}/${input.folder}/${input.key}`,
+        : `${uploadBase(this.config)}/${input.folder}/${input.key}`,
       size: input.body.byteLength,
     };
   }

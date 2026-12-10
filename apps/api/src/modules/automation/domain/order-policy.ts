@@ -15,7 +15,12 @@ import {
   type PaymentMethod,
   type PaymentStatus,
 } from '@bazar/constants';
-import type { DecisionReasonDto, OrderConfirmPolicy, SensorsPolicy } from '@bazar/types';
+import type {
+  DecisionReasonDto,
+  OrderConfirmPolicy,
+  SensorsPolicy,
+  SubstitutionsPolicy,
+} from '@bazar/types';
 
 /**
  * A new tenant starts in shadow: nothing is decided for the desk, but from the first order on the
@@ -44,6 +49,15 @@ export const DEFAULT_SENSORS_POLICY: SensorsPolicy = {
   courierLooks: true,
 };
 
+/**
+ * A courier at the stall cannot wait long, and a good the customer did not agree to is worse than
+ * one left out: three minutes, then it leaves the bill.
+ */
+export const DEFAULT_SUBSTITUTIONS_POLICY: SubstitutionsPolicy = {
+  askMinutes: 3,
+  unanswered: 'REMOVE',
+};
+
 /** What the rules look at. Gathered once by the service; nothing here reads the world. */
 export interface OrderFacts {
   total: number;
@@ -52,8 +66,17 @@ export interface OrderFacts {
   paymentStatus: PaymentStatus;
   /** This customer's delivered orders, all time. */
   deliveredOrders: number;
-  /** Failed, or cancelled after confirmation, within the problem window. */
+  /**
+   * Within the problem window, orders that went wrong because of the customer: a courier at the door
+   * nobody opened, or a cancel by the customer after the desk said yes. A stall that ran out, or no
+   * courier found, is not the customer's record.
+   */
   recentProblems: number;
+  /**
+   * One order of a cross-bazaar trip. Its stalls share one courier, and a follower's search waits
+   * for the leader: confirming one alone can strand it, so the trip is a person's call.
+   */
+  grouped: boolean;
 }
 
 export interface OrderVerdict {
@@ -108,6 +131,8 @@ export function evaluateOrder(facts: OrderFacts, policy: OrderConfirmPolicy): Or
       limit: policy.maxRecentProblems,
     });
   }
+
+  if (facts.grouped) reasons.push({ code: DECISION_REASON.GROUP_ORDER });
 
   if (reasons.length > 0) return { verdict: DECISION_VERDICT.REVIEW, reasons };
   if (!paymentReady(facts.paymentMethod, facts.paymentStatus)) {

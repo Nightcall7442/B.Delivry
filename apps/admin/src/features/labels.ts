@@ -2,7 +2,7 @@
  * Operational wording. The customer apps say "Принимаем заказ"; the desk says
  * what the row is waiting for.
  */
-import type { OrderStatus } from '@bazar/constants';
+import { DEFAULT_TIMEZONE, type OrderStatus } from '@bazar/constants';
 import type { CourierStatus, DeliveryStatus } from '@bazar/constants';
 
 // Ochre does not read as text on paper (2.8:1): its stamps keep the ochre rim and ink letters.
@@ -66,13 +66,51 @@ export const VEHICLE_LABEL: Record<string, string> = {
   VAN: 'фургон',
 };
 
+/** The bazaar's clock, not the browser's: a desk abroad or a laptop on UTC still reads Tashkent. */
+const ZONE = DEFAULT_TIMEZONE;
+
 export const when = (iso: string): string =>
   new Date(iso).toLocaleString('ru-RU', {
+    timeZone: ZONE,
     day: 'numeric',
     month: 'short',
     hour: '2-digit',
     minute: '2-digit',
   });
+
+/** «12 декабря 2026 г.» in Tashkent: a day, without the hour. */
+export const deskDate = (iso: string): string =>
+  new Date(iso).toLocaleDateString('ru-RU', {
+    timeZone: ZONE,
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+/** «2026-12-10» in Tashkent: which local day an instant falls on. */
+const localDay = (date: Date): string => date.toLocaleDateString('en-CA', { timeZone: ZONE });
+
+const DAY_MS = 86_400_000;
+
+/**
+ * A moment the desk acts by — a deadline, «снято до» — in Tashkent time: «09:00» today, «завтра,
+ * 09:00» / «вчера, 09:00», else «12 дек., 09:00». A 24-hour hide «до 09:00» alone would not say
+ * which morning. Tashkent keeps no summer time, so a day is always 24 hours there.
+ */
+export function deskTime(iso: string, now: Date = new Date()): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString('ru-RU', {
+    timeZone: ZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const day = localDay(at);
+  if (day === localDay(now)) return time;
+  if (day === localDay(new Date(now.getTime() + DAY_MS))) return `завтра, ${time}`;
+  if (day === localDay(new Date(now.getTime() - DAY_MS))) return `вчера, ${time}`;
+  const date = at.toLocaleDateString('ru-RU', { timeZone: ZONE, day: 'numeric', month: 'short' });
+  return `${date}, ${time}`;
+}
 
 export const ago = (iso: string | null): string => {
   // Never reported is not «long ago».

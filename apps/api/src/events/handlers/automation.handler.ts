@@ -1,11 +1,11 @@
 /**
  * The autopilot's ears:
  *   the money for a waiting order arrived → decide it again (it may confirm itself now)
- *   a person confirmed or declined an order → set their call beside the machine's
+ *   the desk confirmed or declined a waiting order → set its call beside the machine's
  * The first look, at placement, happens inside order creation, so the customer's own response
  * already carries a confirmed order.
  */
-import { HUMAN_VERDICT, PAYMENT_STATUS, type PaymentStatus } from '@bazar/constants';
+import { HUMAN_VERDICT, ORDER_STATUS, PAYMENT_STATUS, type PaymentStatus } from '@bazar/constants';
 import { ConflictError, InvalidStateTransitionError } from '../../common/errors/domain.errors.js';
 import { systemContext } from '../../common/types/request-context.js';
 import { runWithContext } from '../../common/tenant/tenant-context.js';
@@ -49,18 +49,20 @@ export function registerAutomationHandlers(events: EventBus, deps: AutomationHan
   events.on(PAYMENT_EVENT.AUTHORIZED, onPaid(PAYMENT_STATUS.AUTHORIZED));
   events.on(PAYMENT_EVENT.CAPTURED, onPaid(PAYMENT_STATUS.CAPTURED));
 
-  events.on(ORDER_EVENT.CONFIRMED, async (event) => {
-    if (event.payload.autoConfirmed) return;
+  // A waiting order confirmed or cancelled: the desk's call is set beside the machine's, from any
+  // path that moved it (buttons, the status override). Later moves answer a different question.
+  events.on(ORDER_EVENT.STATUS_CHANGED, async (event) => {
+    const { orderId, from, to, actorId } = event.payload;
+    if (from !== ORDER_STATUS.PENDING) return;
+    const verdict =
+      to === ORDER_STATUS.CONFIRMED
+        ? HUMAN_VERDICT.CONFIRM
+        : to === ORDER_STATUS.CANCELLED
+          ? HUMAN_VERDICT.CANCEL
+          : null;
+    if (verdict === null) return;
     await runWithContext(systemContext(event.tenantId, `human:${event.id}`, 'uz'), () =>
-      deps.automation.recordHuman(event.payload.orderId, HUMAN_VERDICT.CONFIRM),
-    );
-  });
-
-  // Only the desk's no is a verdict on the order; a customer changing their mind is not.
-  events.on(ORDER_EVENT.CANCELLED, async (event) => {
-    if (event.payload.cancelledBy !== 'staff') return;
-    await runWithContext(systemContext(event.tenantId, `human:${event.id}`, 'uz'), () =>
-      deps.automation.recordHuman(event.payload.orderId, HUMAN_VERDICT.CANCEL),
+      deps.automation.recordMove(orderId, verdict, actorId),
     );
   });
 }

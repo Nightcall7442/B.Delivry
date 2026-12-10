@@ -16,11 +16,14 @@ import {
   createGroupOrderSchema,
   createOrderSchema,
   orderIdParamsSchema,
+  orderItemParamsSchema,
   orderNumberParamsSchema,
   ordersListQuerySchema,
   quoteGroupOrderSchema,
   quoteOrderSchema,
   repeatOrderSchema,
+  substitutionAnswerSchema,
+  substitutionAskParamsSchema,
 } from '../schemas/index.js';
 
 const chatMessageSchema = z.object({ text: z.string().trim().min(1).max(500) });
@@ -129,6 +132,24 @@ export function ordersRoutes(controller: OrdersController) {
         ],
       },
       controller.reprice,
+    );
+
+    // «Позвонить мне» without the call: the courier asks about a line, the customer (or the desk on
+    // the phone) answers. Who may do which is the service's per-order decision.
+    app.post(
+      '/:id/items/:itemId/substitution-ask',
+      { preHandler: [requireCourier, validate({ params: orderItemParamsSchema })] },
+      controller.askSubstitution,
+    );
+    app.post(
+      '/:id/substitution-asks/:askId/answer',
+      {
+        preHandler: validate({
+          params: substitutionAskParamsSchema,
+          body: substitutionAnswerSchema,
+        }),
+      },
+      controller.answerSubstitution,
     );
 
     // Operator controls.

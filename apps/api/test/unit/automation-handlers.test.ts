@@ -26,7 +26,7 @@ function setup(decides: boolean, confirmFails = false) {
         calls.push(['decide', ...args]);
         return decides;
       },
-      async recordHuman(...args: unknown[]) {
+      async recordMove(...args: unknown[]) {
         calls.push(['human', ...args]);
       },
     } as never,
@@ -69,26 +69,26 @@ describe('automation handlers', () => {
     expect(calls.at(-1)).toEqual(['confirm', 'o1', true]);
   });
 
-  it('records a person’s confirm and the desk’s cancel, not the machine’s or the customer’s', async () => {
+  it('passes every move out of «waiting» on, with who made it, and nothing else', async () => {
     const { calls, publish } = setup(false);
-    const confirmed = (autoConfirmed: boolean) =>
-      createEvent(ORDER_EVENT.CONFIRMED, {
+    const moved = (from: string, to: string, actorId: string | null) =>
+      createEvent(ORDER_EVENT.STATUS_CHANGED, {
         ...ref,
-        autoConfirmed,
-        scheduledFor: null,
-        priority: false,
-      });
-    const cancelled = (cancelledBy: 'customer' | 'staff' | 'system') =>
-      createEvent(ORDER_EVENT.CANCELLED, { ...ref, reason: 'x', cancelledBy, refundable: false });
-    await publish(() => confirmed(true));
-    await publish(() => cancelled('customer'));
-    await publish(() => cancelled('system'));
+        from,
+        to,
+        actorId,
+        comment: null,
+      } as never);
+    // Later moves answer a different question; a waiting order moving elsewhere is no verdict.
+    await publish(() => moved('CONFIRMED', 'CANCELLED', 'desk-user'));
+    await publish(() => moved('PENDING', 'SEARCHING_COURIER', 'desk-user'));
     expect(calls).toEqual([]);
-    await publish(() => confirmed(false));
-    await publish(() => cancelled('staff'));
+    // Whoever moved it is the service's question (the platform and the customer are not verdicts).
+    await publish(() => moved('PENDING', 'CONFIRMED', 'desk-user'));
+    await publish(() => moved('PENDING', 'CANCELLED', null));
     expect(calls).toEqual([
-      ['human', 'o1', 'confirm'],
-      ['human', 'o1', 'cancel'],
+      ['human', 'o1', 'confirm', 'desk-user'],
+      ['human', 'o1', 'cancel', null],
     ]);
   });
 });

@@ -1807,6 +1807,34 @@
   cursor: default;
 }
 
+/* ---- the courier's question about a line the stall did not have ---- */
+/* It waits for an answer: the paper gets a pomegranate edge, the clock under the name. */
+.ask::before {
+  box-shadow: inset 0 0 0 2px var(--pomegranate);
+}
+.askActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.askActions .rcCta {
+  flex: 1 1 180px;
+}
+.askActions .rcCta:disabled {
+  opacity: 0.6;
+}
+/* The second answer: the same button, outlined. */
+.rcCtaQuiet {
+  background: transparent;
+  color: var(--pomegranate);
+  box-shadow: inset 0 0 0 1.5px var(--pomegranate);
+}
+.rcCtaQuiet:hover {
+  background: transparent;
+  color: var(--pomegranate-deep);
+}
+
 /* ---- legal documents on paper ---- */
 .legalSection + .legalSection {
   margin-top: 22px;

@@ -18,12 +18,20 @@ rest, and how far the machine can be trusted.
   scale photo answers the waiting «Покажите товар» (`LooksService.answerFromScale`); a fresh one
   answers a new ask on the spot, and a courier at the stall may answer it (`GET /looks/at-stall`).
 
+- Substitutions (`policy.substitutions`): how long a customer who chose «Позвонить мне» has to answer
+  the courier's in-app question about a missing line, and what stands if they do not. The questions
+  themselves live in the orders module (`SubstitutionsService`); this module only holds the policy
+  and counts the answers for the stats.
+
+- Sweep (`jobs/workers/autopilot-sweep.job.ts`, every minute): picks up whatever a lost delayed job
+  left behind — overdue desk deadlines, unanswered substitution questions, goods due back on sale.
+
 Modes: `off` (nothing written; the old `autoConfirmOrders` cash switch applies), `shadow` (the
 default: decides and writes, a person still confirms), `live` (confirms what passes).
 
 ## Depends on
 
-Prisma (`automation_policies`, `automation_decisions`, `orders`), the cache, the job queue, the
+Prisma (`automation_policies`, `automation_decisions`, `orders`, `substitution_asks`), the cache, the job queue, the
 realtime publisher, and the admin module's `autoConfirmOrders` switch.
 
 ## Exposes

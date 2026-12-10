@@ -10,9 +10,22 @@ export const storesApi = (http: Http) => ({
   get: (id: string) => http.request<StoreDto>('GET', `/stores/${id}`),
   update: (id: string, body: UpdateStoreDto) =>
     http.request<StoreDto>('PATCH', `/stores/${id}`, { body }),
-  /** The desk: every stall of the tenant, in review, closed or suspended ones included. */
-  all: () =>
-    http.paginated<StoreDto>('/stores', { pageSize: 100, anyStatus: true }).then((p) => p.items),
+  /**
+   * The desk: every stall of the tenant, in review, closed or suspended ones included — page after
+   * page, since one page holds at most 100 and a bazaar has more stalls than that.
+   */
+  all: async (): Promise<StoreDto[]> => {
+    const stores: StoreDto[] = [];
+    for (let page = 1; ; page += 1) {
+      const { items, pagination } = await http.paginated<StoreDto>('/stores', {
+        page,
+        pageSize: 100,
+        anyStatus: true,
+      });
+      stores.push(...items);
+      if (!pagination.hasNext || items.length === 0) return stores;
+    }
+  },
   /** The desk: the whole shelf from one spreadsheet (see products.service importCsv). */
   importProducts: (id: string, csv: string) =>
     http.request<{ created: number; updated: number; skipped: string[] }>(

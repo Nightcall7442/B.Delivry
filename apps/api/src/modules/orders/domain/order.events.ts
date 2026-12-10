@@ -1,7 +1,12 @@
 /**
  * Order domain events: OrderCreated, OrderConfirmed, OrderStatusChanged, OrderCancelled.
  */
-import type { OrderStatus, PaymentMethod } from '@bazar/constants';
+import type {
+  OrderStatus,
+  PaymentMethod,
+  SubstitutionAnswer,
+  SubstitutionAnsweredBy,
+} from '@bazar/constants';
 
 export const ORDER_EVENT = {
   CREATED: 'order.created',
@@ -12,6 +17,10 @@ export const ORDER_EVENT = {
   FAILED: 'order.failed',
   REPRICED: 'order.repriced',
   MESSAGE: 'order.message',
+  /** The courier asked the customer about a line the stall did not have. */
+  SUBSTITUTION_ASKED: 'order.substitution_asked',
+  /** That question was settled: by the customer, by the desk, or by the clock. */
+  SUBSTITUTION_ANSWERED: 'order.substitution_answered',
 } as const;
 
 export type OrderEventName = (typeof ORDER_EVENT)[keyof typeof ORDER_EVENT];
@@ -85,5 +94,26 @@ export interface OrderEventPayloads {
       text: string;
       createdAt: string;
     };
+  };
+  'order.substitution_asked': OrderRef & {
+    askId: string;
+    orderItemId: string;
+    courierId: string;
+    /** The line's name, for the push. */
+    name: Record<string, string>;
+    fallback: SubstitutionAnswer;
+    dueAt: string;
+    createdAt: string;
+  };
+  'order.substitution_answered': OrderRef & {
+    askId: string;
+    orderItemId: string;
+    courierId: string;
+    fallback: SubstitutionAnswer;
+    answer: SubstitutionAnswer;
+    answeredBy: SubstitutionAnsweredBy;
+    answeredAt: string;
+    dueAt: string;
+    createdAt: string;
   };
 }

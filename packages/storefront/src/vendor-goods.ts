@@ -1,8 +1,10 @@
 /**
- * What the stall's Goods screen rests on: the shelf as the API hands it over, the order the goods
- * are shown in, the search over them, and the two numbers a seller edits — price and stock.
+ * What a stall's Goods screen rests on — the desk keeps every stall's shelf now (the file keeps its
+ * name from when the seller did): the shelf as the API hands it over, the order the goods are shown
+ * in, the search over them, the two numbers edited there — price and stock — and the desk's
+ * counter price on a customer's «попросить скидку».
  *
- * Money crosses the wire as integer tiyin; the seller reads and types soum: «12 500» on the screen
+ * Money crosses the wire as integer tiyin; the desk reads and types soum: «12 500» on the screen
  * is 1 250 000 in the request.
  */
 import {
@@ -12,7 +14,7 @@ import {
   type Currency,
   type ProductUnit,
 } from '@bazar/constants';
-import type { MoneyDto, Translated, UpdateProductDto } from '@bazar/types';
+import type { HaggleDto, MoneyDto, Translated, UpdateProductDto } from '@bazar/types';
 
 import { tr } from './i18n.js';
 import {
@@ -214,6 +216,27 @@ export function parseSaleInput(text: string, price: MoneyDto): InputResult<numbe
     return { ok: false, error: 'Цена со скидкой — ниже обычной' };
   }
   return parsed;
+}
+
+/**
+ * The desk's own number for a customer's «попросить скидку», in soum as typed → minor units.
+ * Between what the customer offers and the price on the counter: lower is a bigger discount than
+ * anyone asked for (a typo with a missing zero), and the list price itself is no discount — the
+ * desk declines instead.
+ */
+export function parseCounterPrice(
+  text: string,
+  ask: Pick<HaggleDto, 'askedPrice' | 'listPrice'>,
+): InputResult<number> {
+  const price = parsePriceInput(text, ask.listPrice.currency);
+  if (!price.ok) return price;
+  if (price.value < ask.askedPrice.amount) {
+    return { ok: false, error: 'Ниже, чем просит покупатель: для такой цены нажмите «Согласен»' };
+  }
+  if (price.value >= ask.listPrice.amount) {
+    return { ok: false, error: 'Цена должна быть ниже, чем на витрине, — или откажите' };
+  }
+  return price;
 }
 
 const FRACTIONAL: readonly ProductUnit[] = [

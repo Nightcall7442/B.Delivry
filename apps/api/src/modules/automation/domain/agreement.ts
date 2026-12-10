@@ -39,7 +39,7 @@ const median = (values: number[]): number | null => {
 export function agreementStats(
   pairs: readonly DecisionPair[],
   since: Date,
-): Omit<AutomationStatsDto, 'sensors'> {
+): Omit<AutomationStatsDto, 'sensors' | 'substitutions'> {
   const verdicts: Record<DecisionVerdict, number> = {
     [DECISION_VERDICT.CONFIRM]: 0,
     [DECISION_VERDICT.REVIEW]: 0,

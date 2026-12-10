@@ -5,8 +5,11 @@ import {
   COUPON_CODE_REGEX,
   LIMITS,
   ORDER_STATUS,
+  OVERRUN_PERCENT_CHOICES,
   PAYMENT_METHOD,
+  SUBSTITUTION_ANSWER,
   SUBSTITUTION_POLICY,
+  type OverrunPercent,
 } from '@bazar/constants';
 import { z } from 'zod';
 import { latLngSchema } from './geo.schema.js';
@@ -30,6 +33,14 @@ export const createOrderSchema = z.object({
   /** For the vendor, not the courier: how ripe, how big, which cut. */
   vendorComment: optionalText(500),
   substitutionPolicy: z.nativeEnum(SUBSTITUTION_POLICY).optional(),
+  /** How much heavier weighed goods may come out; omit for the default. */
+  overrunPercent: z
+    .number()
+    .int()
+    .refine((value): value is OverrunPercent =>
+      (OVERRUN_PERCENT_CHOICES as readonly number[]).includes(value),
+    )
+    .optional(),
   couponCode: z.string().trim().toUpperCase().regex(COUPON_CODE_REGEX).optional(),
   /** ISO time for a scheduled delivery; omit for "as soon as possible". */
   scheduledFor: isoDateSchema.optional(),
@@ -117,3 +128,8 @@ export const orderListQuerySchema = z.object({
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 export type QuoteOrderInput = z.infer<typeof quoteOrderSchema>;
 export type ChangeOrderStatusInput = z.infer<typeof changeOrderStatusSchema>;
+
+/** The customer's (or the desk's) answer to a courier's substitution question. */
+export const substitutionAnswerSchema = z.object({
+  answer: z.nativeEnum(SUBSTITUTION_ANSWER),
+});

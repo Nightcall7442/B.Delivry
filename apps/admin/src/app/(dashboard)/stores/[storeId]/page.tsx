@@ -3,6 +3,7 @@
 import {
   CASHBACK,
   PROMOTION,
+  SALE,
   STORE_TAG,
   STORE_TYPE,
   type StoreTag,
@@ -12,17 +13,33 @@ import {
   STORE_TYPE_LABEL,
   UNIT_LABEL,
   arrivedToday,
+  discountPercent,
+  isFractionalUnit,
+  isSetPriced,
   isShopfront,
+  parseCounterPrice,
+  parseSaleInput,
+  parseTierRows,
+  priceInputText,
+  sameTiers,
+  stockText,
   tagLabel,
+  tierRowsOf,
+  toStallProducts,
   tr,
+  type InputResult,
+  type PriceTier,
+  type TierRow,
+  validateProductEdit,
 } from '@bazar/storefront';
 import type { HaggleDto, ProductDto, SalesReportDto, StoreDto } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 
 import { Demand } from '@/features/demand';
-import { api } from '@/lib/api';
+import { deskTime } from '@/features/labels';
+import { api, apiErrorText } from '@/lib/api';
 
 type Tab = 'products' | 'import' | 'arrivals' | 'haggle' | 'revenue' | 'demand';
 
@@ -648,25 +665,45 @@ function Products({
   say: (text: string) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, { price: string; stock: string }>>({});
+  const [errors, setErrors] = useState<Record<string, { price?: string; stock?: string }>>({});
+  /** The good whose sale and quantity prices are open under its row. */
+  const [dealsOf, setDealsOf] = useState<string | null>(null);
   const draft = (product: ProductDto) =>
     drafts[product.id] ?? {
-      price: String(product.price.amount / 100),
-      stock: product.stock === null ? '' : String(product.stock),
+      price: priceInputText(product.price.amount, product.price.currency),
+      stock: product.stock === null ? '' : stockText(product.stock),
     };
+  const edit = (product: ProductDto, key: 'price' | 'stock', text: string) => {
+    setDrafts({ ...drafts, [product.id]: { ...draft(product), [key]: text } });
+    setErrors(({ [product.id]: _gone, ...rest }) => rest);
+  };
 
   const save = async (product: ProductDto) => {
-    const d = draft(product);
-    const price = Math.round(Number(d.price.replace(',', '.')) * 100);
-    if (!Number.isFinite(price) || price <= 0) return say('Цена должна быть числом');
+    // «15 000», «12,5» are prices; «abc» in the stock is a mistake, never «unlimited» or «sold out».
+    const result = validateProductEdit(draft(product), product);
+    if (!result.ok) {
+      setErrors({ ...errors, [product.id]: result.errors });
+      return;
+    }
+    if (!result.changed) return say(`${tr(product.name, 'ru')}: без изменений`);
     try {
-      await api().catalog.updateProduct(product.id, {
-        price: { amount: price, currency: product.price.currency },
-        ...(d.stock.trim() === '' ? {} : { stock: Number(d.stock) }),
-      });
+      // On sale, a lower price is a deeper cut (struck at the week's lowest); any other change of
+      // the price is an edit, and an edit ends the sale — the API's rule.
+      const deeper = product.oldPrice !== null && result.update.price.amount < product.price.amount;
+      if (deeper) {
+        const { stock } = result.update;
+        if (stock !== undefined && stock !== product.stock) {
+          await api().catalog.updateProduct(product.id, { stock });
+        }
+        await api().catalog.startSale(product.id, result.update.price);
+      } else {
+        await api().catalog.updateProduct(product.id, result.update);
+      }
+      setDrafts(({ [product.id]: _saved, ...rest }) => rest);
       say(`${tr(product.name, 'ru')}: сохранено`);
       onChange();
-    } catch {
-      say('Не сохранилось');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Не сохранилось'));
     }
   };
   const toggle = async (product: ProductDto) => {
@@ -704,97 +741,342 @@ function Products({
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
-          {products.map((product) => (
-            <tr key={product.id}>
-              <td className="px-4 py-2">
-                <div className="flex items-center gap-3">
-                  <label className="cursor-pointer" title="Сменить фото">
-                    {/* A product is framed 4:5, like everywhere else. */}
-                    {product.images[0] ? (
-                      <span className="photo-grade relative block h-10 w-8 overflow-hidden rounded-lg">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={product.images[0].url}
-                          alt=""
-                          className="h-full w-full object-cover"
+          {products.map((product) => {
+            const rowErrors = errors[product.id];
+            const tiers = product.priceTiers?.length ?? 0;
+            const open = dealsOf === product.id;
+            return (
+              <Fragment key={product.id}>
+                <tr>
+                  <td className="px-4 py-2">
+                    <div className="flex items-center gap-3">
+                      <label className="cursor-pointer" title="Сменить фото">
+                        {/* A product is framed 4:5, like everywhere else. */}
+                        {product.images[0] ? (
+                          <span className="photo-grade relative block h-10 w-8 overflow-hidden rounded-lg">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={product.images[0].url}
+                              alt=""
+                              className="h-full w-full object-cover"
+                            />
+                          </span>
+                        ) : (
+                          <span className="flex h-10 w-8 items-center justify-center rounded-lg bg-sand-100 text-xs text-ink-muted">
+                            фото
+                          </span>
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => void photo(product, e.target.files?.[0])}
                         />
-                      </span>
-                    ) : (
-                      <span className="flex h-10 w-8 items-center justify-center rounded-lg bg-sand-100 text-xs text-ink-muted">
-                        фото
-                      </span>
-                    )}
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => void photo(product, e.target.files?.[0])}
-                    />
-                  </label>
-                  <div>
-                    <div className="font-medium">{tr(product.name, 'ru')}</div>
-                    <div className="text-xs text-ink-muted">
-                      за {UNIT_LABEL[product.unit]}
-                      {arrivedToday(product) ? ' · сегодня привезли' : ''}
+                      </label>
+                      <div>
+                        <div className="font-medium">{tr(product.name, 'ru')}</div>
+                        <div className="text-xs text-ink-muted">
+                          за {UNIT_LABEL[product.unit]}
+                          {arrivedToday(product) ? ' · сегодня привезли' : ''}
+                          {product.oldPrice ? ` · скидка −${discountPercent(product)}%` : ''}
+                          {tiers > 0 ? ' · опт' : ''}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              </td>
-              <td className="px-4 py-2">
-                <input
-                  className="field w-28 tabular-nums"
-                  value={draft(product).price}
-                  onChange={(e) =>
-                    setDrafts({
-                      ...drafts,
-                      [product.id]: { ...draft(product), price: e.target.value },
-                    })
-                  }
-                />
-              </td>
-              <td className="px-4 py-2">
-                <input
-                  className="field w-24 tabular-nums"
-                  placeholder="∞"
-                  value={draft(product).stock}
-                  onChange={(e) =>
-                    setDrafts({
-                      ...drafts,
-                      [product.id]: { ...draft(product), stock: e.target.value },
-                    })
-                  }
-                />
-              </td>
-              <td className="px-4 py-2">
-                <button
-                  type="button"
-                  className={`badge ${product.available ? 'badge-ok' : ''}`}
-                  onClick={() => void toggle(product)}
-                >
-                  {product.available ? 'да' : 'нет'}
-                </button>
-                {/* Off on a courier's report: it comes back by itself; a tap puts it back now. */}
-                {!product.available && product.hiddenUntil ? (
-                  <span className="mt-1 block text-xs text-ink-muted">
-                    курьер не нашёл; вернётся в{' '}
-                    {new Date(product.hiddenUntil).toLocaleTimeString('ru-RU', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </span>
+                  </td>
+                  <td className="px-4 py-2 align-top">
+                    <input
+                      className={`field w-28 tabular-nums ${rowErrors?.price ? 'border-danger' : ''}`}
+                      inputMode="decimal"
+                      aria-label={`Цена: ${tr(product.name, 'ru')}`}
+                      aria-invalid={rowErrors?.price ? true : undefined}
+                      value={draft(product).price}
+                      onChange={(e) => edit(product, 'price', e.target.value)}
+                    />
+                    {rowErrors?.price ? (
+                      <span className="mt-1 block max-w-[10rem] text-xs text-danger">
+                        {rowErrors.price}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="px-4 py-2 align-top">
+                    <input
+                      className={`field w-24 tabular-nums ${rowErrors?.stock ? 'border-danger' : ''}`}
+                      placeholder="∞"
+                      inputMode={isFractionalUnit(product.unit) ? 'decimal' : 'numeric'}
+                      aria-label={`Остаток: ${tr(product.name, 'ru')}`}
+                      aria-invalid={rowErrors?.stock ? true : undefined}
+                      value={draft(product).stock}
+                      onChange={(e) => edit(product, 'stock', e.target.value)}
+                    />
+                    {rowErrors?.stock ? (
+                      <span className="mt-1 block max-w-[10rem] text-xs text-danger">
+                        {rowErrors.stock}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="px-4 py-2">
+                    <button
+                      type="button"
+                      className={`badge ${product.available ? 'badge-ok' : ''}`}
+                      onClick={() => void toggle(product)}
+                    >
+                      {product.available ? 'да' : 'нет'}
+                    </button>
+                    {/* Off on a courier's report: it comes back by itself; a tap puts it back now. */}
+                    {!product.available && product.hiddenUntil ? (
+                      <span className="mt-1 block text-xs text-ink-muted">
+                        курьер не нашёл; вернётся: {deskTime(product.hiddenUntil)}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-2 text-right">
+                    <button
+                      type="button"
+                      className="btn-secondary mr-2"
+                      aria-expanded={open}
+                      onClick={() => setDealsOf(open ? null : product.id)}
+                    >
+                      {isSetPriced(product.unit) ? 'Скидка · «3 за…»' : 'Скидка · опт'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => void save(product)}
+                    >
+                      Сохранить
+                    </button>
+                  </td>
+                </tr>
+                {open ? (
+                  <tr>
+                    <td colSpan={5} className="bg-sand-50 px-4 py-3">
+                      <Deals product={product} onChange={onChange} say={say} />
+                    </td>
+                  </tr>
                 ) : null}
-              </td>
-              <td className="px-4 py-2 text-right">
-                <button type="button" className="btn-secondary" onClick={() => void save(product)}>
-                  Сохранить
-                </button>
-              </td>
-            </tr>
-          ))}
+              </Fragment>
+            );
+          })}
         </tbody>
       </table>
     </div>
   );
+}
+
+/**
+ * «Честная скидка» and quantity prices of one good — what the stall's own app used to offer. The
+ * desk types the new price only; the customer sees the lowest price of the last week struck
+ * through. Quantity prices: «от 10 кг по 16 000» for weighed goods, «3 шт за 10 000» for counted
+ * ones, up to three steps.
+ */
+function Deals({
+  product,
+  onChange,
+  say,
+}: {
+  product: ProductDto;
+  onChange: () => void;
+  say: (text: string) => void;
+}) {
+  const currency = product.price.currency;
+  const unit = UNIT_LABEL[product.unit];
+  const setPriced = isSetPriced(product.unit);
+  const [sale, setSale] = useState('');
+  const [rows, setRows] = useState<TierRow[]>(() => tierRowsFor(product));
+  const [errors, setErrors] = useState<{ sale?: string | undefined; tiers?: string | undefined }>(
+    {},
+  );
+  const [busy, setBusy] = useState(false);
+
+  const run = async (action: () => Promise<ProductDto>, done: string, fallback: string) => {
+    setBusy(true);
+    try {
+      const saved = await action();
+      setRows(tierRowsFor(saved));
+      setErrors({});
+      say(`${tr(product.name, 'ru')}: ${done}`);
+      onChange();
+    } catch (cause) {
+      say(apiErrorText(cause, fallback));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startSale = () => {
+    const cut = parseSaleInput(sale, product.price);
+    if (!cut.ok || cut.value === null) {
+      setErrors({ ...errors, sale: cut.ok ? 'Впишите цену со скидкой' : cut.error });
+      return;
+    }
+    const price = cut.value;
+    void run(
+      async () => {
+        const saved = await api().catalog.startSale(product.id, { amount: price, currency });
+        setSale('');
+        return saved;
+      },
+      'скидка включена',
+      'Скидка не включилась',
+    );
+  };
+
+  const saveTiers = (clear: boolean) => {
+    const ladder: InputResult<PriceTier[]> = clear
+      ? { ok: true, value: [] }
+      : parseTierRows(rows, {
+          unit: product.unit,
+          minQuantity: product.minQuantity,
+          price: product.price,
+        });
+    if (!ladder.ok) {
+      setErrors({ ...errors, tiers: ladder.error });
+      return;
+    }
+    const current = toStallProducts([product])[0]?.tiers ?? [];
+    if (sameTiers(ladder.value, current)) {
+      setErrors({ ...errors, tiers: undefined });
+      return say(`${tr(product.name, 'ru')}: без изменений`);
+    }
+    void run(
+      () =>
+        api().catalog.setTiers(
+          product.id,
+          ladder.value.map((tier) => ({
+            minQuantity: tier.minQuantity,
+            price: { amount: tier.price, currency },
+          })),
+        ),
+      clear ? 'опт снят' : 'опт сохранён',
+      'Опт не сохранился',
+    );
+  };
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <div>
+        <span className="eyebrow">Скидка</span>
+        {product.oldPrice ? (
+          <div className="mt-1 flex flex-wrap items-center gap-3">
+            <span>
+              −{discountPercent(product)}%: покупатель видит{' '}
+              <s className="tabular-nums">{formatMoney(product.oldPrice.amount)}</s> зачёркнутой.
+              Цена ниже в строке — скидка глубже, выше — скидка снимется.
+            </span>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy}
+              onClick={() =>
+                void run(() => api().catalog.endSale(product.id), 'скидка снята', 'Скидка осталась')
+              }
+            >
+              Снять скидку
+            </button>
+          </div>
+        ) : (
+          <div className="mt-1 flex flex-wrap items-start gap-2">
+            <label className="block">
+              <input
+                className={`field w-32 tabular-nums ${errors.sale ? 'border-danger' : ''}`}
+                inputMode="decimal"
+                placeholder="новая цена"
+                aria-label={`Цена со скидкой, сум / ${unit}`}
+                aria-invalid={errors.sale ? true : undefined}
+                value={sale}
+                disabled={busy}
+                onChange={(e) => {
+                  setSale(e.target.value);
+                  setErrors({ ...errors, sale: undefined });
+                }}
+              />
+            </label>
+            <button type="button" className="btn-primary" disabled={busy} onClick={startSale}>
+              Включить скидку
+            </button>
+            <span className="w-full text-xs text-ink-muted">
+              {errors.sale ? (
+                <span className="text-danger">{errors.sale}</span>
+              ) : (
+                `Сум за ${unit}. Зачёркнутой покупатель увидит самую низкую цену за ${SALE.REFERENCE_DAYS} дней — скидка честная. У кого товар в избранном, получат уведомление.`
+              )}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div>
+        <span className="eyebrow">{setPriced ? 'Оптом и «3 за …»' : 'Оптом дешевле'}</span>
+        <div className="mt-1 grid grid-cols-[auto_auto] gap-2 sm:w-max">
+          <span className="text-xs text-ink-muted">
+            {setPriced ? `Сколько, ${unit}` : `От, ${unit}`}
+          </span>
+          <span className="text-xs text-ink-muted">
+            {setPriced ? 'За все, сум' : `По, сум / ${unit}`}
+          </span>
+          {rows.map((row, i) => (
+            <Fragment key={i}>
+              <input
+                className="field w-24 tabular-nums"
+                inputMode={isFractionalUnit(product.unit) ? 'decimal' : 'numeric'}
+                aria-label={`Ступень ${i + 1}: количество`}
+                value={row.quantity}
+                disabled={busy}
+                onChange={(e) => {
+                  setRows(rows.map((r, j) => (j === i ? { ...r, quantity: e.target.value } : r)));
+                  setErrors({ ...errors, tiers: undefined });
+                }}
+              />
+              <input
+                className="field w-32 tabular-nums"
+                inputMode="decimal"
+                aria-label={`Ступень ${i + 1}: цена`}
+                value={row.price}
+                disabled={busy}
+                onChange={(e) => {
+                  setRows(rows.map((r, j) => (j === i ? { ...r, price: e.target.value } : r)));
+                  setErrors({ ...errors, tiers: undefined });
+                }}
+              />
+            </Fragment>
+          ))}
+        </div>
+        <p className={`mt-1 text-xs ${errors.tiers ? 'text-danger' : 'text-ink-muted'}`}>
+          {errors.tiers ??
+            (setPriced
+              ? 'Возьмут столько — заплатят за все столько. Пустые строки — без акции.'
+              : `Кто берёт больше, платит меньше за каждый ${unit} — на весь заказ. Пустые строки — без опта.`)}
+        </p>
+        <div className="mt-2 flex gap-2">
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => saveTiers(false)}
+          >
+            Сохранить опт
+          </button>
+          {(product.priceTiers?.length ?? 0) > 0 ? (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={busy}
+              onClick={() => saveTiers(true)}
+            >
+              Снять опт
+            </button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The ladder's rows as the desk edits them: the steps it has, then blank rows up to three. */
+function tierRowsFor(product: ProductDto): TierRow[] {
+  const view = toStallProducts([product])[0];
+  return view ? tierRowsOf(view) : [];
 }
 
 function Arrivals({
@@ -977,16 +1259,19 @@ function Haggle({ storeId, say }: { storeId: string; say: (text: string) => void
   }, [storeId]);
 
   const answer = async (row: HaggleDto, accept: boolean) => {
-    const own = counter[row.id]?.trim();
+    const own = counter[row.id]?.trim() ?? '';
+    let price: number | undefined;
+    if (accept && own !== '') {
+      const parsed = parseCounterPrice(own, row);
+      if (!parsed.ok) return say(parsed.error);
+      price = parsed.value;
+    }
     try {
-      await api().haggle.answer(row.id, {
-        accept,
-        ...(accept && own ? { price: Math.round(Number(own) * 100) } : {}),
-      });
+      await api().haggle.answer(row.id, { accept, ...(price === undefined ? {} : { price }) });
       say(accept ? 'Цена отправлена покупателю' : 'Отказ отправлен');
       load();
-    } catch {
-      say('Не получилось ответить');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Не получилось ответить'));
     }
   };
 

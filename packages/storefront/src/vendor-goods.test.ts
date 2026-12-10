@@ -1,8 +1,10 @@
+import type { HaggleDto } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 
 import {
   MAX_PRICE_MINOR,
   isSoldOut,
+  parseCounterPrice,
   parsePriceInput,
   parseTierRows,
   parseSaleInput,
@@ -202,6 +204,29 @@ describe('parsePriceInput', () => {
     expect(parsePriceInput('21474836.47')).toEqual({ ok: true, value: MAX_PRICE_MINOR });
     expect(parsePriceInput('21474836.48')).toMatchObject({ ok: false });
     expect(parsePriceInput('99999999999')).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseCounterPrice', () => {
+  const ask = {
+    listPrice: { amount: 1_000_000, currency: 'UZS' },
+    askedPrice: { amount: 900_000, currency: 'UZS' },
+  } as Pick<HaggleDto, 'askedPrice' | 'listPrice'>;
+
+  it('takes a counter price between the ask and the list price, in tiyin', () => {
+    expect(parseCounterPrice('9 500', ask)).toEqual({ ok: true, value: 950_000 });
+    expect(parseCounterPrice('9000', ask)).toEqual({ ok: true, value: 900_000 });
+    expect(parseCounterPrice('9999,99', ask)).toEqual({ ok: true, value: 999_999 });
+  });
+
+  it('refuses a counter below the ask (a missing zero), at the list price, or no number', () => {
+    expect(parseCounterPrice('950', ask)).toMatchObject({ ok: false });
+    expect(parseCounterPrice('8999', ask)).toMatchObject({ ok: false });
+    expect(parseCounterPrice('10000', ask)).toMatchObject({ ok: false });
+    expect(parseCounterPrice('12000', ask)).toMatchObject({ ok: false });
+    for (const bad of ['', '0', 'дёшево']) {
+      expect(parseCounterPrice(bad, ask)).toMatchObject({ ok: false });
+    }
   });
 });
 

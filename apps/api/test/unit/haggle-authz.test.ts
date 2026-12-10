@@ -54,6 +54,12 @@ function service() {
     updatedAt: new Date(),
     product: { name: { ru: 'Яблоки' }, price: 10_000, currency: 'UZS', storeId },
   });
+  // The asks as stored: what `answer` reads, and what its conditional write changes.
+  const rows = new Map<string, ReturnType<typeof ask>>();
+  const stored = (id: string) => {
+    if (!rows.has(id)) rows.set(id, ask(id.replace('ask-on-', '')));
+    return rows.get(id)!;
+  };
   const svc = new HaggleService({
     prisma: {
       store: {
@@ -63,15 +69,33 @@ function service() {
       },
       discountRequest: {
         async findFirst({ where }: { where: { id: string } }) {
-          return ask(where.id.replace('ask-on-', ''));
+          return stored(where.id);
+        },
+        async findFirstOrThrow({ where }: { where: { id: string } }) {
+          return stored(where.id);
         },
         async findMany({ where }: { where: { storeId?: string } }) {
           listed.push(where.storeId ?? where);
           return [ask(where.storeId ?? 'st-stall')];
         },
-        async update({ where, data }: { where: { id: string }; data: { status: string } }) {
+        async updateMany({
+          where,
+          data,
+        }: {
+          where: { id: string; tenantId: string; status: string; expiresAt: { gt: Date } };
+          data: { status: string };
+        }) {
+          const row = stored(where.id);
+          if (
+            row.tenantId !== where.tenantId ||
+            row.status !== where.status ||
+            row.expiresAt <= where.expiresAt.gt
+          ) {
+            return { count: 0 };
+          }
           answered.push({ id: where.id, status: data.status });
-          return { ...ask(where.id.replace('ask-on-', '')), ...data };
+          Object.assign(row, data);
+          return { count: 1 };
         },
       },
     },
@@ -88,7 +112,7 @@ function service() {
     logger: { error() {}, warn() {}, info() {}, debug() {} },
     events: { async publish() {} },
   } as never);
-  return { svc, answered, told, listed };
+  return { svc, answered, told, listed, rows, stored };
 }
 
 describe('the asks on a stall', () => {
@@ -149,5 +173,36 @@ describe('answering an ask', () => {
       expect(answered).toEqual([]);
       expect(told).toEqual([]);
     }
+  });
+
+  it('is written once: a second operator on the same ask gets a 409, and nothing more is sent', async () => {
+    const { svc, answered, told } = service();
+    await runWithContext(asOperator, () => svc.answer('ask-on-st-stall', { accept: false }));
+    const sent = told.length;
+    await expect(
+      runWithContext(asAdmin, () => svc.answer('ask-on-st-stall', { accept: true })),
+    ).rejects.toThrow(/Already answered/);
+    expect(answered).toEqual([{ id: 'ask-on-st-stall', status: 'DECLINED' }]);
+    expect(told).toHaveLength(sent);
+  });
+
+  it('two answers at once: the write decides, not the read before it', async () => {
+    const { svc, answered } = service();
+    const results = await Promise.allSettled([
+      runWithContext(asOperator, () => svc.answer('ask-on-st-stall', { accept: true })),
+      runWithContext(asAdmin, () => svc.answer('ask-on-st-stall', { accept: false })),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(answered).toHaveLength(1);
+  });
+
+  it('is refused once the ask has run out, and the customer is not told', async () => {
+    const { svc, answered, told, stored } = service();
+    stored('ask-on-st-stall').expiresAt = new Date(Date.now() - 1000);
+    await expect(
+      runWithContext(asOperator, () => svc.answer('ask-on-st-stall', { accept: true })),
+    ).rejects.toThrow(/expired/);
+    expect(answered).toEqual([]);
+    expect(told).toEqual([]);
   });
 });

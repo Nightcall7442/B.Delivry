@@ -12,7 +12,8 @@
  *
  * Then the roads off that path: the customer changes their mind, the desk declines an order the
  * stall cannot gather, a line is not at the stall, the goods are gone altogether, a basket below the minimum,
- * a stranger asking for someone else's order.
+ * a stranger asking for someone else's order, a bill that would grow past what the customer agreed to,
+ * and a missing line the customer settles from their phone.
  *
  * Every actor goes through @bazar/api-client, as the apps do; see ./harness.ts.
  */
@@ -159,7 +160,11 @@ describe.skipIf('skip' in db)(
 
       // At the counter: the meat weighs 1,4 kg, not 1,5 — the bill follows the scale, and the
       // scale photo is the answer to the ask: no operator had to chase the stall for it.
-      const scalePhoto = 'https://cdn.example.test/weighing/meat.jpg';
+      // A file the upload route wrote: a link from anywhere else is refused (see the bill test).
+      const scalePhoto = new URL(
+        '/storage/weighing/meat-scale.jpg',
+        api.container.config.app.baseUrl,
+      ).toString();
       await courier.orders.actualQuantities(placed.id, [
         {
           orderItemId: lineOf(placed, world.meat.id).id,
@@ -349,6 +354,86 @@ describe.skipIf('skip' in db)(
       const refused = await refusal(order(items));
       expect(refused.status).toBe(422);
     });
+
+    it('keeps the bill within what the customer agreed to, and asks them about what is missing', async () => {
+      // «Не дороже» on the weighed meat, and «позвоните мне» if something is not there.
+      const placed = await customer.orders.create({
+        storeId: world.storeId,
+        addressId,
+        paymentMethod: 'CASH',
+        substitutionPolicy: 'CALL',
+        overrunPercent: 0,
+        items: [
+          { productId: world.meat.id, quantity: 1 },
+          { productId: world.bread.id, quantity: 2 },
+        ],
+      });
+      expect(placed.billLimit?.amount).toBe(placed.totals.total.amount);
+      const trip = await atTheCounter(placed);
+      const meat = lineOf(placed, world.meat.id).id;
+      const bread = lineOf(placed, world.bread.id).id;
+
+      // The piece on the scale is heavier: the courier may not put it on the bill.
+      expect(
+        await refusal(
+          courier.orders.actualQuantities(placed.id, [{ orderItemId: meat, actualQuantity: 1.2 }]),
+        ),
+      ).toEqual({ status: 409, code: 'BILL_LIMIT' });
+      // A photo from someone else's server is not shown to the customer.
+      expect(
+        (
+          await refusal(
+            courier.orders.actualQuantities(placed.id, [
+              {
+                orderItemId: meat,
+                actualQuantity: 1,
+                photoUrl: 'https://cdn.example.test/weighing/meat.jpg',
+              },
+            ]),
+          )
+        ).status,
+      ).toBe(409);
+      await courier.orders.actualQuantities(placed.id, [
+        { orderItemId: meat, actualQuantity: 0.95 },
+      ]);
+
+      // No bread: the courier asks in the app instead of anybody phoning.
+      expect((await refusal(customer.orders.askSubstitution(placed.id, bread))).status).toBe(403);
+      const ask = await courier.orders.askSubstitution(placed.id, bread);
+      expect(ask).toMatchObject({ orderItemId: bread, answer: null, fallback: 'REMOVE' });
+      // Asking twice is the same question.
+      expect((await courier.orders.askSubstitution(placed.id, bread)).id).toBe(ask.id);
+      expect((await customer.orders.get(placed.id)).substitutionAsks).toHaveLength(1);
+
+      const answered = await customer.orders.answerSubstitution(placed.id, ask.id, 'REMOVE');
+      expect(answered).toMatchObject({ answer: 'REMOVE', answeredBy: 'customer' });
+      // The desk cannot overrule the customer; the same answer again is no news.
+      expect(
+        (await refusal(desk.orders.answerSubstitution(placed.id, ask.id, 'REPLACE'))).status,
+      ).toBe(409);
+      await customer.orders.answerSubstitution(placed.id, ask.id, 'REMOVE');
+
+      // «Убрать» binds the courier: the line goes, it cannot come back as a lookalike.
+      expect(
+        (
+          await refusal(
+            courier.orders.actualQuantities(placed.id, [{ orderItemId: bread, actualQuantity: 2 }]),
+          )
+        ).status,
+      ).toBe(409);
+      await courier.orders.actualQuantities(placed.id, [{ orderItemId: bread, actualQuantity: 0 }]);
+      const weighed = await customer.orders.get(placed.id);
+      expect(weighed.totals.subtotal.amount).toBe(28_500_00);
+
+      await handOver(trip);
+      expect((await customer.orders.get(placed.id)).status).toBe(ORDER_STATUS.DELIVERED);
+      // The bread came off sale by the courier's word; the next test buys it again.
+      await waitFor('the bread to come off sale', async () => {
+        const row = await desk.catalog.product(world.bread.id);
+        return row.available ? undefined : row;
+      });
+      await desk.catalog.setAvailability(world.bread.id, true);
+    }, 60_000);
 
     it('shows an order to no one but its parties', async () => {
       const placed = await order([{ productId: world.meat.id, quantity: 1 }]);

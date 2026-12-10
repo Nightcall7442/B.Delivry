@@ -318,14 +318,16 @@ model TenantSettings {
 // fills with defaults, so a rule added later needs no migration; `version` names the rules each
 // decision was made under.
 model AutomationPolicy {
-  tenantId     String   @id
-  orderConfirm Json
+  tenantId      String   @id
+  orderConfirm  Json
   // The courier as the desk's eyes: hide what ran out, answer «Покажите товар» from the scale.
-  sensors      Json     @default("{}")
-  version      Int      @default(1)
-  updatedById  String?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  sensors       Json     @default("{}")
+  // «Позвонить мне» without the call: how long the customer has to answer, and what stands if not.
+  substitutions Json     @default("{}")
+  version       Int      @default(1)
+  updatedById   String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@map("automation_policies")
 }
@@ -1128,6 +1130,9 @@ model Order {
   // What the courier does when the stall is out of something, and what the
   // customer wants the vendor to know ("помидоры покрепче").
   substitutionPolicy SubstitutionPolicy @default(CALL)
+  // The most the customer agreed to pay once weighed goods come out heavier: the checkout total
+  // plus their chosen share of the weighed lines. Null on orders placed before the limit existed.
+  maxTotal           Int?
   vendorComment      String?
   cancelReason       String?
   // null = as soon as possible.
@@ -1162,15 +1167,16 @@ model Order {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  items         OrderItem[]
-  statusHistory OrderStatusHistory[]
-  messages      ChatMessage[]
-  delivery      Delivery?
-  payments      Payment[]
-  reviews       Review[]
-  notifications Notification[]
-  tickets       SupportTicket[]
-  redemption    CouponRedemption?
+  items            OrderItem[]
+  substitutionAsks SubstitutionAsk[]
+  statusHistory    OrderStatusHistory[]
+  messages         ChatMessage[]
+  delivery         Delivery?
+  payments         Payment[]
+  reviews          Review[]
+  notifications    Notification[]
+  tickets          SupportTicket[]
+  redemption       CouponRedemption?
 
   @@unique([tenantId, number])
   @@index([tenantId, status, placedAt])
@@ -1226,11 +1232,39 @@ model OrderItem {
   // When the scale photo was taken: a fresh one answers «Покажите товар» for the same good.
   weighedAt        DateTime?
 
+  substitutionAsk SubstitutionAsk?
+
   createdAt DateTime @default(now())
 
   @@index([orderId])
   @@index([productId, weighedAt])
   @@map("order_items")
+}
+
+// The stall did not have a line and the customer asked to be called: the courier asks in the app
+// instead. One question per line; the customer (or the desk, on the phone) answers it, and past
+// dueAt the desk's fallback does.
+model SubstitutionAsk {
+  id          String    @id @default(uuid())
+  tenantId    String
+  orderId     String
+  order       Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItemId String    @unique
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  courierId   String
+  // What stands when nobody answers by dueAt (REPLACE | REMOVE): the desk's rule when it was asked.
+  fallback    String
+  // REPLACE | REMOVE; null while open.
+  answer      String?
+  // customer | desk | timeout; set together with the answer.
+  answeredBy  String?
+  answeredAt  DateTime?
+  dueAt       DateTime
+  createdAt   DateTime  @default(now())
+
+  @@index([orderId])
+  @@index([tenantId, createdAt])
+  @@map("substitution_asks")
 }
 
 enum HaggleStatus {

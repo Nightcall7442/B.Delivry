@@ -50,7 +50,8 @@ export async function startApi(databaseUrl: string): Promise<Api> {
     ...process.env,
     NODE_ENV: 'test',
     DATABASE_URL: databaseUrl,
-    LOG_LEVEL: 'silent',
+    // E2E_LOG=error shows what a 500 was about.
+    LOG_LEVEL: process.env.E2E_LOG ?? 'silent',
     SMS_PROVIDER: 'console',
     STORAGE_PROVIDER: 'local',
     MAPS_PROVIDER: 'osm',

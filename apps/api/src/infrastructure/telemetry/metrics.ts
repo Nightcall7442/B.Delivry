@@ -40,6 +40,19 @@ export const automationDecisions = new Counter({
 });
 
 /** What the courier's reports did by themselves: goods hidden, «Покажите товар» answered. */
+export const substitutionAsks = new Counter({
+  name: 'bazar_substitution_asks_total',
+  help: 'Substitution questions asked by couriers and settled, by who settled them',
+  labelNames: ['event'] as const,
+  registers: [registry],
+});
+
+export const billLimitRejections = new Counter({
+  name: 'bazar_bill_limit_rejections_total',
+  help: 'Weighings turned back because they went past the customer bill limit',
+  registers: [registry],
+});
+
 export const automationSensors = new Counter({
   name: 'bazar_automation_sensors_total',
   help: 'Actions taken on courier reports without the desk',

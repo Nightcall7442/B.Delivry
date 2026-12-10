@@ -45,6 +45,9 @@ export const updateProductSchema = createProductSchema
     oldPrice: z.null().optional(),
     available: z.boolean().optional(),
     tags: z.array(z.nativeEnum(STORE_TAG)).max(6).optional(),
+    // null: stop counting (a bazaar stall rarely does). Checked before the coercion, which would
+    // read null as 0 — «sold out».
+    stock: z.union([z.null(), z.coerce.number().min(0)]).optional(),
   });
 
 /** «Честная скидка»: only the new price is typed; the struck-through one comes from the history. */

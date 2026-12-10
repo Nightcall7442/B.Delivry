@@ -43,6 +43,7 @@ const REASON_TEXT: Record<DecisionReason, string> = {
   too_many_items: 'Много позиций',
   new_customer: 'Новый покупатель',
   recent_problems: 'Были проблемы с заказами',
+  group_order: 'Часть сборного заказа',
 };
 
 export const reasonTitle = (code: DecisionReason): string => REASON_TEXT[code];

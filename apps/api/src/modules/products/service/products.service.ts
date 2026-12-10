@@ -1,5 +1,5 @@
 /**
- * Products business logic. Vendor-side catalog management and price history.
+ * Products business logic. The desk's catalogue management and price history.
  */
 import type { ProductUnit } from '@bazar/constants';
 import {
@@ -395,6 +395,18 @@ export class ProductsService extends BaseService {
     if (product === null || !(await this.repository.restoreIfDue(id, now))) return false;
     await this.invalidate(product.storeId);
     return true;
+  }
+
+  /**
+   * The sweep behind `restoreHidden`: every good of the tenant whose report's time is up goes back
+   * on sale, so a delayed restore that was lost does not leave it off for good. Not announced
+   * either, for the same reason. Returns how many came back.
+   */
+  async restoreAllDue(now: Date = new Date()): Promise<number> {
+    if (this.context().system !== true) throw new ForbiddenError('Only the platform restores so');
+    const { count, storeIds } = await this.repository.restoreAllDue(now);
+    for (const storeId of storeIds) await this.invalidate(storeId);
+    return count;
   }
 
   /**

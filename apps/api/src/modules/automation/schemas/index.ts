@@ -8,12 +8,15 @@ import {
   PAYMENT_METHOD,
   REVIEW_FALLBACK,
   SENSORS,
+  SUBSTITUTION_ANSWER,
+  SUBSTITUTIONS,
 } from '@bazar/constants';
 import { idSchema } from '@bazar/validation';
 import { z } from 'zod';
 import {
   DEFAULT_ORDER_CONFIRM_POLICY as D,
   DEFAULT_SENSORS_POLICY as S,
+  DEFAULT_SUBSTITUTIONS_POLICY as Q,
 } from '../domain/order-policy.js';
 
 const values = <T extends Record<string, string>>(object: T) =>
@@ -58,15 +61,30 @@ export const sensorsPolicySchema = z.object({
   courierLooks: z.boolean().default(S.courierLooks),
 });
 
-/** Either part may come alone: what is not sent is kept as it is. */
+export const substitutionsPolicySchema = z.object({
+  askMinutes: z
+    .number()
+    .int()
+    .min(SUBSTITUTIONS.ASK_MINUTES_MIN)
+    .max(SUBSTITUTIONS.ASK_MINUTES_MAX)
+    .default(Q.askMinutes),
+  unanswered: z.enum(values(SUBSTITUTION_ANSWER)).default(Q.unanswered),
+});
+
+/** Any part may come alone: what is not sent is kept as it is. */
 export const updatePolicySchema = z
   .object({
     orderConfirm: orderConfirmPolicySchema.optional(),
     sensors: sensorsPolicySchema.optional(),
+    substitutions: substitutionsPolicySchema.optional(),
   })
-  .refine((body) => body.orderConfirm !== undefined || body.sensors !== undefined, {
-    message: 'Nothing to change',
-  });
+  .refine(
+    (body) =>
+      body.orderConfirm !== undefined ||
+      body.sensors !== undefined ||
+      body.substitutions !== undefined,
+    { message: 'Nothing to change' },
+  );
 export type UpdatePolicyBody = z.infer<typeof updatePolicySchema>;
 
 export const statsQuery = z.object({

@@ -34,6 +34,8 @@ import {
 } from '../infrastructure/redis/index.js';
 import { createMapProvider } from '../integrations/maps/index.js';
 import { createStorageProvider, type StorageProvider } from '../integrations/storage/index.js';
+import { STORAGE_FOLDER } from '../config/storage.config.js';
+import { isOwnUpload } from '../integrations/storage/public-url.js';
 import { buildJobHandlers } from '../jobs/index.js';
 import { reportJobFailure } from '../jobs/report-failure.js';
 import { createPaymentProviders } from '../integrations/payments/index.js';
@@ -99,7 +101,13 @@ import {
   NotificationsService,
   TelegramBotService,
 } from '../modules/notifications/index.js';
-import { OrdersController, OrdersRepository, OrdersService } from '../modules/orders/index.js';
+import {
+  OrdersController,
+  OrdersRepository,
+  OrdersService,
+  SubstitutionsRepository,
+  SubstitutionsService,
+} from '../modules/orders/index.js';
 import {
   PaymentsController,
   PaymentsRepository,
@@ -176,6 +184,7 @@ export interface Container {
     haggle: HaggleService;
     looks: LooksService;
     automation: AutomationService;
+    substitutions: SubstitutionsService;
     regulars: RegularsService;
     notifications: NotificationsService;
     telegramBot: TelegramBotService;
@@ -289,6 +298,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     analytics: new AnalyticsRepository(prisma),
     audit: new AuditRepository(prisma),
     automation: new AutomationRepository(prisma),
+    substitutions: new SubstitutionsRepository(prisma),
     auth: new AuthRepository(prisma),
     cart: new CartRepository(prisma),
     catalog: new CatalogRepository(prisma),
@@ -377,6 +387,13 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     realtime,
     // The automation service is built a few lines down; asked only once a request runs.
     sensors: () => automation.sensors(),
+    // An answer is a catalogue picture the desk uploaded or a courier's scale shot.
+    isOwnUpload: (url) =>
+      isOwnUpload(url, {
+        storage: config.storage,
+        apiBaseUrl: config.app.baseUrl,
+        folders: [STORAGE_FOLDER.PRODUCT_IMAGES, STORAGE_FOLDER.WEIGHING],
+      }),
   });
   const regulars = new RegularsService({ ...deps, prisma });
   const automation = new AutomationService({
@@ -387,7 +404,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     realtime,
     legacyAutoConfirm: (tenantId) => admin.autoConfirm(tenantId),
   });
-  const orders = new OrdersService({
+  const orders: OrdersService = new OrdersService({
     ...deps,
     prisma,
     repository: repositories.orders,
@@ -399,6 +416,21 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     promotions,
     haggle,
     autoConfirm: (orderId) => automation.decideOrder(orderId),
+    // Built just below; asked only once a weighing comes in.
+    settleOverdueAsks: (orderId): Promise<void> => substitutions.settleOverdueOf(orderId),
+    isWeighingPhoto: (url) =>
+      isOwnUpload(url, {
+        storage: config.storage,
+        apiBaseUrl: config.app.baseUrl,
+        folders: [STORAGE_FOLDER.WEIGHING],
+      }),
+  });
+  const substitutions: SubstitutionsService = new SubstitutionsService({
+    ...deps,
+    repository: repositories.substitutions,
+    orders,
+    queue,
+    policy: () => automation.substitutions(),
   });
 
   const paymentProviders: Map<string, PaymentProvider> = createPaymentProviders(
@@ -479,6 +511,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     haggle,
     looks,
     automation,
+    substitutions,
     notifications,
     orders,
     regulars,
@@ -517,7 +550,9 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     automation: new AutomationController(automation),
     regulars: new RegularsController(regulars),
     notifications: new NotificationsController(notifications, telegramBot),
-    orders: new OrdersController(orders, payments),
+    orders: new OrdersController(orders, payments, substitutions, (ids) =>
+      automation.reviewsOf(ids),
+    ),
     payments: new PaymentsController(
       payments,
       config.payments.payme === undefined

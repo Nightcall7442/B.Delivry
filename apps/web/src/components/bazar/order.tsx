@@ -43,14 +43,24 @@ import { useLiveOrder } from '@/features/orders';
 import { api } from '@/lib/api';
 
 import s from './bazar.module.css';
+import { SubstitutionQuestions, SubstitutionSummary, useAskClock } from './substitution-asks';
 
 const VEHICLES = ['FOOT', 'BICYCLE', 'SCOOTER', 'MOTORBIKE', 'CAR', 'VAN'];
 
 export function BazaarOrder({ orderId, locale }: { orderId: string; locale: string }) {
   const t = createT(locale);
   const { user, ready: authReady } = useAuth();
-  const { order, courier, courierInfo, etaMinutes, cancellable, ready, cancel } =
-    useLiveOrder(orderId);
+  const {
+    order,
+    courier,
+    courierInfo,
+    etaMinutes,
+    cancellable,
+    ready,
+    cancel,
+    answerSubstitution,
+  } = useLiveOrder(orderId);
+  const askClock = useAskClock(order?.substitutionAsks ?? []);
   const [confirming, setConfirming] = useState(false);
   const [chat, setChat] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -273,6 +283,14 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
         {/* Room for the map to show through while the courier is out. */}
         {!terminal ? <div className={s.mapWindow} /> : null}
 
+        {/* The courier is at the stall and a line is missing: the answer cannot wait below. */}
+        <SubstitutionQuestions
+          order={order}
+          locale={locale}
+          now={askClock}
+          onAnswer={answerSubstitution}
+        />
+
         {courierInfo && !terminal ? (
           <section className={`${s.receipt} ${s.sheet}`}>
             <div className={s.rcVendor} style={{ margin: 0 }}>
@@ -351,6 +369,8 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
             })}
           </p>
         ) : null}
+
+        <SubstitutionSummary order={order} locale={locale} now={askClock} />
 
         <section className={s.receipt}>
           <div className={s.rcHead}>
@@ -464,6 +484,12 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
               <dd>{t.money(order.totals.total.amount)}</dd>
             </div>
           </dl>
+          {order.billLimit && !terminal ? (
+            // The promise from checkout: weighed goods may come out heavier, the bill not past this.
+            <p className={s.rcHint}>
+              {t('order.billLimit', { amount: t.money(order.billLimit.amount) })}
+            </p>
+          ) : null}
           {weighed ? <span className={s.stamp}>{t('receipt.weighed')}</span> : null}
           {order.comment ? <p className={`${s.rcHint} ${s.rcPre}`}>{order.comment}</p> : null}
 

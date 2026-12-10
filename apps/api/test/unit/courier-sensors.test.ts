@@ -24,7 +24,7 @@ type Sensors = {
   courierLooks: boolean;
 };
 
-function handler(sensors: Sensors, alreadyOff: string[] = []) {
+function handler(sensors: Sensors, alreadyOff: string[] = [], broken: string[] = []) {
   const events = new InProcessEventBus(logger as never);
   const hidden: { productId: string; until: Date }[] = [];
   const answered: [string, string][] = [];
@@ -34,10 +34,12 @@ function handler(sensors: Sensors, alreadyOff: string[] = []) {
     options: Record<string, unknown>;
   }[] = [];
   const emitted: { room: string; event: string; data: Record<string, unknown> }[] = [];
+  const errors: Record<string, unknown>[] = [];
   registerSensorHandlers(events, {
     automation: { sensors: async () => sensors } as never,
     products: {
       async hideAsMissing(productId: string, until: Date) {
+        if (broken.includes(productId)) throw new Error('row lost');
         if (alreadyOff.includes(productId)) return null;
         hidden.push({ productId, until });
         return { storeId: 'st1', name: { ru: 'Укроп', uz: 'Shivit' } };
@@ -45,6 +47,7 @@ function handler(sensors: Sensors, alreadyOff: string[] = []) {
     } as never,
     looks: {
       async answerFromScale(productId: string, url: string) {
+        if (broken.includes(productId)) throw new Error('row lost');
         answered.push([productId, url]);
         return 1;
       },
@@ -59,7 +62,12 @@ function handler(sensors: Sensors, alreadyOff: string[] = []) {
         emitted.push({ room, event, data });
       },
     } as never,
-    logger: logger as never,
+    logger: {
+      ...logger,
+      error(fields: Record<string, unknown>) {
+        errors.push(fields);
+      },
+    } as never,
   });
   const report = (missing: (string | null)[], photos: { productId: string; url: string }[] = []) =>
     runWithContext(system, () =>
@@ -83,7 +91,7 @@ function handler(sensors: Sensors, alreadyOff: string[] = []) {
         }),
       ),
     );
-  return { hidden, answered, jobs, emitted, report };
+  return { hidden, answered, jobs, emitted, errors, report };
 }
 
 const ON: Sensors = { hideMissingHours: 3, scalePhotoMinutes: 90, courierLooks: true };
@@ -132,6 +140,24 @@ describe('a courier’s weighing report', () => {
     const { answered, report } = handler(ON);
     await report([], [{ productId: 'melon', url: 'https://x/m.jpg' }]);
     expect(answered).toEqual([['melon', 'https://x/m.jpg']]);
+  });
+
+  it('one good or photo that fails is logged and skipped; the rest of the report still counts', async () => {
+    const { hidden, answered, jobs, errors, report } = handler(ON, [], ['dill', 'melon']);
+    await report(
+      ['dill', 'mint'],
+      [
+        { productId: 'melon', url: 'https://x/m.jpg' },
+        { productId: 'grapes', url: 'https://x/g.jpg' },
+      ],
+    );
+    expect(hidden.map((each) => each.productId)).toEqual(['mint']);
+    expect(jobs.map((job) => job.payload['productId'])).toEqual(['mint']);
+    expect(answered).toEqual([['grapes', 'https://x/g.jpg']]);
+    expect(errors).toEqual([
+      expect.objectContaining({ productId: 'dill', orderId: 'o1' }),
+      expect.objectContaining({ productId: 'melon', orderId: 'o1' }),
+    ]);
   });
 
   it('hides nothing when the tenant says never', async () => {
@@ -206,6 +232,40 @@ describe('hiding and restoring a good', () => {
         service.restoreHidden('dill', new Date(Date.now() + 5000)),
       ),
     ).toBe(true);
+  });
+
+  it('the sweep puts back every good whose time is up, for the platform alone', async () => {
+    const calls: string[] = [];
+    const swept: Date[] = [];
+    const service = new ProductsService({
+      logger: logger as never,
+      events: {
+        async publish() {
+          calls.push('published');
+        },
+      } as never,
+      stores: {} as never,
+      cache: {
+        async invalidateByTag(tag: string) {
+          calls.push(`invalidate:${tag}`);
+        },
+      } as never,
+      repository: {
+        async restoreAllDue(now: Date) {
+          swept.push(now);
+          return { count: 3, storeIds: ['st1', 'st2'] };
+        },
+      } as never,
+    });
+    await expect(runWithContext(operator, () => service.restoreAllDue())).rejects.toThrow();
+    expect(swept).toEqual([]);
+    const now = new Date();
+    expect(await runWithContext(system, () => service.restoreAllDue(now))).toBe(3);
+    expect(swept).toEqual([now]);
+    // Both stalls' cached shelves go; nobody is told «снова в наличии».
+    expect(calls).toContain('invalidate:store:st1');
+    expect(calls).toContain('invalidate:store:st2');
+    expect(calls).not.toContain('published');
   });
 
   it('the restore job does nothing when it comes early', async () => {

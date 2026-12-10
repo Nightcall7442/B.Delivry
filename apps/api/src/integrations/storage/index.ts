@@ -7,6 +7,7 @@ import { LocalStorageProvider } from './providers/local.provider.js';
 import { S3StorageProvider } from './providers/s3.provider.js';
 import type { StorageProvider } from './storage-provider.interface.js';
 
+export * from './public-url.js';
 export * from './storage-provider.interface.js';
 
 export function createStorageProvider(config: StorageConfig, logger: Logger): StorageProvider {

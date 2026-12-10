@@ -100,7 +100,9 @@ export class DeliveryRepository extends BaseRepository {
         this.prisma.delivery.findMany({
           where,
           // The trip list names the order and the stall, so a courier's history reads as history.
-          include: { order: { select: { number: true, store: { select: { name: true } } } } },
+          include: {
+            order: { select: { number: true, storeId: true, store: { select: { name: true } } } },
+          },
           orderBy: { createdAt: 'desc' },
           ...page,
         }),

@@ -29,7 +29,7 @@ export function storesRoutes(controller: StoresController) {
   return async (app: FastifyInstance): Promise<void> => {
     // Browsing the marketplace needs no account: a customer picks a bazaar
     // before they sign in. What it shows depends on who asks: the public gets live and closed
-    // stalls, a vendor also their own in any status, the desk all (see catalog/domain/visibility).
+    // stalls, the desk every stall in any status (see catalog/domain/visibility).
     app.get('/', { preHandler: validate({ query: storesListQuerySchema }) }, controller.list);
     app.get('/:id', { preHandler: validate({ params: storeIdParamsSchema }) }, controller.get);
     app.post(

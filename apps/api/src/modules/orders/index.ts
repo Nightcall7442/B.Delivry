@@ -3,6 +3,8 @@
  */
 export { OrdersService } from './service/orders.service.js';
 export { OrdersRepository } from './repository/orders.repository.js';
+export { SubstitutionsService } from './service/substitutions.service.js';
+export { SubstitutionsRepository } from './repository/substitutions.repository.js';
 export { OrdersController } from './controller/orders.controller.js';
 export { ordersRoutes } from './routes/orders.routes.js';
 export {

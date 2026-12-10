@@ -22,6 +22,7 @@ export interface OrderSnapshot {
   paymentStatus: string;
   itemCount: number;
   placedAt: Date;
+  groupId: string | null;
 }
 
 export interface DecisionWrite {
@@ -37,17 +38,36 @@ export class AutomationRepository extends BaseRepository {
     return this.prisma.automationPolicy.findUnique({ where: this.tenantScope() });
   }
 
-  /** Every save is a new version, so a decision can always name the rules it was made under. */
-  savePolicy(
-    policy: { orderConfirm: Prisma.InputJsonValue; sensors: Prisma.InputJsonValue },
+  /**
+   * Every save is a new version, so a decision can always name the rules it was made under. Written
+   * only over the version the caller read (null: there was no row): false when somebody saved first.
+   */
+  async savePolicy(
+    policy: {
+      orderConfirm: Prisma.InputJsonValue;
+      sensors: Prisma.InputJsonValue;
+      substitutions: Prisma.InputJsonValue;
+    },
     userId: string | null,
-  ): Promise<AutomationPolicy> {
+    expectedVersion: number | null,
+  ): Promise<boolean> {
     const { tenantId } = this.tenantScope();
-    return this.prisma.automationPolicy.upsert({
-      where: { tenantId },
-      create: { tenantId, ...policy, updatedById: userId },
-      update: { ...policy, updatedById: userId, version: { increment: 1 } },
+    if (expectedVersion === null) {
+      try {
+        await this.prisma.automationPolicy.create({
+          data: { tenantId, ...policy, updatedById: userId },
+        });
+        return true;
+      } catch (error) {
+        if ((error as { code?: string } | null)?.code === 'P2002') return false;
+        throw error;
+      }
+    }
+    const { count } = await this.prisma.automationPolicy.updateMany({
+      where: { tenantId, version: expectedVersion },
+      data: { ...policy, updatedById: userId, version: { increment: 1 } },
     });
+    return count === 1;
   }
 
   /** What the courier's reports did on their own, over the window. */
@@ -73,6 +93,16 @@ export class AutomationRepository extends BaseRepository {
     };
   }
 
+  /** Substitution questions asked in the window, by who settled them (null: still open). */
+  async substitutionCounts(since: Date) {
+    const rows = await this.prisma.substitutionAsk.groupBy({
+      by: ['answeredBy'],
+      where: { ...this.tenantScope(), createdAt: { gte: since } },
+      _count: { _all: true },
+    });
+    return rows.map((row) => ({ answeredBy: row.answeredBy, count: row._count._all }));
+  }
+
   async order(orderId: string): Promise<OrderSnapshot | null> {
     const row = await this.prisma.order.findFirst({
       where: this.scoped({ id: orderId }),
@@ -86,6 +116,7 @@ export class AutomationRepository extends BaseRepository {
         paymentMethod: true,
         paymentStatus: true,
         placedAt: true,
+        groupId: true,
         _count: { select: { items: true } },
       },
     });
@@ -94,7 +125,12 @@ export class AutomationRepository extends BaseRepository {
     return { ...rest, cityId: addressCityId, itemCount: _count.items };
   }
 
-  /** The customer's record: how often they took delivery, and how often it went wrong lately. */
+  /**
+   * The customer's record: how often they took delivery, and how often it went wrong lately through
+   * them — the courier stood at their door and it failed there, or they cancelled after the desk
+   * confirmed. A customer who cancels before anyone said yes changed their mind; a stall out of
+   * goods or no courier found is the platform's failure, not theirs.
+   */
   async customerRecord(
     customerId: string,
     exceptOrderId: string,
@@ -102,22 +138,65 @@ export class AutomationRepository extends BaseRepository {
   ): Promise<{ delivered: number; problems: number }> {
     const since = new Date(now.getTime() - AUTOMATION.PROBLEM_WINDOW_DAYS * 86_400_000);
     const mine = this.scoped({ customerId, id: { not: exceptOrderId } });
+    const customer = await this.prisma.customer.findFirst({
+      where: this.scoped({ id: customerId }),
+      select: { userId: true },
+    });
     const [delivered, problems] = await Promise.all([
       this.prisma.order.count({ where: { ...mine, status: ORDER_STATUS.DELIVERED } }),
-      // A customer who cancels before anyone said yes changed their mind; one who cancels after the
-      // courier set out, or never opens the door, cost a trip.
       this.prisma.order.count({
         where: {
           ...mine,
           placedAt: { gte: since },
           OR: [
-            { status: ORDER_STATUS.FAILED },
-            { status: ORDER_STATUS.CANCELLED, confirmedAt: { not: null } },
+            {
+              status: ORDER_STATUS.FAILED,
+              statusHistory: { some: { status: ORDER_STATUS.COURIER_ARRIVED } },
+            },
+            ...(customer === null
+              ? []
+              : [
+                  {
+                    status: ORDER_STATUS.CANCELLED,
+                    confirmedAt: { not: null },
+                    statusHistory: {
+                      some: { status: ORDER_STATUS.CANCELLED, actorId: customer.userId },
+                    },
+                  },
+                ]),
           ],
         },
       }),
     ]);
     return { delivered, problems };
+  }
+
+  /** Whether this user is the customer of this order (who moved it, as opposed to the desk). */
+  async isCustomerOf(orderId: string, userId: string): Promise<boolean> {
+    const order = await this.prisma.order.findFirst({
+      where: this.scoped({ id: orderId }),
+      select: { customer: { select: { userId: true } } },
+    });
+    return order?.customer.userId === userId;
+  }
+
+  /**
+   * Decisions whose desk deadline passed with nobody looking: the sweep for lost deadline jobs. Only
+   * the last day: an order the customer cancelled while waiting keeps its row but needs nothing, and
+   * must not crowd the batch forever.
+   */
+  overdueDecisions(now: Date, take: number) {
+    return this.prisma.automationDecision.findMany({
+      where: this.scoped({
+        kind: ORDER_CONFIRM,
+        dueAt: { lte: now, gte: new Date(now.getTime() - 86_400_000) },
+        escalatedAt: null,
+        humanVerdict: null,
+      }),
+      select: { subjectId: true, dueAt: true },
+      orderBy: { dueAt: 'asc' },
+      take,
+    });
   }
 
   /** One decision per order: a second look (the money arrived) replaces the first. */
@@ -178,6 +257,14 @@ export class AutomationRepository extends BaseRepository {
       ).map((order) => [order.id, order.number]),
     );
     return rows.map((row) => ({ ...row, orderNumber: numbers.get(row.subjectId) ?? null }));
+  }
+
+  /** The desk's turn on these orders, where the machine left them to a person. */
+  reviews(orderIds: string[]) {
+    return this.prisma.automationDecision.findMany({
+      where: this.scoped({ kind: ORDER_CONFIRM, subjectId: { in: orderIds } }),
+      select: { subjectId: true, readyAt: true, dueAt: true, escalatedAt: true },
+    });
   }
 
   pairs(since: Date) {

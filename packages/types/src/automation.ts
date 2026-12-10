@@ -10,6 +10,8 @@ import type {
   LookSource,
   PaymentMethod,
   ReviewFallback,
+  SubstitutionAnswer,
+  SubstitutionAnsweredBy,
 } from '@bazar/constants';
 import type { Id, IsoDateTime } from './common.js';
 
@@ -43,9 +45,21 @@ export interface SensorsPolicy {
   courierLooks: boolean;
 }
 
+/**
+ * «Позвонить мне» without the call: the courier asks in the app, the customer taps an answer, and
+ * the clock answers for a customer who does not.
+ */
+export interface SubstitutionsPolicy {
+  /** Minutes the customer has to answer before the fallback stands. */
+  askMinutes: number;
+  /** What happens when nobody answers in time. */
+  unanswered: SubstitutionAnswer;
+}
+
 export interface AutomationPolicyDto {
   orderConfirm: OrderConfirmPolicy;
   sensors: SensorsPolicy;
+  substitutions: SubstitutionsPolicy;
   /** Grows on every change; each decision names the version it was made under. */
   version: number;
   updatedAt: IsoDateTime | null;
@@ -95,6 +109,7 @@ export interface AutomationStatsDto {
   /** Enough checked verdicts and enough agreement to switch to live. */
   readyForLive: boolean;
   sensors: SensorsStatsDto;
+  substitutions: SubstitutionsStatsDto;
 }
 
 export interface SensorsStatsDto {
@@ -104,4 +119,11 @@ export interface SensorsStatsDto {
   looksLapsed: number;
   /** Goods off sale right now on a courier's report, coming back by themselves. */
   hiddenNow: number;
+}
+
+export interface SubstitutionsStatsDto {
+  /** Questions the couriers asked in the window. */
+  asked: number;
+  /** How they were settled: by the customer, by the desk on the phone, by the clock. */
+  answeredBy: Record<SubstitutionAnsweredBy, number>;
 }

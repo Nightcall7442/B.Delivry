@@ -268,6 +268,10 @@ function OfferCard({
   );
 }
 
+/** How many different stalls one trip buys at: one order per stall, or several from one. */
+const stallsOf = (deliveries: readonly DeliveryDto[]): number =>
+  new Set(deliveries.map((row) => row.storeName?.['ru'] ?? row.pickupAddress)).size;
+
 function ActiveCard({
   delivery,
   siblings,
@@ -330,7 +334,9 @@ function ActiveCard({
       {toPickup ? <PickupNotes orderId={delivery.orderId} /> : null}
       {toPickup ? siblings.map((row) => <PickupNotes key={row.id} orderId={row.orderId} />) : null}
       {/* At the counter: customers' «Покажите товар» for this stall, one shot each. */}
-      {delivery.status === 'AT_PICKUP' ? <StallLooks /> : null}
+      {delivery.status === 'AT_PICKUP' ? (
+        <StallLooks severalStalls={stallsOf([delivery, ...siblings]) > 1} />
+      ) : null}
 
       <Pressable onPress={() => setChat((v) => !v)} style={{ marginTop: 8 }} hitSlop={6}>
         <RNText style={s.link}>{chat ? 'Скрыть чат' : 'Чат с клиентом'}</RNText>

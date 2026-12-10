@@ -21,6 +21,7 @@ const regular: OrderFacts = {
   paymentStatus: 'PENDING',
   deliveredOrders: 4,
   recentProblems: 0,
+  grouped: false,
 };
 const policy = DEFAULT_ORDER_CONFIRM_POLICY;
 const codes = (facts: Partial<OrderFacts>, override = {}) =>

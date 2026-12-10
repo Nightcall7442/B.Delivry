@@ -9,7 +9,7 @@ import {
 } from '@bazar/constants';
 import type { Order, Prisma } from '@prisma/client';
 import { BaseRepository, type PrismaTransaction } from '../../../common/base/base.repository.js';
-import { ConflictError, NotFoundError } from '../../../common/errors/index.js';
+import { ConflictError, ERROR_CODE, NotFoundError } from '../../../common/errors/index.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { boughtSoFar } from '../domain/order-weighing.js';
 import type { FrozenAddress, OrderListFilters, OrderTotals, PricedItem } from '../types/index.js';
@@ -35,6 +35,7 @@ const ORDER_INCLUDE = {
     },
   },
   statusHistory: { orderBy: { at: 'asc' } },
+  substitutionAsks: { orderBy: { createdAt: 'asc' } },
   delivery: { select: { id: true, status: true, courierId: true, etaAt: true } },
   customer: {
     select: { id: true, userId: true, user: { select: { firstName: true, phone: true } } },
@@ -55,6 +56,8 @@ export interface CreateOrderData {
   comment: string | null;
   vendorComment: string | null;
   substitutionPolicy: SubstitutionPolicy;
+  /** The customer's limit for the bill once weighed goods come out heavier. */
+  maxTotal: number;
   scheduledFor: Date | null;
   promisedAt: Date | null;
   addressId: string;
@@ -92,6 +95,7 @@ export class OrdersRepository extends BaseRepository {
         comment: data.comment,
         vendorComment: data.vendorComment,
         substitutionPolicy: data.substitutionPolicy,
+        maxTotal: data.maxTotal,
         scheduledFor: data.scheduledFor,
         promisedAt: data.promisedAt,
         addressId: data.addressId,
@@ -287,11 +291,21 @@ export class OrdersRepository extends BaseRepository {
    * that was cancelled, handed over or taken from this courier in between matches nothing, and the
    * whole transaction rolls back instead of repricing a bill that is no longer the courier's to change.
    */
+  /**
+   * Writes a weighing. Every rule about the new bill is checked here, on the row as this
+   * transaction sees it, not on what the service read before: two reports at once cannot both pass
+   * on a stale total. The order's `updatedAt` must still be the one read, or nothing is written.
+   */
   async applyActualQuantities(
     orderId: string,
     actuals: { orderItemId: string; actualQuantity: number; photoUrl?: string | undefined }[],
     tx: PrismaTransaction,
-    guard: { courierId: string; statuses: readonly OrderStatus[] },
+    guard: {
+      courierId: string;
+      statuses: readonly OrderStatus[];
+      /** Paid already: what went back cannot be taken again, so the bill only goes down. */
+      onlyDown: boolean;
+    },
   ): Promise<{ previousTotal: number; total: number }> {
     const where = this.scoped({
       id: orderId,
@@ -310,20 +324,34 @@ export class OrdersRepository extends BaseRepository {
     const subtotal = lines.reduce((sum, line) => sum + line.lineTotal, 0);
     const total = Math.max(0, subtotal + order.deliveryFee + order.serviceFee - order.discount);
 
+    if (guard.onlyDown && total > order.total) {
+      throw new ConflictError('The order is paid: its bill can only go down');
+    }
+    if (order.maxTotal !== null && total > order.maxTotal) {
+      throw new ConflictError(
+        `The bill would be ${total}, above the customer's limit of ${order.maxTotal}: buy less`,
+        ERROR_CODE.BILL_LIMIT,
+      );
+    }
+
     // First, so a lost race writes no line at all.
-    const moved = await tx.order.updateMany({ where, data: { subtotal, total } });
-    if (moved.count === 0) throw new ConflictError('The order is no longer being bought');
+    const moved = await tx.order.updateMany({
+      where: { ...where, updatedAt: order.updatedAt },
+      data: { subtotal, total },
+    });
+    if (moved.count === 0) throw new ConflictError('The order changed meanwhile: weigh again');
 
     for (const { item, actual, lineTotal } of lines) {
       if (actual === undefined) continue;
+      // The photo's time is when it was first reported: sending the same photo again is not a new look.
+      const photoUrl = actual.photoUrl;
+      const freshPhoto = photoUrl !== undefined && photoUrl !== item.weighingPhotoUrl;
       await tx.orderItem.update({
         where: { id: item.id },
         data: {
           actualQuantity: actual.actualQuantity,
           actualTotal: lineTotal,
-          ...(actual.photoUrl !== undefined
-            ? { weighingPhotoUrl: actual.photoUrl, weighedAt: new Date() }
-            : {}),
+          ...(freshPhoto ? { weighingPhotoUrl: photoUrl, weighedAt: new Date() } : {}),
         },
       });
     }

@@ -13,6 +13,8 @@ export interface DeliveryDto extends TenantEntity {
   orderId: Id;
   /** The order's number and the stall's name, for lists (history); null where the row was read without the order. */
   orderNumber: string | null;
+  /** The stall's id, with its name: the courier app labels asks from that counter. */
+  storeId: Id | null;
   storeName: Translated | null;
   courierId: Id | null;
   courier: CourierPublicDto | null;

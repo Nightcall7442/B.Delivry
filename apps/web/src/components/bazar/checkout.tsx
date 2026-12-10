@@ -6,13 +6,16 @@
 'use client';
 
 import {
+  OVERRUN_PERCENT_DEFAULT,
   PAYMENT_METHOD,
   SUBSTITUTION_POLICY,
+  type OverrunPercent,
   type PaymentMethod,
   type SubstitutionPolicy,
 } from '@bazar/constants';
 import {
   addressLabel,
+  checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
   deliverySlots,
@@ -21,10 +24,12 @@ import {
   forgottenProducts,
   freeDeliveryProgress,
   haggleFor,
+  hasWeighedLines,
   isOpenAt,
   type MapStoreDto,
   orderLine,
   orderReasonText,
+  overrunChoices,
   paymentMethodText,
   photo,
   plusActive,
@@ -196,6 +201,8 @@ export function BazaarCheckout({
   }, [user]);
   // A shop swaps a missing item for the same thing; at a stall the seller calls first.
   const [policy, setPolicy] = useState<SubstitutionPolicy>(defaultSubstitution(store));
+  // Weighed goods come out a little heavier at the stall: how much more the customer accepts.
+  const [overrun, setOverrun] = useState<OverrunPercent>(OVERRUN_PERCENT_DEFAULT);
   const [apartment, setApartment] = useState(address?.apartment ?? '');
   const [entrance, setEntrance] = useState(address?.entrance ?? '');
   const [quote, setQuote] = useState<OrderQuoteDto | null>(null);
@@ -254,6 +261,11 @@ export function BazaarCheckout({
   }, [user, address, items, store.id, followers.length, groupStores, locale, slot]);
 
   const totals = quote?.totals;
+  // Every line of the trip, priced as the receipt shows it: what the weighed share is taken of.
+  const pricedLines = [{ group }, ...followers].flatMap((part) =>
+    (part.group?.lines ?? []).map((line) => ({ unit: line.product.unit, total: lineTotal(line) })),
+  );
+  const weighedGoods = hasWeighedLines(pricedLines);
   const deliverable = quote?.deliverable ?? false;
   // Why the order cannot be placed right now, in the customer's words.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -280,6 +292,7 @@ export function BazaarCheckout({
         ...(comment.trim() ? { comment: comment.trim() } : {}),
         ...(vendorComment.trim() ? { vendorComment: vendorComment.trim() } : {}),
         substitutionPolicy: policy,
+        ...(weighedGoods ? { overrunPercent: overrun } : {}),
         ...(slot ? { scheduledFor: slot } : {}),
         ...(forSomeone && recipientPhone.trim()
           ? { recipientName: recipientName.trim(), recipientPhone: recipientPhone.trim() }
@@ -475,6 +488,30 @@ export function BazaarCheckout({
             ))}
           </div>
           <p className={s.rcHint}>{substitution[policy].hint}</p>
+          {weighedGoods ? (
+            <>
+              <p className={s.rcHint}>{t('overrun.title')}</p>
+              <div className={s.chips}>
+                {overrunChoices(locale).map((option) => (
+                  <button
+                    key={option.percent}
+                    type="button"
+                    className={chip(overrun === option.percent)}
+                    onClick={() => setOverrun(option.percent)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              {totals ? (
+                <p className={s.rcHint}>
+                  {t('overrun.limit', {
+                    amount: t.money(checkoutBillLimit(totals.total.amount, pricedLines, overrun)),
+                  })}
+                </p>
+              ) : null}
+            </>
+          ) : null}
 
           <div className={s.rcSection}>{t('checkout.payment')}</div>
           <ul className={s.rcLines}>

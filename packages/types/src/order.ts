@@ -7,10 +7,21 @@ import type {
   PaymentStatus,
   ProductUnit,
   DeliveryStatus,
+  OverrunPercent,
+  SubstitutionAnswer,
+  SubstitutionAnsweredBy,
   SubstitutionPolicy,
 } from '@bazar/constants';
 import type { OrderAddressDto } from './address.js';
-import type { Entity, Id, LatLngDto, MoneyDto, TenantEntity, Translated } from './common.js';
+import type {
+  Entity,
+  Id,
+  IsoDateTime,
+  LatLngDto,
+  MoneyDto,
+  TenantEntity,
+  Translated,
+} from './common.js';
 import type { StoreSummaryDto } from './store.js';
 
 /**
@@ -30,6 +41,28 @@ export interface OrderItemDto extends Entity {
   actualTotal: MoneyDto | null;
   /** The scale at the stall, photographed by the courier. */
   weighingPhotoUrl: string | null;
+}
+
+export interface OrderReviewDto {
+  readyAt: IsoDateTime | null;
+  dueAt: IsoDateTime | null;
+  escalatedAt: IsoDateTime | null;
+}
+
+/**
+ * The stall did not have a line, and the customer asked to be called: the courier asks in the app
+ * instead, and the answer (or, past `dueAt`, the desk's fallback) tells them what to do.
+ */
+export interface SubstitutionAskDto {
+  id: Id;
+  orderItemId: Id;
+  /** What stands once `dueAt` passes unanswered: the desk's rule when the question was asked. */
+  fallback: SubstitutionAnswer;
+  answer: SubstitutionAnswer | null;
+  answeredBy: SubstitutionAnsweredBy | null;
+  dueAt: IsoDateTime;
+  answeredAt: IsoDateTime | null;
+  createdAt: IsoDateTime;
 }
 
 export interface OrderTotalsDto {
@@ -68,6 +101,19 @@ export interface OrderDto extends TenantEntity {
   comment: string | null;
   vendorComment: string | null;
   substitutionPolicy: SubstitutionPolicy;
+  /**
+   * The desk's turn on a waiting order (autopilot): since when it is the desk's, by when, and when
+   * that ran out. Sent to the desk only; null for everyone else and for orders the machine never
+   * left to a person.
+   */
+  review: OrderReviewDto | null;
+  /** Questions the courier asked about lines the stall did not have, oldest first. */
+  substitutionAsks: SubstitutionAskDto[];
+  /**
+   * The most the customer agreed to pay once weighed goods come out heavier; the courier may not
+   * weigh past it. Null on orders placed before the limit existed.
+   */
+  billLimit: MoneyDto | null;
   /** Who takes the order when it is not the customer (parents, a neighbour). */
   recipientName: string | null;
   recipientPhone: string | null;
@@ -117,6 +163,8 @@ export interface CreateOrderDto {
   comment?: string;
   vendorComment?: string;
   substitutionPolicy?: SubstitutionPolicy;
+  /** How much heavier weighed goods may come out, in percent of them; one of the choices. */
+  overrunPercent?: OverrunPercent;
   couponCode?: string;
   scheduledFor?: string;
   recipientName?: string;

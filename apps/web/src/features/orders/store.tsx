@@ -6,7 +6,14 @@
 
 import { room } from '@bazar/api-client';
 import { CUSTOMER_CANCELLABLE_STATUSES, isTerminalOrderStatus } from '@bazar/constants';
-import type { CourierPublicDto, LatLngDto, OrderDto, OrderTrackingDto } from '@bazar/types';
+import { isSettledAskError, upsertSubstitutionAsk } from '@bazar/storefront';
+import type {
+  CourierPublicDto,
+  LatLngDto,
+  OrderDto,
+  OrderTrackingDto,
+  SubstitutionAskDto,
+} from '@bazar/types';
 import { WS_EVENT } from '@bazar/types';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
@@ -57,6 +64,14 @@ export interface LiveOrder {
   cancellable: boolean;
   ready: boolean;
   cancel: (reason: string) => Promise<void>;
+  /**
+   * The customer's answer to the courier's question. A question the clock or the desk settled
+   * first (409) is not an error here: the order is read again and shows how it was settled.
+   */
+  answerSubstitution: (
+    askId: string,
+    answer: NonNullable<SubstitutionAskDto['answer']>,
+  ) => Promise<void>;
 }
 
 export function useLiveOrder(orderId: string): LiveOrder {
@@ -99,6 +114,18 @@ export function useLiveOrder(orderId: string): LiveOrder {
     const offRepriced = realtime.on(WS_EVENT.ORDER_REPRICED, (event) => {
       if (event.orderId === orderId) void load();
     });
+    // The courier asked about a line the stall did not have, or the question was settled.
+    const offSubstitution = realtime.on(WS_EVENT.ORDER_SUBSTITUTION, (event) => {
+      if (event.orderId !== orderId) return;
+      setOrder((current) =>
+        current
+          ? {
+              ...current,
+              substitutionAsks: upsertSubstitutionAsk(current.substitutionAsks, event),
+            }
+          : current,
+      );
+    });
     const offEta = realtime.on(WS_EVENT.ORDER_ETA_UPDATED, (event) => {
       if (event.orderId !== orderId) return;
       setTracking((current) =>
@@ -119,6 +146,7 @@ export function useLiveOrder(orderId: string): LiveOrder {
       offStatus();
       offPayment();
       offRepriced();
+      offSubstitution();
       offEta();
       offLocation();
       realtime.leave(room.order(orderId));
@@ -132,6 +160,26 @@ export function useLiveOrder(orderId: string): LiveOrder {
       setOrder(updated);
     },
     [orderId],
+  );
+
+  const answerSubstitution = useCallback(
+    async (askId: string, answer: NonNullable<SubstitutionAskDto['answer']>) => {
+      try {
+        const ask = await api().orders.answerSubstitution(orderId, askId, answer);
+        setOrder((current) =>
+          current
+            ? {
+                ...current,
+                substitutionAsks: upsertSubstitutionAsk(current.substitutionAsks, ask),
+              }
+            : current,
+        );
+      } catch (error) {
+        if (!isSettledAskError(error)) throw error;
+        await load();
+      }
+    },
+    [orderId, load],
   );
 
   const etaMinutes = useMemo(() => {
@@ -149,5 +197,6 @@ export function useLiveOrder(orderId: string): LiveOrder {
     cancellable: order ? CUSTOMER_CANCELLABLE_STATUSES.includes(order.status) : false,
     ready,
     cancel,
+    answerSubstitution,
   };
 }

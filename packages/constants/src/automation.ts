@@ -44,6 +44,8 @@ export const DECISION_REASON = {
   TOO_MANY_ITEMS: 'too_many_items',
   NEW_CUSTOMER: 'new_customer',
   RECENT_PROBLEMS: 'recent_problems',
+  /** One stall of a cross-bazaar trip: the trip goes or waits as a whole, so a person decides. */
+  GROUP_ORDER: 'group_order',
 } as const;
 export type DecisionReason = (typeof DECISION_REASON)[keyof typeof DECISION_REASON];
 
@@ -92,4 +94,36 @@ export type LookSource = (typeof LOOK_SOURCE)[keyof typeof LOOK_SOURCE];
 export const SENSORS = {
   HIDE_HOURS_MAX: 24,
   SCALE_PHOTO_MINUTES_MAX: 240,
+} as const;
+
+/**
+ * How much more than the checkout total weighed goods may come to, as the customer chose it: a
+ * share of the weighed lines only, since nothing else can come out heavier.
+ */
+export const OVERRUN_PERCENT_CHOICES = [0, 10, 20] as const;
+export type OverrunPercent = (typeof OVERRUN_PERCENT_CHOICES)[number];
+export const OVERRUN_PERCENT_DEFAULT: OverrunPercent = 10;
+
+/** What the customer said about a good the stall did not have, when asked in the app. */
+export const SUBSTITUTION_ANSWER = {
+  /** Something like it, at the same price or less. */
+  REPLACE: 'REPLACE',
+  /** Leave it out and take it off the bill. */
+  REMOVE: 'REMOVE',
+} as const;
+export type SubstitutionAnswer = (typeof SUBSTITUTION_ANSWER)[keyof typeof SUBSTITUTION_ANSWER];
+
+/** Who settled a substitution question: the customer, the desk on the phone, or the clock. */
+export const SUBSTITUTION_ANSWERED_BY = {
+  CUSTOMER: 'customer',
+  DESK: 'desk',
+  TIMEOUT: 'timeout',
+} as const;
+export type SubstitutionAnsweredBy =
+  (typeof SUBSTITUTION_ANSWERED_BY)[keyof typeof SUBSTITUTION_ANSWERED_BY];
+
+/** The bounds of the substitution settings the desk may set. */
+export const SUBSTITUTIONS = {
+  ASK_MINUTES_MIN: 1,
+  ASK_MINUTES_MAX: 15,
 } as const;

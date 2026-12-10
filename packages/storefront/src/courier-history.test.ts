@@ -25,6 +25,7 @@ const trip = (at: string, over: Partial<DeliveryDto> = {}): DeliveryDto => {
     updatedAt: when,
     orderId: `o${seq}`,
     orderNumber: 'BZ-260929-4KDQ8P',
+    storeId: 's1',
     storeName: { ru: 'Лавка Азиза' },
     courierId: 'c1',
     courier: null,

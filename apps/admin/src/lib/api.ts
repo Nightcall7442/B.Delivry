@@ -2,7 +2,7 @@
  * One API client for the panel. Everything here runs in the browser: the
  * dispatcher is a signed-in operator, and nothing is public.
  */
-import { createApiClient, type ApiClient, type Tokens } from '@bazar/api-client';
+import { createApiClient, isApiError, type ApiClient, type Tokens } from '@bazar/api-client';
 
 const TOKENS_KEY = 'bazar.admin.tokens';
 const BASE_URL = process.env['NEXT_PUBLIC_API_URL'] ?? 'http://localhost:4000/api/v1';
@@ -45,3 +45,10 @@ export function api(): ApiClient {
   });
   return client;
 }
+
+/**
+ * What the API refused, for the desk: its own message and code («…  (CONFLICT)»), so «already
+ * answered» and «wrong number» no longer look the same; `fallback` when the request never got one.
+ */
+export const apiErrorText = (error: unknown, fallback: string): string =>
+  isApiError(error) ? `${error.message} (${error.code})` : fallback;

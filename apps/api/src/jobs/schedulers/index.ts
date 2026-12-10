@@ -52,5 +52,9 @@ export async function registerSchedulers(
   // the hour, not at the next cut.
   await queue.schedule(QUEUE.MAINTENANCE, JOB.END_STALE_SALES, { tenantId }, '45 * * * *');
 
+  // The autopilot's delayed jobs (deadlines, substitution timers, hidden goods) can be lost or run
+  // early; a minute later this finds whatever they left undone.
+  await queue.schedule(QUEUE.DELIVERY, JOB.AUTOPILOT_SWEEP, { tenantId }, '* * * * *');
+
   logger.info('schedulers registered');
 }

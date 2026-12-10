@@ -13,6 +13,7 @@ import { WS_EVENT } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
+import { isOwnUpload } from '../../src/integrations/storage/public-url.js';
 import { LooksService } from '../../src/modules/looks/service/looks.service.js';
 
 const logger = { error() {}, warn() {}, info() {}, debug() {} };
@@ -100,9 +101,12 @@ interface Setup {
   };
   /** Couriers buying at a stall right now. */
   atStall?: { courierId: string; storeId: string }[];
-  /** The newest scale photo of a good, and when it was taken. */
-  scale?: { productId: string; url: string; weighedAt: Date };
+  /** The newest scale photo of a good, and when it was taken (and what it weighed: 1 if unsaid). */
+  scale?: { productId: string; url: string; weighedAt: Date; actualQuantity?: number };
 }
+
+/** The platform's storage in these tests: uploads come back as https://cdn.example/<folder>/<key>. */
+const STORAGE = { provider: 's3', bucket: 'b', region: 'auto', publicUrl: 'https://cdn.example' };
 
 function world(setup: Setup = {}) {
   const rows: Row[] = [];
@@ -177,11 +181,17 @@ function world(setup: Setup = {}) {
       },
     },
     orderItem: {
-      async findFirst({ where }: { where: { productId: string; weighedAt: { gte: Date } } }) {
+      async findFirst({
+        where,
+      }: {
+        where: { productId: string; weighedAt: { gte: Date }; actualQuantity?: { gt: number } };
+      }) {
         const scale = setup.scale;
         return scale !== undefined &&
           scale.productId === where.productId &&
-          scale.weighedAt >= where.weighedAt.gte
+          scale.weighedAt >= where.weighedAt.gte &&
+          (where.actualQuantity === undefined ||
+            (scale.actualQuantity ?? 1) > where.actualQuantity.gt)
           ? { weighingPhotoUrl: scale.url, weighedAt: scale.weighedAt }
           : null;
       },
@@ -209,6 +219,12 @@ function world(setup: Setup = {}) {
     events: { async publish() {} },
     sensors: async () =>
       setup.sensors ?? { hideMissingHours: 3, scalePhotoMinutes: 90, courierLooks: true },
+    isOwnUpload: (url: string) =>
+      isOwnUpload(url, {
+        storage: STORAGE as never,
+        apiBaseUrl: 'https://api.example',
+        folders: ['product-images', 'weighing'],
+      }),
   } as never);
   return { service, rows, sent, emitted, listed };
 }
@@ -278,35 +294,76 @@ describe('the stall’s answer', () => {
 
     // The stall's vendor does not answer from a phone any more: the desk does, for the stall.
     await expect(
-      runWithContext(asVendor, () => service.answer(look.id, 'https://cdn.example/a.jpg')),
+      runWithContext(asVendor, () =>
+        service.answer(look.id, 'https://cdn.example/product-images/a.jpg'),
+      ),
     ).rejects.toThrow();
     await expect(
-      runWithContext(asCustomer('c1'), () => service.answer(look.id, 'https://cdn.example/a.jpg')),
+      runWithContext(asCustomer('c1'), () =>
+        service.answer(look.id, 'https://cdn.example/product-images/a.jpg'),
+      ),
     ).rejects.toThrow();
     const answered = await runWithContext(asOperator, () =>
-      service.answer(look.id, 'https://cdn.example/melon.jpg'),
+      service.answer(look.id, 'https://cdn.example/product-images/melon.jpg'),
     );
-    expect(answered.photoUrl).toBe('https://cdn.example/melon.jpg');
+    expect(answered.photoUrl).toBe('https://cdn.example/product-images/melon.jpg');
     expect(sent.at(-1)).toMatchObject({
       userId: 'c1',
-      imageUrl: 'https://cdn.example/melon.jpg',
+      imageUrl: 'https://cdn.example/product-images/melon.jpg',
       deepLink: '/product/melon',
     });
     // A second operator on the same ask: the first photo stands.
     await expect(
-      runWithContext(asOperator, () => service.answer(look.id, 'https://cdn.example/b.jpg')),
+      runWithContext(asOperator, () =>
+        service.answer(look.id, 'https://cdn.example/product-images/b.jpg'),
+      ),
     ).rejects.toThrow(/Already answered/);
+  });
+
+  it('tells the customer it is a photo from the counter, not that a seller showed it', async () => {
+    const { service, sent } = world();
+    const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
+    await runWithContext(asOperator, () =>
+      service.answer(look.id, 'https://cdn.example/product-images/melon.jpg'),
+    );
+    expect(sent.at(-1)).toMatchObject({
+      params: { title: 'Фото товара с прилавка', body: 'Дыня — фото с прилавка, только что' },
+    });
+  });
+
+  it('takes only a photo uploaded to the platform’s own storage', async () => {
+    const { service, rows, sent } = world();
+    const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
+    for (const url of [
+      // Someone else's server: it would see every customer who opens the push.
+      'https://evil.example/product-images/melon.jpg',
+      // Ours, but a private folder, a walk out of the folder, or a query on it.
+      'https://cdn.example/delivery-proofs/melon.jpg',
+      'https://cdn.example/product-images/../documents/melon.jpg',
+      'https://cdn.example/product-images/melon.jpg?x=1',
+      // A folder an answer is never uploaded to.
+      'https://cdn.example/avatars/melon.jpg',
+    ]) {
+      await expect(runWithContext(asOperator, () => service.answer(look.id, url))).rejects.toThrow(
+        /Not an uploaded photo/,
+      );
+    }
+    expect(rows[0]!.photoUrl).toBeNull();
+    expect(sent).toEqual([]);
   });
 
   it('shows on the good for anyone while it is fresh', async () => {
     const { service, rows } = world();
     const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
     await runWithContext(asOperator, () =>
-      service.answer(look.id, 'https://cdn.example/melon.jpg'),
+      service.answer(look.id, 'https://cdn.example/product-images/melon.jpg'),
     );
     const photos = await runWithContext(base, () => service.livePhotos('melon'));
     expect(photos).toEqual([
-      { url: 'https://cdn.example/melon.jpg', takenAt: rows[0]!.answeredAt!.toISOString() },
+      {
+        url: 'https://cdn.example/product-images/melon.jpg',
+        takenAt: rows[0]!.answeredAt!.toISOString(),
+      },
     ]);
     // Taken yesterday morning: no longer «живое».
     rows[0]!.answeredAt = new Date(Date.now() - (LOOK.FRESH_HOURS + 1) * 3_600_000);
@@ -352,6 +409,13 @@ describe('answers that need no desk', () => {
     ).toBeNull();
   });
 
+  it('a weighing of «not at the stall» (0) is no photo of the good', async () => {
+    const { service } = world({ scale: { ...melonOnScale(5), actualQuantity: 0 } });
+    expect(
+      (await runWithContext(asCustomer('c1'), () => service.ask('melon'))).photoUrl,
+    ).toBeNull();
+  });
+
   it('a photo on the scale answers every ask still waiting for the good', async () => {
     const { service, rows, sent } = world();
     await runWithContext(asCustomer('c1'), () => service.ask('melon'));
@@ -393,12 +457,17 @@ describe('answers that need no desk', () => {
     expect(await runWithContext(asCourier('k-here'), () => service.atStall())).toHaveLength(1);
     expect(await runWithContext(asCourier('k-elsewhere'), () => service.atStall())).toEqual([]);
     await expect(
-      runWithContext(asCourier('k-elsewhere'), () => service.answer(look.id, 'https://x/a.jpg')),
+      runWithContext(asCourier('k-elsewhere'), () =>
+        service.answer(look.id, 'https://cdn.example/weighing/a.jpg'),
+      ),
     ).rejects.toThrow(/buying at this stall/);
     const answered = await runWithContext(asCourier('k-here'), () =>
-      service.answer(look.id, 'https://x/b.jpg'),
+      service.answer(look.id, 'https://cdn.example/weighing/b.jpg'),
     );
-    expect(answered).toMatchObject({ photoUrl: 'https://x/b.jpg', source: 'courier' });
+    expect(answered).toMatchObject({
+      photoUrl: 'https://cdn.example/weighing/b.jpg',
+      source: 'courier',
+    });
   });
 
   it('keeps couriers out when the tenant keeps the photos with the desk', async () => {
@@ -410,7 +479,9 @@ describe('answers that need no desk', () => {
     expect(emitted.map((each) => each.room)).toEqual(['operator:tashkent']);
     expect(await runWithContext(asCourier('k-here'), () => service.atStall())).toEqual([]);
     await expect(
-      runWithContext(asCourier('k-here'), () => service.answer(look.id, 'https://x/b.jpg')),
+      runWithContext(asCourier('k-here'), () =>
+        service.answer(look.id, 'https://cdn.example/weighing/b.jpg'),
+      ),
     ).rejects.toThrow();
   });
 });

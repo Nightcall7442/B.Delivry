@@ -7,7 +7,7 @@
 import { effectivePermissions } from '@bazar/auth';
 import type { OrderConfirmPolicy } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
-import { ForbiddenError } from '../../src/common/errors/index.js';
+import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { MemoryCache } from '../../src/infrastructure/redis/cache.js';
@@ -31,6 +31,9 @@ const as = (roles: string[]) =>
 interface World {
   policy?: Partial<OrderConfirmPolicy>;
   sensors?: Record<string, unknown>;
+  substitutions?: Record<string, unknown>;
+  /** The stored row's version; a save over another version loses. */
+  version?: number;
   order?: Partial<OrderSnapshot>;
   delivered?: number;
   legacy?: boolean;
@@ -48,6 +51,7 @@ function setup(world: World = {}) {
     paymentStatus: 'PENDING',
     itemCount: 3,
     placedAt: new Date(NOW.getTime() - 7 * 60_000),
+    groupId: null,
     ...world.order,
   };
   const decisions = new Map<string, Record<string, unknown>>();
@@ -59,15 +63,45 @@ function setup(world: World = {}) {
     async policy() {
       return world.policy === undefined
         ? null
-        : { orderConfirm: world.policy, sensors: world.sensors ?? {}, version: 3, updatedAt: NOW };
+        : {
+            orderConfirm: world.policy,
+            sensors: world.sensors ?? {},
+            substitutions: world.substitutions ?? {},
+            version: world.version ?? 3,
+            updatedAt: NOW,
+          };
     },
-    async savePolicy(policy: {
-      orderConfirm: OrderConfirmPolicy;
-      sensors: Record<string, unknown>;
-    }) {
+    async savePolicy(
+      policy: {
+        orderConfirm: OrderConfirmPolicy;
+        sensors: Record<string, unknown>;
+        substitutions: Record<string, unknown>;
+      },
+      _userId: string | null,
+      expectedVersion: number | null,
+    ) {
+      const current = world.policy === undefined ? null : (world.version ?? 3);
+      if (current !== expectedVersion) return false;
       saved.push(policy);
       world.policy = policy.orderConfirm;
       world.sensors = policy.sensors;
+      world.substitutions = policy.substitutions;
+      world.version = (current ?? 0) + 1;
+      return true;
+    },
+    async isCustomerOf(_orderId: string, userId: string) {
+      return userId === 'customer-user';
+    },
+    async overdueDecisions(now: Date) {
+      return [...decisions.entries()]
+        .filter(
+          ([, row]) =>
+            row['dueAt'] instanceof Date &&
+            (row['dueAt'] as Date) <= now &&
+            row['escalatedAt'] === undefined &&
+            row['humanVerdict'] === undefined,
+        )
+        .map(([subjectId, row]) => ({ subjectId, dueAt: row['dueAt'] as Date }));
     },
     async order() {
       return order;
@@ -84,7 +118,7 @@ function setup(world: World = {}) {
     },
     async markEscalated(subjectId: string, at: Date) {
       const row = decisions.get(subjectId);
-      if (row !== undefined) row['escalatedAt'] = at;
+      if (row !== undefined && row['escalatedAt'] === undefined) row['escalatedAt'] = at;
     },
     async recordHuman(subjectId: string, verdict: string, at: Date) {
       const row = decisions.get(subjectId);
@@ -118,7 +152,7 @@ function setup(world: World = {}) {
 }
 
 describe('deciding a new order', () => {
-  it('off: writes nothing, keeps the old cash switch, and still gives the desk a clock', async () => {
+  it('off: writes nothing, keeps the old cash switch, and watches nothing', async () => {
     const legacy = setup({ policy: { mode: 'off' }, legacy: true });
     expect(await legacy.run(() => legacy.service.decideOrder('o1'))).toBe(true);
     expect(legacy.decisions.size).toBe(0);
@@ -127,7 +161,7 @@ describe('deciding a new order', () => {
     const plain = setup({ policy: { mode: 'off' } });
     expect(await plain.run(() => plain.service.decideOrder('o1'))).toBe(false);
     expect(plain.decisions.size).toBe(0);
-    expect(plain.enqueued).toHaveLength(1);
+    expect(plain.enqueued).toHaveLength(0);
   });
 
   it('shadow: writes the verdict down but leaves the order to a person', async () => {
@@ -150,7 +184,7 @@ describe('deciding a new order', () => {
     ]);
   });
 
-  it('live: confirms what the rules pass, starts no clock, and writes it down', async () => {
+  it('live: confirms what the rules pass, writes it down, and keeps a net under the confirm', async () => {
     const { service, run, decisions, enqueued } = setup({ policy: { mode: 'live' } });
     expect(await run(() => service.decideOrder('o1'))).toBe(true);
     expect(decisions.get('o1')).toMatchObject({
@@ -158,7 +192,21 @@ describe('deciding a new order', () => {
       verdict: 'confirm',
       policyVersion: 3,
     });
-    expect(enqueued).toHaveLength(0);
+    // Not the desk's turn (no readyAt), but a timer: should the confirm fail, the order is seen.
+    expect(decisions.get('o1')?.['readyAt']).toBeUndefined();
+    expect(enqueued.map((job) => job.name)).toEqual(['order-review-deadline']);
+  });
+
+  it('live: one stall of a cross-bazaar trip goes to a person', async () => {
+    const { service, run, decisions } = setup({
+      policy: { mode: 'live' },
+      order: { groupId: 'g1' },
+    });
+    expect(await run(() => service.decideOrder('o1'))).toBe(false);
+    expect(decisions.get('o1')).toMatchObject({
+      verdict: 'review',
+      reasons: [{ code: 'group_order' }],
+    });
   });
 
   it('live: a new customer goes to a person, with the reason and a clock', async () => {
@@ -238,20 +286,50 @@ describe('the deadline', () => {
     expect(decisions.get('o1')).toMatchObject({ escalatedAt: NOW });
   });
 
-  it('cancel: hands the order back to be cancelled, alerting nobody', async () => {
-    const { service, run, emitted } = setup({ policy: { fallback: 'cancel' } });
+  it('cancel: hands the order back to be cancelled, alerting nobody, and marks it', async () => {
+    const { service, run, emitted, decisions } = setup({ policy: { fallback: 'cancel' } });
+    await run(() => service.decideOrder('o1'));
     expect(await run(() => service.onDeadline('o1', due))).toBe('cancel');
     expect(emitted).toHaveLength(0);
+    expect(decisions.get('o1')).toMatchObject({ escalatedAt: NOW });
+  });
+
+  it('the sweep finds deadlines whose job was lost, once', async () => {
+    const { service, run, emitted } = setup({ policy: { reviewMinutes: 1 } });
+    await run(() => service.decideOrder('o1'));
+    // Not due yet: nothing. A minute past the deadline the job never ran: the sweep acts in its
+    // place, and only once.
+    expect(await run(() => service.sweepDeadlines())).toEqual([]);
+    expect(emitted).toHaveLength(0);
+    (service as unknown as { now: () => Date }).now = () => new Date(NOW.getTime() + 2 * 60_000);
+    expect(await run(() => service.sweepDeadlines())).toEqual([]);
+    expect(emitted.map((entry) => entry.event)).toEqual(['operator.attention']);
+    expect(await run(() => service.sweepDeadlines())).toEqual([]);
+    expect(emitted).toHaveLength(1);
+
+    const cancelling = setup({ policy: { reviewMinutes: 1, fallback: 'cancel' } });
+    await cancelling.run(() => cancelling.service.decideOrder('o1'));
+    (cancelling.service as unknown as { now: () => Date }).now = () =>
+      new Date(NOW.getTime() + 2 * 60_000);
+    expect(await cancelling.run(() => cancelling.service.sweepDeadlines())).toEqual(['o1']);
   });
 });
 
 describe('a person’s call', () => {
-  it('is set beside the machine’s, once', async () => {
+  it('is the desk’s move, set beside the machine’s once', async () => {
     const { service, run, decisions } = setup();
     await run(() => service.decideOrder('o1'));
-    await run(() => service.recordHuman('o1', 'cancel'));
-    await run(() => service.recordHuman('o1', 'confirm'));
+    await run(() => service.recordMove('o1', 'cancel', 'operator-user'));
+    await run(() => service.recordMove('o1', 'confirm', 'operator-user'));
     expect(decisions.get('o1')).toMatchObject({ humanVerdict: 'cancel', humanAt: NOW });
+  });
+
+  it('is not the platform’s own move, nor the customer’s', async () => {
+    const { service, run, decisions } = setup();
+    await run(() => service.decideOrder('o1'));
+    await run(() => service.recordMove('o1', 'confirm', null));
+    await run(() => service.recordMove('o1', 'cancel', 'customer-user'));
+    expect(decisions.get('o1')?.['humanVerdict']).toBeUndefined();
   });
 });
 
@@ -303,5 +381,50 @@ describe('the policy', () => {
       sensors: { hideMissingHours: null, scalePhotoMinutes: 30, courierLooks: false },
     });
     expect(await run(() => service.sensors())).toEqual(after.sensors);
+  });
+
+  it('keeps every rule that was not sent, inside a part too', async () => {
+    const { service, run, saved } = setup({
+      policy: { mode: 'shadow', maxTotal: 5_000_000, methods: ['CASH'], fallback: 'cancel' },
+    });
+    await run(
+      () => service.updatePolicy({ orderConfirm: { mode: 'live' } as OrderConfirmPolicy }),
+      as(['ADMIN']),
+    );
+    expect(saved[0]).toMatchObject({
+      orderConfirm: { mode: 'live', maxTotal: 5_000_000, methods: ['CASH'], fallback: 'cancel' },
+    });
+  });
+
+  it('refuses a save over rules somebody changed meanwhile', async () => {
+    const { service, run } = setup({ policy: { mode: 'shadow' } });
+    const repository = (service as unknown as { repository: { policy: () => Promise<unknown> } })
+      .repository;
+    const read = repository.policy.bind(repository);
+    // Read at version 3, but by the time of the write it is 4.
+    repository.policy = async () => {
+      const row = await read();
+      (service as unknown as { repository: { savePolicy: unknown } }).repository.savePolicy =
+        async () => false;
+      return row;
+    };
+    await expect(
+      run(() => service.updatePolicy({ sensors: { courierLooks: false } as never }), as(['ADMIN'])),
+    ).rejects.toBeInstanceOf(ConflictError);
+  });
+
+  it('reads a stored part that no longer parses as its defaults, without failing', async () => {
+    const { service, run } = setup({ policy: { mode: 'bogus' } as never });
+    expect((await run(() => service.getPolicy(), as(['OPERATOR']))).orderConfirm.mode).toBe(
+      'shadow',
+    );
+  });
+
+  it('has substitution rules: three minutes, then the line leaves the bill', async () => {
+    const { service, run } = setup();
+    expect(await run(() => service.substitutions())).toEqual({
+      askMinutes: 3,
+      unanswered: 'REMOVE',
+    });
   });
 });

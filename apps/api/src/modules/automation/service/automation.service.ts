@@ -8,7 +8,8 @@
  *   shadow — a person still confirms; their call is set beside the machine's (`recordHuman`), and
  *            the agreement is what tells the desk when the rules can be trusted;
  *   live   — a «confirm» verdict confirms the order; the rest go to a person, reasons attached.
- * An order that is a person's to answer gets a deadline; when it passes, the policy's fallback runs.
+ * An order that is a person's to answer gets a deadline (shadow and live; off neither decides nor
+ * watches); when it passes, the policy's fallback runs.
  */
 import {
   AUTOMATION,
@@ -22,6 +23,7 @@ import {
   type LookSource,
   type PaymentMethod,
   type PaymentStatus,
+  type SubstitutionAnsweredBy,
 } from '@bazar/constants';
 import {
   WS_EVENT,
@@ -30,9 +32,14 @@ import {
   type AutomationStatsDto,
   type DecisionReasonDto,
   type OrderConfirmPolicy,
+  type OrderReviewDto,
   type SensorsPolicy,
+  type SubstitutionsPolicy,
 } from '@bazar/types';
+import type { AutomationPolicy } from '@prisma/client';
+import type { z } from 'zod';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
+import { ConflictError } from '../../../common/errors/index.js';
 import { cached, type CacheStore } from '../../../infrastructure/redis/cache.js';
 import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import type { RealtimePublisher } from '../../../infrastructure/redis/realtime-events.js';
@@ -49,10 +56,17 @@ import type {
   DecisionRow,
   OrderSnapshot,
 } from '../repository/automation.repository.js';
-import { orderConfirmPolicySchema, sensorsPolicySchema } from '../schemas/index.js';
+import {
+  orderConfirmPolicySchema,
+  sensorsPolicySchema,
+  substitutionsPolicySchema,
+  type UpdatePolicyBody,
+} from '../schemas/index.js';
 
 const POLICY_TTL_SECONDS = 300;
 const POLICY_TAG = 'automation-policy';
+/** Overdue deadlines one sweep handles; the next minute takes the rest. */
+const SWEEP_BATCH = 200;
 
 export interface AutomationServiceDeps extends ServiceDeps {
   repository: AutomationRepository;
@@ -87,25 +101,44 @@ export class AutomationService extends BaseService {
 
   // ------------------------------------------------------------------ policy
 
-  /** On the hot path of every order, so cached; dropped on every save. */
+  /** On the hot path of every order, so cached; dropped on every save of this tenant's rules. */
   private policy(): Promise<AutomationPolicyDto> {
     const tenantId = this.tenantId();
     return cached(
       this.cache,
       `${POLICY_TAG}:${tenantId}`,
       POLICY_TTL_SECONDS,
-      async () => {
-        const row = await this.repository.policy();
-        return {
-          // Defaults fill whatever the stored JSON lacks; a rule added later needs no migration.
-          orderConfirm: orderConfirmPolicySchema.parse(row?.orderConfirm ?? {}),
-          sensors: sensorsPolicySchema.parse(row?.sensors ?? {}),
-          version: row?.version ?? 0,
-          updatedAt: row?.updatedAt.toISOString() ?? null,
-        };
-      },
-      [POLICY_TAG],
+      async () => this.read(await this.repository.policy()),
+      [`${POLICY_TAG}:${tenantId}`],
     );
+  }
+
+  /**
+   * Defaults fill whatever the stored JSON lacks, so a rule added later needs no migration. A part
+   * that no longer reads at all (a hand edit, a rule removed) falls back to its defaults, loudly:
+   * the autopilot keeps working on known rules instead of failing every order.
+   */
+  private read(row: AutomationPolicy | null): AutomationPolicyDto {
+    const part = <T>(
+      name: string,
+      schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+      value: unknown,
+    ): T => {
+      const parsed = schema.safeParse(value ?? {});
+      if (parsed.success) return parsed.data;
+      this.logger.error(
+        { part: name, issues: parsed.error.issues },
+        'stored automation policy unreadable; defaults used',
+      );
+      return schema.parse({});
+    };
+    return {
+      orderConfirm: part('orderConfirm', orderConfirmPolicySchema, row?.orderConfirm),
+      sensors: part('sensors', sensorsPolicySchema, row?.sensors),
+      substitutions: part('substitutions', substitutionsPolicySchema, row?.substitutions),
+      version: row?.version ?? 0,
+      updatedAt: row?.updatedAt.toISOString() ?? null,
+    };
   }
 
   /** The desk reads the rules it works under; only those who configure the platform change them. */
@@ -114,22 +147,40 @@ export class AutomationService extends BaseService {
     return this.policy();
   }
 
-  /** Either part alone; the other is kept as it is. */
-  async updatePolicy(input: {
-    orderConfirm?: OrderConfirmPolicy | undefined;
-    sensors?: SensorsPolicy | undefined;
-  }): Promise<AutomationPolicyDto> {
+  /**
+   * Any part, and within a part any rule: what is not sent is kept as it is — never reset to a
+   * default. Merged over the stored row, not the cache, and written only if nobody saved in between
+   * (two admins editing different parts must not undo each other).
+   */
+  async updatePolicy(input: UpdatePolicyBody): Promise<AutomationPolicyDto> {
     this.authorize(PERMISSION.SETTINGS_WRITE);
-    const before = await this.policy();
+    const row = await this.repository.policy();
+    const before = this.read(row);
     const valid = {
-      orderConfirm: orderConfirmPolicySchema.parse(input.orderConfirm ?? before.orderConfirm),
-      sensors: sensorsPolicySchema.parse(input.sensors ?? before.sensors),
+      orderConfirm: orderConfirmPolicySchema.parse({
+        ...before.orderConfirm,
+        ...defined(input.orderConfirm),
+      }),
+      sensors: sensorsPolicySchema.parse({ ...before.sensors, ...defined(input.sensors) }),
+      substitutions: substitutionsPolicySchema.parse({
+        ...before.substitutions,
+        ...defined(input.substitutions),
+      }),
     };
-    await this.repository.savePolicy(valid, this.context().user?.id ?? null);
-    await this.cache.invalidateByTag(POLICY_TAG);
+    const saved = await this.repository.savePolicy(
+      valid,
+      this.context().user?.id ?? null,
+      row?.version ?? null,
+    );
+    if (!saved) throw new ConflictError('The rules were changed meanwhile: reload and try again');
+    await this.cache.invalidateByTag(`${POLICY_TAG}:${this.tenantId()}`);
     this.logger.warn(
       {
-        before: { orderConfirm: before.orderConfirm, sensors: before.sensors },
+        before: {
+          orderConfirm: before.orderConfirm,
+          sensors: before.sensors,
+          substitutions: before.substitutions,
+        },
         after: valid,
         actorId: this.context().user?.id ?? null,
       },
@@ -141,6 +192,11 @@ export class AutomationService extends BaseService {
   /** The courier-as-sensor settings, for the handlers and services that act on a report. */
   async sensors(): Promise<SensorsPolicy> {
     return (await this.policy()).sensors;
+  }
+
+  /** How long a substitution question stays open, and what stands when nobody answers. */
+  async substitutions(): Promise<SubstitutionsPolicy> {
+    return (await this.policy()).substitutions;
   }
 
   // ------------------------------------------------------------------ deciding
@@ -173,10 +229,8 @@ export class AutomationService extends BaseService {
     const legacy =
       method === PAYMENT_METHOD.CASH && (await this.legacyAutoConfirm(this.tenantId()));
 
-    if (policy.mode === AUTOMATION_MODE.OFF) {
-      if (!legacy && ready) await this.startClock(order, policy, now, false);
-      return legacy;
-    }
+    // Off neither decides nor watches: the desk works as it did before the autopilot.
+    if (policy.mode === AUTOMATION_MODE.OFF) return legacy;
 
     const record = await this.repository.customerRecord(order.customerId, order.id, now);
     const { verdict, reasons } = evaluateOrder(
@@ -187,6 +241,7 @@ export class AutomationService extends BaseService {
         paymentStatus: paid,
         deliveredOrders: record.delivered,
         recentProblems: record.problems,
+        grouped: order.groupId !== null,
       },
       policy,
     );
@@ -205,7 +260,9 @@ export class AutomationService extends BaseService {
 
     const confirmNow =
       policy.mode === AUTOMATION_MODE.LIVE ? verdict === DECISION_VERDICT.CONFIRM : legacy;
-    if (!confirmNow && ready) await this.startClock(order, policy, now, true);
+    // A confirm the caller is about to make can still fail; the timer (not logged as the desk's
+    // turn) is the net that brings such an order to a person. It does nothing once confirmed.
+    if (ready) await this.startClock(order, policy, now, !confirmNow);
     return confirmNow;
   }
 
@@ -254,9 +311,10 @@ export class AutomationService extends BaseService {
 
     const { orderConfirm: policy } = await this.policy();
     automationDeadlines.labels(policy.fallback).inc();
+    // Written for either fallback: the record shows the deadline passed, whatever came of it.
+    await this.repository.markEscalated(order.id, now);
     if (policy.fallback === REVIEW_FALLBACK.CANCEL) return 'cancel';
 
-    await this.repository.markEscalated(order.id, now);
     await this.realtime.emit(room.operator(order.cityId), WS_EVENT.OPERATOR_ATTENTION, {
       kind: 'order.overdue',
       orderId: order.id,
@@ -268,12 +326,66 @@ export class AutomationService extends BaseService {
     return 'escalated';
   }
 
-  /** A person confirmed or declined an order: set their call beside the machine's. */
-  async recordHuman(orderId: string, verdict: HumanVerdict): Promise<void> {
+  /**
+   * A waiting order was confirmed or cancelled by someone. Only the desk's move is a verdict to set
+   * beside the machine's: the platform's own (no actor) and the customer's (changing their mind, or
+   * their request confirming itself) are not. Every path counts — the desk's buttons and the status
+   * override alike — because it is read off the status change, not off one endpoint.
+   */
+  async recordMove(orderId: string, verdict: HumanVerdict, actorId: string | null): Promise<void> {
+    if (actorId === null) return;
+    if (await this.repository.isCustomerOf(orderId, actorId)) return;
     await this.repository.recordHuman(orderId, verdict, this.now());
   }
 
+  /**
+   * The minute sweep: deadlines whose job was lost or ran early. Each order is handled on its own,
+   * so one failure does not hold up the rest. Returns the orders the caller must cancel.
+   */
+  async sweepDeadlines(): Promise<string[]> {
+    const toCancel: string[] = [];
+    for (const row of await this.repository.overdueDecisions(this.now(), SWEEP_BATCH)) {
+      if (row.dueAt === null) continue;
+      try {
+        if ((await this.onDeadline(row.subjectId, row.dueAt)) === 'cancel') {
+          toCancel.push(row.subjectId);
+        }
+      } catch (error) {
+        this.logger.error(
+          { err: error, orderId: row.subjectId },
+          'deadline sweep failed for order',
+        );
+      }
+    }
+    return toCancel;
+  }
+
   // ------------------------------------------------------------------ reading
+
+  /**
+   * For the desk's order lists: whose turn each waiting order is, by when, and whether it ran out.
+   * Empty for anyone but the desk, who has no business with the desk's clock.
+   */
+  async reviewsOf(orderIds: string[]): Promise<Map<string, OrderReviewDto>> {
+    const reviews = new Map<string, OrderReviewDto>();
+    const user = this.context().user;
+    if (
+      orderIds.length === 0 ||
+      user === null ||
+      !user.permissions.includes(PERMISSION.ORDER_READ_ANY)
+    ) {
+      return reviews;
+    }
+    for (const row of await this.repository.reviews(orderIds)) {
+      if (row.readyAt === null) continue;
+      reviews.set(row.subjectId, {
+        readyAt: iso(row.readyAt),
+        dueAt: iso(row.dueAt),
+        escalatedAt: iso(row.escalatedAt),
+      });
+    }
+    return reviews;
+  }
 
   async decisions(filter: { orderId?: string; limit: number }): Promise<AutomationDecisionDto[]> {
     this.authorize(PERMISSION.ORDER_READ_ANY);
@@ -292,7 +404,16 @@ export class AutomationService extends BaseService {
       humanVerdict: row.humanVerdict as DecisionPair['humanVerdict'],
       humanAt: row.humanAt,
     }));
-    const counts = await this.repository.sensorCounts(since, this.now());
+    const [counts, asks] = await Promise.all([
+      this.repository.sensorCounts(since, this.now()),
+      this.repository.substitutionCounts(since),
+    ]);
+    const answeredBy: Record<SubstitutionAnsweredBy, number> = { customer: 0, desk: 0, timeout: 0 };
+    for (const row of asks) {
+      if (row.answeredBy !== null && row.answeredBy in answeredBy) {
+        answeredBy[row.answeredBy as SubstitutionAnsweredBy] += row.count;
+      }
+    }
     const looksAnswered: Record<LookSource, number> = { desk: 0, scale: 0, courier: 0 };
     for (const row of counts.answered) {
       if (row.source !== null && row.source in looksAnswered) {
@@ -302,11 +423,20 @@ export class AutomationService extends BaseService {
     return {
       ...agreementStats(pairs, since),
       sensors: { looksAnswered, looksLapsed: counts.lapsed, hiddenNow: counts.hiddenNow },
+      substitutions: { asked: asks.reduce((sum, row) => sum + row.count, 0), answeredBy },
     };
   }
 }
 
 const iso = (date: Date | null): string | null => (date === null ? null : date.toISOString());
+
+/** The rules that were sent: a missing key is "keep", an explicit null is "no limit". */
+const defined = <T extends object>(part: T | undefined): Partial<T> =>
+  part === undefined
+    ? {}
+    : (Object.fromEntries(
+        Object.entries(part).filter(([, value]) => value !== undefined),
+      ) as Partial<T>);
 
 export function toDecisionDto(row: DecisionRow): AutomationDecisionDto {
   return {

@@ -3,6 +3,7 @@
  */
 import type {
   OrderStatus,
+  OverrunPercent,
   PaymentMethod,
   PaymentStatus,
   ProductUnit,
@@ -23,6 +24,8 @@ export interface CreateOrderInput {
   comment?: string | undefined;
   vendorComment?: string | undefined;
   substitutionPolicy?: SubstitutionPolicy | undefined;
+  /** How much heavier weighed goods may come out, in percent of them; the default when omitted. */
+  overrunPercent?: OverrunPercent | undefined;
   couponCode?: string | undefined;
   scheduledFor?: Date | undefined;
   recipientName?: string | undefined;

@@ -129,6 +129,20 @@ const CATALOG: Catalog = {
       body: 'Order {orderNumber}: the stall did not have {items}. Taken off the bill, {total} {currency} to pay.',
     },
   },
+  [TEMPLATE.ORDER_SUBSTITUTION_ASK]: {
+    uz: {
+      title: 'Sotuvchida yoʻq',
+      body: '{orderNumber}: {item} yoʻq ekan. Oʻxshashiga almashtiraylikmi yoki olib tashlaylikmi? {minutes} daqiqa ichida javob bering.',
+    },
+    ru: {
+      title: 'У продавца нет товара',
+      body: 'Заказ {orderNumber}: нет «{item}». Заменить похожим или убрать? Ответьте за {minutes} мин.',
+    },
+    en: {
+      title: 'The stall is out of something',
+      body: 'Order {orderNumber}: no {item}. Replace with something similar or leave it out? Answer within {minutes} min.',
+    },
+  },
   [TEMPLATE.PAYMENT_CAPTURED]: {
     uz: { title: 'To‘lov qabul qilindi', body: '{amount} {currency} to‘lov qabul qilindi.' },
     ru: { title: 'Платёж принят', body: 'Платёж {amount} {currency} принят.' },

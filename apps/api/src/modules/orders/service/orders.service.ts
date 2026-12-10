@@ -16,6 +16,8 @@ import {
   type PaymentMethod,
   type PaymentStatus,
   SAME_BAZAAR_METERS,
+  OVERRUN_PERCENT_DEFAULT,
+  SUBSTITUTION_ANSWER,
   SUBSTITUTION_POLICY,
   VEHICLE_AVG_SPEED_KMH,
   STORE_TYPE,
@@ -37,7 +39,11 @@ import {
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { runInTransaction } from '../../../database/transaction.js';
 import { createEvent } from '../../../events/event-bus.js';
-import { ordersCreated, orderStatusChanges } from '../../../infrastructure/telemetry/metrics.js';
+import {
+  billLimitRejections,
+  ordersCreated,
+  orderStatusChanges,
+} from '../../../infrastructure/telemetry/metrics.js';
 import type { AddressesService } from '../../addresses/service/addresses.service.js';
 import type { CartService } from '../../cart/service/cart.service.js';
 import type { CatalogService } from '../../catalog/service/catalog.service.js';
@@ -55,7 +61,13 @@ import {
 } from '../domain/order-state-machine.js';
 import { ORDER_EVENT } from '../domain/order.events.js';
 import { standingOn } from '../domain/order-party.js';
-import { boughtSoFar, isBuyableQuantity, WEIGHING_STATUSES } from '../domain/order-weighing.js';
+import {
+  billLimit,
+  boughtSoFar,
+  isBuyableQuantity,
+  WEIGHING_STATUSES,
+} from '../domain/order-weighing.js';
+import { effectiveAnswer } from '../domain/substitution.js';
 import type { OrdersRepository, OrderWithRelations } from '../repository/orders.repository.js';
 import type {
   ActualQuantity,
@@ -81,6 +93,17 @@ export interface OrdersServiceDeps extends ServiceDeps {
    */
   autoConfirm: (orderId: string) => Promise<boolean>;
   haggle: HaggleService;
+  /**
+   * Before a weighing is written: substitution questions whose time is up get the clock's answer,
+   * so the bill is checked against what now stands.
+   */
+  settleOverdueAsks: (orderId: string) => Promise<void>;
+  /**
+   * Whether a scale photo is a file the upload route wrote into the weighing folder. It is shown to
+   * the customer and may answer «Покажите товар» publicly. The container builds it from the same
+   * storage config the upload route writes with.
+   */
+  isWeighingPhoto: (url: string) => boolean;
 }
 
 export class OrdersService extends BaseService {
@@ -93,6 +116,8 @@ export class OrdersService extends BaseService {
   private readonly addresses: AddressesService;
   private readonly pricing: PricingService;
   private readonly promotions: PromotionsService;
+  private readonly settleOverdueAsks: (orderId: string) => Promise<void>;
+  private readonly isWeighingPhoto: (url: string) => boolean;
   private readonly autoConfirm: (orderId: string) => Promise<boolean>;
 
   constructor(deps: OrdersServiceDeps) {
@@ -107,6 +132,8 @@ export class OrdersService extends BaseService {
     this.pricing = deps.pricing;
     this.promotions = deps.promotions;
     this.autoConfirm = deps.autoConfirm;
+    this.settleOverdueAsks = deps.settleOverdueAsks;
+    this.isWeighingPhoto = deps.isWeighingPhoto;
   }
 
   /**
@@ -197,7 +224,14 @@ export class OrdersService extends BaseService {
       discount: quote.discount,
       total: quote.total,
     };
-    if (dueAt !== null) await this.assertCredit(customerId, totals.total.amount);
+    // The customer's own limit: the total now, and their chosen share of the weighed goods on top.
+    const maxTotal = billLimit(
+      totals.total.amount,
+      items.map((item) => ({ unit: item.unit, total: item.total.amount })),
+      input.overrunPercent ?? OVERRUN_PERCENT_DEFAULT,
+    );
+    // Credit covers what the customer agreed the bill may come to, not just the first figure.
+    if (dueAt !== null) await this.assertCredit(customerId, maxTotal);
 
     const order = await runInTransaction(this.prisma, async (tx) => {
       const created = await this.repository.create(
@@ -213,6 +247,7 @@ export class OrdersService extends BaseService {
           comment: input.comment ?? null,
           vendorComment: input.vendorComment ?? null,
           substitutionPolicy: input.substitutionPolicy ?? SUBSTITUTION_POLICY.CALL,
+          maxTotal,
           scheduledFor: input.scheduledFor ?? null,
           // A slot is promised by the end of its window; ASAP by the ETA shown at checkout.
           promisedAt:
@@ -584,9 +619,14 @@ export class OrdersService extends BaseService {
     to: OrderStatus,
     actor: Actor,
     comment?: string,
+    /** Move only from this status: a caller that decided on what it read says so. */
+    only?: { from: OrderStatus },
   ): Promise<OrderWithRelations> {
     const order = await this.getOrThrow(orderId);
     const from = order.status;
+    if (only !== undefined && from !== only.from) {
+      throw new ConflictError(`The order is ${from}, no longer ${only.from}`);
+    }
 
     // Before the transition table, so the 409 below never tells a stranger what state the order is in.
     if (actor === 'courier') this.assertCarriedByCaller(order);
@@ -699,12 +739,15 @@ export class OrdersService extends BaseService {
   /**
    * The platform says no: the desk did not answer in time and the tenant would rather decline than
    * keep the customer waiting. Same event as any cancel, so the customer is told and any money held
-   * goes back by itself.
+   * goes back by itself. Only a still-waiting order: one the desk confirmed in the last second is
+   * theirs (the system may otherwise cancel from almost any status).
    */
   async cancelBySystem(orderId: string, reason: string): Promise<OrderWithRelations> {
     if (this.context().system !== true) throw new ForbiddenError('Only the platform cancels so');
     const order = await this.getOrThrow(orderId);
-    const updated = await this.changeStatus(orderId, ORDER_STATUS.CANCELLED, 'system', reason);
+    const updated = await this.changeStatus(orderId, ORDER_STATUS.CANCELLED, 'system', reason, {
+      from: ORDER_STATUS.PENDING,
+    });
     await this.publish(
       createEvent(ORDER_EVENT.CANCELLED, {
         orderId: order.id,
@@ -732,11 +775,15 @@ export class OrdersService extends BaseService {
    * to deliver: an empty bag is a failed order (`POST /delivery/:id/fail`), not a repriced one.
    */
   async reprice(orderId: string, actuals: ActualQuantity[]): Promise<OrderWithRelations> {
-    const order = await this.getOrThrow(orderId);
-    this.assertCarriedByCaller(order);
-    if (!WEIGHING_STATUSES.includes(order.status)) {
+    const carried = await this.getOrThrow(orderId);
+    this.assertCarriedByCaller(carried);
+    if (!WEIGHING_STATUSES.includes(carried.status)) {
       throw new ConflictError('The bill can only change while the courier is buying at the stall');
     }
+    // Questions the clock should have answered by now are answered first, then read back with the
+    // order: the answers below are what stands.
+    await this.settleOverdueAsks(orderId);
+    const order = await this.getOrThrow(orderId);
 
     // Ids are matched against this order's own lines, never against the table: an id from another
     // order is simply not a line here.
@@ -750,8 +797,21 @@ export class OrdersService extends BaseService {
       if (!isBuyableQuantity(item.unit, Number(item.quantity), actual.actualQuantity)) {
         throw new ConflictError('The quantity is out of range for the ordered one');
       }
-      if (actual.photoUrl !== undefined && !/^https?:\/\//i.test(actual.photoUrl)) {
-        throw new ConflictError('The scale photo must be a web address');
+      if (actual.photoUrl !== undefined && !this.isWeighingPhoto(actual.photoUrl)) {
+        throw new ConflictError('The scale photo must be one uploaded through the app');
+      }
+    }
+    // The customer's answer binds: a line they (or the clock) took out is not bought after all. A
+    // question still open says nothing yet — the courier may report what the counter has.
+    const now = new Date();
+    for (const actual of actuals) {
+      const ask = order.substitutionAsks.find((entry) => entry.orderItemId === actual.orderItemId);
+      if (
+        ask !== undefined &&
+        actual.actualQuantity > 0 &&
+        effectiveAnswer(ask, now) === SUBSTITUTION_ANSWER.REMOVE
+      ) {
+        throw new ConflictError('The customer asked to leave this line out');
       }
     }
     // What each line ends up as: this report, else an earlier one, else what was ordered.
@@ -759,21 +819,6 @@ export class OrdersService extends BaseService {
       actuals.find((actual) => actual.orderItemId === item.id)?.actualQuantity ?? boughtSoFar(item);
     if (order.items.every((item) => bought(item) === 0)) {
       throw new ConflictError('Nothing is left to deliver: fail the order instead');
-    }
-    // Paid already: what goes back cannot be taken again, so from here the bill only goes down — a
-    // line found after all, or a heavier weighing, is not handed over for money that is not there.
-    if (
-      order.paymentStatus === PAYMENT_STATUS.CAPTURED ||
-      order.paymentStatus === PAYMENT_STATUS.PARTIALLY_REFUNDED
-    ) {
-      const subtotal = order.items.reduce(
-        (sum, item) => sum + Math.round(item.unitPrice * bought(item)),
-        0,
-      );
-      const total = Math.max(0, subtotal + order.deliveryFee + order.serviceFee - order.discount);
-      if (total > order.total) {
-        throw new ConflictError('The order is paid: its bill can only go down');
-      }
     }
     // Newly not there, or counted goods newly short — what the customer has not been told yet; a
     // lighter weighing is the scale, not a shortage.
@@ -802,12 +847,24 @@ export class OrdersService extends BaseService {
         : [{ productId, url: actual.photoUrl }];
     });
 
+    // Paid already: what goes back cannot be taken again, so from here the bill only goes down — a
+    // line found after all, or a heavier weighing, is not handed over for money that is not there.
+    // That, and the customer's own limit, are checked inside the write (see the repository).
+    const onlyDown =
+      order.paymentStatus === PAYMENT_STATUS.CAPTURED ||
+      order.paymentStatus === PAYMENT_STATUS.PARTIALLY_REFUNDED;
     const { previousTotal, total } = await runInTransaction(this.prisma, (tx) =>
       this.repository.applyActualQuantities(orderId, actuals, tx, {
         courierId: order.courierId as string,
         statuses: WEIGHING_STATUSES,
+        onlyDown,
       }),
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof AppError && error.code === ERROR_CODE.BILL_LIMIT) {
+        billLimitRejections.inc();
+      }
+      throw error;
+    });
 
     await this.publish(
       createEvent(ORDER_EVENT.REPRICED, {
@@ -955,7 +1012,7 @@ export class OrdersService extends BaseService {
   async markInvoicePaid(orderId: string): Promise<OrderWithRelations> {
     this.authorize(PERMISSION.ORDER_UPDATE);
     const order = await this.get(orderId);
-    // `order:update` is every vendor's: the stall must not be able to mark its own invoice paid.
+    // `order:update` alone is not the desk's: only staff mark an invoice paid.
     if (!standingOn(this.currentUser(), order).staff) {
       throw new ForbiddenError('Only the desk marks an invoice paid');
     }

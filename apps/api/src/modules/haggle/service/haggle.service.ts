@@ -147,6 +147,12 @@ export class HaggleService extends BaseService {
     });
   }
 
+  /**
+   * The desk's yes, no or counter. Several operators work the same queue, so the answer is written
+   * only if the ask is still waiting and has not run out — checked in the write itself, not on the
+   * row read before it: of two answers at once one stands, and the other gets a 409 and sends
+   * nothing to the customer.
+   */
   async answer(
     id: string,
     input: { accept: boolean; price?: number | undefined; reply?: string | undefined },
@@ -157,22 +163,38 @@ export class HaggleService extends BaseService {
     });
     if (row === null) throw new NotFoundError('Discount request', id);
     await this.assertStoreAccess(row.storeId);
-    if (row.status !== 'PENDING') throw new ConflictError('Already answered');
 
     const offeredPrice = input.accept ? (input.price ?? row.askedPrice) : null;
     if (offeredPrice !== null && offeredPrice > row.product.price) {
       throw new ConflictError('A counter above the list price is not a discount');
     }
-    const updated = await this.prisma.discountRequest.update({
-      where: { id },
+    const now = new Date();
+    const { count } = await this.prisma.discountRequest.updateMany({
+      where: { id, tenantId: this.tenantId(), status: 'PENDING', expiresAt: { gt: now } },
       data: {
         status: input.accept ? 'ACCEPTED' : 'DECLINED',
         offeredPrice,
         reply: input.reply ?? null,
-        expiresAt: input.accept
-          ? new Date(Date.now() + HAGGLE.PRICE_TTL_HOURS * 3_600_000)
-          : row.expiresAt,
+        // A yes is the customer's price for a day from now; a no keeps the ask's own deadline.
+        ...(input.accept
+          ? { expiresAt: new Date(now.getTime() + HAGGLE.PRICE_TTL_HOURS * 3_600_000) }
+          : {}),
       },
+    });
+    if (count === 0) {
+      // Say which: another operator was first, or the ask ran out before anyone answered.
+      const latest = await this.prisma.discountRequest.findFirst({
+        where: { id, tenantId: this.tenantId() },
+        select: { status: true },
+      });
+      throw new ConflictError(
+        latest?.status === 'ACCEPTED' || latest?.status === 'DECLINED'
+          ? 'Already answered'
+          : 'The ask has expired: the customer has to ask again',
+      );
+    }
+    const updated = await this.prisma.discountRequest.findFirstOrThrow({
+      where: { id, tenantId: this.tenantId() },
       include: INCLUDE,
     });
 

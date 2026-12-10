@@ -1,7 +1,8 @@
 'use client';
 
-import { isApiError, room } from '@bazar/api-client';
+import { room } from '@bazar/api-client';
 import {
+  type SubstitutionAnswer,
   ORDER_STATUS,
   ORDER_STATUS_TRANSITIONS,
   isTerminalOrderStatus,
@@ -20,6 +21,7 @@ import {
   type CourierDto,
   type OrderDto,
   type OrderTrackingDto,
+  type RegularDto,
 } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import Link from 'next/link';
@@ -34,10 +36,12 @@ import {
   SUBSTITUTION_DESK,
   VEHICLE_LABEL,
   ago,
+  deskDate,
+  deskTime,
   when,
 } from '@/features/labels';
 import { HUMAN_LABEL, VERDICT_LABEL, describeReason } from '@/features/automation';
-import { api } from '@/lib/api';
+import { api, apiErrorText } from '@/lib/api';
 import { formatUzPhone } from '@bazar/utils/phone';
 
 /** Moves the desk may make by hand; courier steps stay with the courier app. */
@@ -94,6 +98,10 @@ export default function OrderPage() {
     const offPayment = realtime.on(WS_EVENT.ORDER_PAYMENT_UPDATED, (event) => {
       if (event.orderId === orderId) void load();
     });
+    // A courier's question about a missing line, or its answer: the card below changes.
+    const offSubstitution = realtime.on(WS_EVENT.ORDER_SUBSTITUTION, (event) => {
+      if (event.orderId === orderId) void load();
+    });
     const offLocation = realtime.on(WS_EVENT.COURIER_LOCATION, (event) => {
       if (event.orderId !== orderId) return;
       setTracking((current) =>
@@ -103,6 +111,7 @@ export default function OrderPage() {
     return () => {
       offStatus();
       offPayment();
+      offSubstitution();
       offLocation();
       realtime.leave(room.order(orderId));
     };
@@ -209,6 +218,8 @@ export default function OrderPage() {
             </dl>
           </section>
 
+          <Regular orderId={order.id} />
+
           <section className="card p-4">
             <h2 className="font-display text-lead font-bold">Состав</h2>
             <ul className="mt-2 divide-y divide-line text-sm">
@@ -243,8 +254,27 @@ export default function OrderPage() {
               <dd className="tabular-nums">{formatMoney(order.totals.serviceFee.amount)}</dd>
               <dt className="font-bold">Итого</dt>
               <dd className="font-bold tabular-nums">{formatMoney(order.totals.total.amount)}</dd>
+              {order.billLimit !== null ? (
+                // What the customer agreed the bill may come to once weighed goods come out heavier.
+                <>
+                  <dt className="text-ink-muted">Покупатель согласен до</dt>
+                  <dd className="tabular-nums text-ink-muted">
+                    {formatMoney(order.billLimit.amount)}
+                  </dd>
+                </>
+              ) : null}
             </dl>
           </section>
+
+          {order.substitutionAsks.length > 0 ? (
+            <Substitutions
+              order={order}
+              busy={busy}
+              onAnswer={(askId, answer) =>
+                void run(() => api().orders.answerSubstitution(order.id, askId, answer))
+              }
+            />
+          ) : null}
 
           <section className="card p-4">
             <h2 className="font-display text-lead font-bold">История</h2>
@@ -361,7 +391,9 @@ export default function OrderPage() {
 
           <section className="card p-4">
             <h2 className="font-display text-lead font-bold">Статус</h2>
-            {decision ? <Autopilot decision={decision} /> : null}
+            {decision ? (
+              <Autopilot decision={decision} pending={order.status === ORDER_STATUS.PENDING} />
+            ) : null}
             <div className="mt-2 flex flex-col gap-2">
               {order.status === ORDER_STATUS.PENDING ? (
                 <button
@@ -422,8 +454,91 @@ export default function OrderPage() {
   );
 }
 
-/** Why the order confirmed itself, or why it is waiting for a person — before they decide. */
-function Autopilot({ decision }: { decision: AutomationDecisionDto }) {
+/**
+ * Why the order confirmed itself, or why it is waiting for a person — before they decide. The
+ * deadline only means something while the order still waits: once the customer or the clock
+ * cancelled it, or anyone moved it on, «срок прошёл» would be noise.
+ */
+const ANSWER_TEXT: Record<SubstitutionAnswer, string> = {
+  REPLACE: 'заменить похожим, не дороже',
+  REMOVE: 'убрать из заказа',
+};
+const ANSWERED_BY: Record<string, string> = {
+  customer: 'покупатель',
+  desk: 'оператор',
+  timeout: 'время вышло',
+};
+
+/**
+ * The courier's questions about lines the stall did not have («Позвонить мне» without the call).
+ * While one is open, the desk may answer for a customer who phoned in instead.
+ */
+function Substitutions({
+  order,
+  busy,
+  onAnswer,
+}: {
+  order: OrderDto;
+  busy: boolean;
+  onAnswer: (askId: string, answer: SubstitutionAnswer) => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const open = order.substitutionAsks.some(
+    (ask) => ask.answer === null && Date.parse(ask.dueAt) > now,
+  );
+  useEffect(() => {
+    if (!open) return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [open]);
+
+  return (
+    <section className="card p-4">
+      <h2 className="font-display text-lead font-bold">Вопросы о замене</h2>
+      <ul className="mt-2 divide-y divide-line text-sm">
+        {order.substitutionAsks.map((ask) => {
+          const item = order.items.find((line) => line.id === ask.orderItemId);
+          const left = Date.parse(ask.dueAt) - now;
+          const settled = ask.answer ?? (left <= 0 ? ask.fallback : null);
+          return (
+            <li key={ask.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span>
+                <span className="font-semibold">{item ? tr(item.name, 'ru') : 'Позиция'}</span>{' '}
+                <span className="text-ink-muted">
+                  {settled === null
+                    ? `ждём ответ · ${Math.floor(left / 60_000)}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, '0')} · иначе: ${ANSWER_TEXT[ask.fallback]}`
+                    : `${ANSWER_TEXT[settled]} · ${ANSWERED_BY[ask.answeredBy ?? 'timeout'] ?? ask.answeredBy}${ask.answeredAt ? `, ${deskTime(ask.answeredAt)}` : ''}`}
+                </span>
+              </span>
+              {settled === null ? (
+                <span className="flex gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy}
+                    onClick={() => onAnswer(ask.id, 'REPLACE')}
+                  >
+                    Заменить похожим
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy}
+                    onClick={() => onAnswer(ask.id, 'REMOVE')}
+                  >
+                    Убрать
+                  </button>
+                </span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Autopilot({ decision, pending }: { decision: AutomationDecisionDto; pending: boolean }) {
   return (
     <div className="mt-2 rounded-control bg-[var(--kraft)] px-3 py-2 text-sm">
       <span className="font-bold">
@@ -436,13 +551,9 @@ function Autopilot({ decision }: { decision: AutomationDecisionDto }) {
           ))}
         </ul>
       ) : null}
-      {decision.dueAt && !decision.humanVerdict ? (
-        <span className="mt-1 block text-ink-muted">
-          Ответить до{' '}
-          {new Date(decision.dueAt).toLocaleTimeString('ru-RU', {
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
+      {pending && decision.dueAt && !decision.humanVerdict ? (
+        <span className={`mt-1 block ${decision.escalatedAt ? 'text-danger' : 'text-ink-muted'}`}>
+          Ответить до {deskTime(decision.dueAt)}
           {decision.escalatedAt ? ' — срок прошёл' : ''}
         </span>
       ) : null}
@@ -455,5 +566,128 @@ function Autopilot({ decision }: { decision: AutomationDecisionDto }) {
   );
 }
 
-const describe = (error: unknown): string =>
-  isApiError(error) ? `${error.message} (${error.code})` : 'Что-то пошло не так';
+const describe = (error: unknown): string => apiErrorText(error, 'Что-то пошло не так');
+
+/**
+ * «Свой покупатель»: the stall's memory of this customer, kept by the desk — how often they came
+ * back to this stall, what they take, what they asked for, and the stall's own note about them
+ * («кость отдельно»). The customer never sees the note.
+ */
+function Regular({ orderId }: { orderId: string }) {
+  const [regular, setRegular] = useState<RegularDto | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api()
+      .regulars.ofOrder(orderId)
+      .then((value) => {
+        if (alive) setRegular(value);
+      })
+      // The memory is a help, not the order: without it the card stays away.
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [orderId]);
+
+  if (regular === null) return null;
+  const back = regular.previousOrders > 0;
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      setRegular(await api().regulars.setNote(orderId, { note: draft.trim() }));
+      setEditing(false);
+    } catch (cause) {
+      setError(apiErrorText(cause, 'Заметка не сохранилась — попробуйте ещё раз'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className={`card p-4 ${back ? 'border-2 border-saffron-500' : ''}`}>
+      <h2 className="font-display text-lead font-bold">
+        {back
+          ? `Свой покупатель · ${regular.previousOrders + 1}-й заказ у этого прилавка`
+          : 'Новый покупатель у этого прилавка'}
+      </h2>
+      <div className="mt-1 text-sm">
+        {back && regular.since ? <p>Покупает здесь с {deskDate(regular.since)}</p> : null}
+        {regular.usual.length > 0 ? (
+          <p>Обычно берёт: {regular.usual.map((item) => tr(item.name, 'ru')).join(', ')}</p>
+        ) : null}
+        {regular.wishes.length > 0 ? (
+          <p>Пожелания в прошлых заказах: {regular.wishes.map((wish) => `«${wish}»`).join(', ')}</p>
+        ) : null}
+      </div>
+      {editing ? (
+        <div className="mt-2 flex flex-col gap-2">
+          <label className="block text-sm">
+            <span className="eyebrow">Заметка прилавка о покупателе</span>
+            <textarea
+              className="field mt-1"
+              rows={2}
+              maxLength={200}
+              placeholder="Кость отдельно, любит постное"
+              value={draft}
+              disabled={saving}
+              autoFocus
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </label>
+          <p className="text-xs text-ink-muted">
+            Покупатель её не видит. Пустая заметка — забыть. До 200 знаков.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={saving}
+              onClick={() => void save()}
+            >
+              {saving ? 'Сохраняем…' : 'Запомнить'}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={saving}
+              onClick={() => setEditing(false)}
+            >
+              Отмена
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2 flex items-center gap-3 text-sm">
+          <p className={`flex-1 ${regular.note ? 'italic' : 'text-ink-muted'}`}>
+            {regular.note
+              ? `Заметка: «${regular.note}»`
+              : 'Запомните, что он любит, — заметка появится в его следующих заказах здесь'}
+          </p>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              setDraft(regular.note ?? '');
+              setError(null);
+              setEditing(true);
+            }}
+          >
+            {regular.note ? 'Изменить' : 'Заметка'}
+          </button>
+        </div>
+      )}
+      {error ? (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  );
+}

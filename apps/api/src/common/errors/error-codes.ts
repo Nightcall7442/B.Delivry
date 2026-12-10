@@ -40,6 +40,8 @@ export const ERROR_CODE = {
   ORDER_BELOW_MINIMUM: 'ORDER_BELOW_MINIMUM',
   // B2B: INVOICE needs an approved company with room in its credit limit.
   CREDIT_LIMIT: 'CREDIT_LIMIT',
+  /** A weighing would take the bill past the limit the customer agreed to at checkout. */
+  BILL_LIMIT: 'BILL_LIMIT',
   ORDERS_DISABLED: 'ORDERS_DISABLED',
   CART_EMPTY: 'CART_EMPTY',
 

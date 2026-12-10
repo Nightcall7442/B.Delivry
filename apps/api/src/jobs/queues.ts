@@ -30,6 +30,8 @@ export const JOB = {
   END_STALE_SALES: 'end-stale-sales',
   ORDER_REVIEW_DEADLINE: 'order-review-deadline',
   RESTORE_HIDDEN_PRODUCT: 'restore-hidden-product',
+  SETTLE_SUBSTITUTION: 'settle-substitution',
+  AUTOPILOT_SWEEP: 'autopilot-sweep',
 } as const;
 
 export type JobName = (typeof JOB)[keyof typeof JOB];
@@ -68,6 +70,18 @@ export interface RestoreHiddenProductJob extends TenantJob {
   productId: string;
   until: string;
 }
+
+/** A substitution question's time is up: the desk's fallback stands, unless it was answered. */
+export interface SettleSubstitutionJob extends TenantJob {
+  askId: string;
+  dueAt: string;
+}
+
+/**
+ * Every minute: whatever a lost or early delayed job left undone — overdue review deadlines,
+ * overdue substitution questions, hidden goods whose time is up.
+ */
+export type AutopilotSweepJob = TenantJob;
 
 export interface UpdateEtaJob extends TenantJob {
   orderId: string;
@@ -133,6 +147,8 @@ export interface JobPayloads {
   'end-stale-sales': EndStaleSalesJob;
   'order-review-deadline': OrderReviewDeadlineJob;
   'restore-hidden-product': RestoreHiddenProductJob;
+  'settle-substitution': SettleSubstitutionJob;
+  'autopilot-sweep': AutopilotSweepJob;
 }
 
 /** Which queue each job runs on. */
@@ -151,4 +167,7 @@ export const JOB_QUEUE: Record<JobName, QueueName> = {
   // Order flow, like the courier search: not behind the nightly sweeps on the maintenance queue.
   'order-review-deadline': QUEUE.DELIVERY,
   'restore-hidden-product': QUEUE.MAINTENANCE,
+  // A courier is waiting at the counter: order flow, not maintenance.
+  'settle-substitution': QUEUE.DELIVERY,
+  'autopilot-sweep': QUEUE.DELIVERY,
 };

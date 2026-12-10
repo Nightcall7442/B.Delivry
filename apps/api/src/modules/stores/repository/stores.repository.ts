@@ -39,6 +39,15 @@ export class StoresRepository extends BaseRepository {
     };
   }
 
+  /** A vendor of this tenant whose account still exists: who a new stall may pay out to. */
+  async vendorExists(vendorId: string): Promise<boolean> {
+    const vendor = await this.prisma.vendor.findFirst({
+      where: { id: vendorId, ...this.tenantScope(), user: { deletedAt: null } },
+      select: { id: true },
+    });
+    return vendor !== null;
+  }
+
   async vendorIsShut(vendorId: string): Promise<boolean> {
     const shut = await this.prisma.vendor.findFirst({
       where: { id: vendorId, ...this.tenantScope(), status: { in: [...SHUT_VENDOR_STATUSES] } },

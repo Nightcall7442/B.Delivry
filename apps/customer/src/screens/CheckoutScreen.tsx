@@ -4,13 +4,16 @@
  * the API's row, so the waiting screen is real from the first second.
  */
 import {
+  OVERRUN_PERCENT_DEFAULT,
   PAYMENT_METHOD,
   SUBSTITUTION_POLICY,
+  type OverrunPercent,
   type PaymentMethod,
   type SubstitutionPolicy,
 } from '@bazar/constants';
 import {
   addressLabel,
+  checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
   deliverySlots,
@@ -18,10 +21,12 @@ import {
   ensureServerAddress,
   forgottenProducts,
   haggleFor,
+  hasWeighedLines,
   isOpenAt,
   isOtherCityRefusal,
   orderLine,
   orderReasonText,
+  overrunChoices,
   paymentMethodText,
   plusActive,
   substitutionText,
@@ -231,6 +236,8 @@ export function CheckoutScreen({
   useEffect(() => {
     if (store) setPolicy(defaultSubstitution(store));
   }, [store]);
+  // Weighed goods come out a little heavier at the stall: how much more the customer accepts.
+  const [overrun, setOverrun] = useState<OverrunPercent>(OVERRUN_PERCENT_DEFAULT);
   const [apartment, setApartment] = useState(address?.apartment ?? '');
   const [entrance, setEntrance] = useState(address?.entrance ?? '');
   const [quote, setQuote] = useState<OrderQuoteDto | null>(null);
@@ -300,6 +307,12 @@ export function CheckoutScreen({
     .filter((line) => line.product.unit === 'KG')
     .reduce((sum, line) => sum + line.quantity, 0);
   const totals = quote?.totals;
+  // Every line of the trip, priced as the receipt shows it: what the weighed share is taken of.
+  const pricedLines = orderLines.map((line) => ({
+    unit: line.product.unit,
+    total: lineTotal(line),
+  }));
+  const weighedGoods = hasWeighedLines(pricedLines);
   const deliverable = quote?.deliverable ?? false;
   // A disabled button explains nothing: it carries the reason itself.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -345,6 +358,7 @@ export function CheckoutScreen({
         ...(comment.trim() ? { comment: comment.trim() } : {}),
         ...(vendorComment.trim() ? { vendorComment: vendorComment.trim() } : {}),
         substitutionPolicy: policy,
+        ...(weighedGoods ? { overrunPercent: overrun } : {}),
         ...(slot ? { scheduledFor: slot } : {}),
         ...(forSomeone && recipientPhone.trim()
           ? { recipientName: recipientName.trim(), recipientPhone: recipientPhone.trim() }
@@ -582,6 +596,30 @@ export function CheckoutScreen({
         <Text role="caption" style={{ marginTop: 4 }}>
           {substitution[policy].hint}
         </Text>
+        {weighedGoods ? (
+          <>
+            <Text role="caption" style={[caps, { marginTop: 16, color: color.inkMuted }]}>
+              {t('overrun.title')}
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+              {overrunChoices(locale).map((option) => (
+                <Chip
+                  key={option.percent}
+                  label={option.label}
+                  active={overrun === option.percent}
+                  onPress={() => setOverrun(option.percent)}
+                />
+              ))}
+            </View>
+            {totals ? (
+              <Text role="caption" style={{ marginTop: 4 }}>
+                {t('overrun.limit', {
+                  amount: t.money(checkoutBillLimit(totals.total.amount, pricedLines, overrun)),
+                })}
+              </Text>
+            ) : null}
+          </>
+        ) : null}
 
         <Pressable
           onPress={() => setForSomeone((v) => !v)}

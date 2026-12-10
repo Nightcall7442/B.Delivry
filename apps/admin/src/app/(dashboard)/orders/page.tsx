@@ -5,9 +5,9 @@ import { tr } from '@bazar/storefront';
 import { WS_EVENT, type OrderDto } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { ORDER_LABEL, when } from '@/features/labels';
+import { ORDER_LABEL, deskTime, when } from '@/features/labels';
 import { api } from '@/lib/api';
 import { formatUzPhone } from '@bazar/utils/phone';
 
@@ -16,25 +16,68 @@ type Filter = 'active' | 'attention' | 'all';
 /** What needs a human: nobody found, nobody confirmed, nothing moving. */
 const ATTENTION: readonly OrderStatus[] = ['PENDING', 'SEARCHING_COURIER', 'FAILED'];
 
+const PAGE_SIZE = 100;
+
+interface Overdue {
+  number: string;
+  waited: number;
+}
+
+/** Waiting orders whose time with the desk ran out, read off the loaded list. */
+function overdueOf(orders: readonly OrderDto[], now: number): Record<string, Overdue> {
+  const found: Record<string, Overdue> = {};
+  for (const order of orders) {
+    const review = order.review;
+    if (order.status !== 'PENDING' || !review?.escalatedAt) continue;
+    const since = Date.parse(review.readyAt ?? order.placedAt);
+    found[order.id] = {
+      number: order.number,
+      waited: Math.max(0, Math.round((now - since) / 60_000)),
+    };
+  }
+  return found;
+}
+
+/**
+ * The socket's overdue entries against a fresh list: an order that is no longer waiting — or, on a
+ * complete unfiltered list of active orders, no longer there at all — is not overdue any more.
+ */
+function reconcile(
+  entries: Record<string, Overdue>,
+  orders: readonly OrderDto[],
+  complete: boolean,
+): Record<string, Overdue> {
+  const status = new Map(orders.map((order) => [order.id, order.status]));
+  const kept = Object.entries(entries).filter(([orderId]) => {
+    const now = status.get(orderId);
+    return now === undefined ? !complete : now === 'PENDING';
+  });
+  return kept.length === Object.keys(entries).length ? entries : Object.fromEntries(kept);
+}
+
 export default function OrdersPage() {
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [filter, setFilter] = useState<Filter>('active');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
-  /** Orders whose time with the desk ran out, as the autopilot reported them; cleared once moved. */
-  const [overdue, setOverdue] = useState<Record<string, { number: string; waited: number }>>({});
+  /** Orders whose time with the desk ran out, as the socket reported them; reconciled on each load. */
+  const [overdue, setOverdue] = useState<Record<string, Overdue>>({});
   /** Goods a courier found missing, off sale for now: the desk may want to call the stall. */
   const [hidden, setHidden] = useState<
     Record<string, { name: string; storeId: string; until: string }>
   >({});
 
   const load = useCallback(async () => {
+    const term = search.trim();
     const page = await api().orders.list({
-      pageSize: 100,
+      pageSize: PAGE_SIZE,
       ...(filter === 'all' ? {} : { activeOnly: true }),
-      ...(search.trim() ? { search: search.trim() } : {}),
+      ...(term ? { search: term } : {}),
     });
     setOrders(page.items);
+    // Every pending order is active: a whole, unsearched active list that lacks one means it moved.
+    const complete = filter !== 'all' && term === '' && page.items.length < PAGE_SIZE;
+    setOverdue((before) => reconcile(before, page.items, complete));
     setLoading(false);
   }, [filter, search]);
 
@@ -42,16 +85,25 @@ export default function OrdersPage() {
     load().catch(() => setLoading(false));
   }, [load]);
 
+  // The socket and the poll always run the latest `load` (filter, search) through a ref, so typing
+  // in the search box does not tear down the listeners and fetch the cities and join their rooms
+  // again: that happens once per visit.
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
   // The operator room carries every status change in the city; one event is
   // one reload, which at this scale is cheaper than merging rows by hand.
   useEffect(() => {
     let cancelled = false;
+    const reload = () => void loadRef.current().catch(() => undefined);
     const realtime = api().realtime;
     const off = realtime.on(WS_EVENT.OPERATOR_ORDER_UPSERT, (event) => {
       if (event.status !== 'PENDING') {
         setOverdue(({ [event.orderId]: _gone, ...rest }) => rest);
       }
-      void load();
+      reload();
     });
     const offOverdue = realtime.on(WS_EVENT.OPERATOR_ATTENTION, (event) => {
       if (event.kind === 'order.overdue') {
@@ -75,14 +127,18 @@ export default function OrdersPage() {
       })
       .catch(() => undefined);
     // Sockets miss things across restarts; a slow poll keeps the board honest.
-    const timer = setInterval(() => void load(), 30_000);
+    const timer = setInterval(reload, 30_000);
     return () => {
       cancelled = true;
       off();
       offOverdue();
       clearInterval(timer);
     };
-  }, [load]);
+  }, []);
+
+  // What the loaded orders say themselves (`review` survives a reload), then what the socket said
+  // since.
+  const banner = { ...overdueOf(orders, Date.now()), ...overdue };
 
   const rows = orders.filter((order) =>
     filter === 'attention' ? ATTENTION.includes(order.status) : true,
@@ -121,10 +177,10 @@ export default function OrdersPage() {
         />
       </div>
 
-      {Object.keys(overdue).length > 0 ? (
+      {Object.keys(banner).length > 0 ? (
         <div className="card mt-4 border-2 border-danger p-3 text-sm">
           <span className="font-bold text-danger">Ждут ответа дольше срока:</span>{' '}
-          {Object.entries(overdue).map(([orderId, item], index) => (
+          {Object.entries(banner).map(([orderId, item], index) => (
             <span key={orderId}>
               {index > 0 ? ', ' : ''}
               <Link href={`/orders/${orderId}`} className="font-bold underline">
@@ -145,12 +201,7 @@ export default function OrdersPage() {
               <Link href={`/stores/${item.storeId}`} className="underline">
                 {item.name}
               </Link>{' '}
-              (до{' '}
-              {new Date(item.until).toLocaleTimeString('ru-RU', {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
-              )
+              (до {deskTime(item.until)})
             </span>
           ))}
           <button type="button" className="ml-2 text-xs underline" onClick={() => setHidden({})}>

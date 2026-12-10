@@ -63,9 +63,11 @@ function service(
     status: current,
     courierId,
     items,
+    substitutionAsks: [],
     store: { vendorId: 'vendor-stall' },
     ...extra,
   });
+  const settled: string[] = [];
   const svc = new OrdersService({
     prisma: { $transaction: async (fn: (tx: unknown) => unknown) => fn({}) },
     repository: {
@@ -82,6 +84,10 @@ function service(
         return { previousTotal: 40_000, total: 41_000 };
       },
     },
+    settleOverdueAsks: async (orderId: string) => {
+      settled.push(orderId);
+    },
+    isWeighingPhoto: (url: string) => url.startsWith('https://cdn.test/'),
     logger: { error() {}, warn() {}, info() {}, debug() {} },
     events: {
       async publish(event: { name: string; payload: Record<string, unknown> }) {
@@ -90,7 +96,7 @@ function service(
     },
     autoConfirm: async () => false,
   } as never);
-  return { svc, moves, applied, published };
+  return { svc, moves, applied, published, settled };
 }
 
 describe('courier-action', () => {
@@ -173,7 +179,7 @@ describe('actual-quantities', () => {
           orderId: 'o1',
           actuals: [kg(2.1, 'https://cdn.test/s.jpg')],
           // The write re-asserts who and when, so a race with a status change writes nothing.
-          guard: { courierId: 'courier-1', statuses: WEIGHING_STATUSES },
+          guard: { courierId: 'courier-1', statuses: WEIGHING_STATUSES, onlyDown: false },
         },
       ]);
       expect(published.map((event) => event.name)).toEqual(['order.repriced']);
@@ -243,36 +249,61 @@ describe('actual-quantities', () => {
     ]);
   });
 
-  it('once paid, only lets the bill go down: what went back cannot be taken again', async () => {
-    // 2 kg at 10 000 + 500 g at 20 + 3 pieces at 5 000 + 5 000 delivery = 50 000, paid.
-    const paid = {
-      paymentStatus: 'CAPTURED',
-      deliveryFee: 5_000,
-      serviceFee: 0,
-      discount: 0,
-      total: 50_000,
-    };
-    const { svc, applied } = service(ORDER_STATUS.PICKING_UP, 'courier-1', paid);
-    await expect(
-      runWithContext(ownCourier, () => svc.reprice('o1', [kg(2.5)])),
-    ).rejects.toBeInstanceOf(ConflictError);
-    await runWithContext(ownCourier, () => svc.reprice('o1', [kg(1.8)]));
-    expect(applied).toHaveLength(1);
+  it('once paid, tells the write the bill may only go down (the write checks it on its row)', async () => {
+    for (const [paymentStatus, onlyDown] of [
+      ['PENDING', false],
+      ['AUTHORIZED', false],
+      ['CAPTURED', true],
+      ['PARTIALLY_REFUNDED', true],
+    ] as const) {
+      const { svc, applied } = service(ORDER_STATUS.PICKING_UP, 'courier-1', { paymentStatus });
+      await runWithContext(ownCourier, () => svc.reprice('o1', [kg(1.8)]));
+      expect(applied[0]?.guard).toMatchObject({ onlyDown });
+    }
+  });
 
-    // The dill was paid back as missing; finding it after all would hand it over for nothing.
-    const refunded = {
-      ...paid,
-      paymentStatus: 'PARTIALLY_REFUNDED',
-      total: 35_000,
-      items: items.map((item) => (item.id === 'i-pcs' ? { ...item, actualQuantity: 0 } : item)),
-    };
-    const after = service(ORDER_STATUS.PICKING_UP, 'courier-1', refunded);
+  it('settles questions whose time is up before the weighing, and holds the courier to the answer', async () => {
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 60_000);
+    const asked = (answer: string | null, fallback: string, dueAt: Date) => ({
+      substitutionAsks: [{ orderItemId: 'i-pcs', answer, fallback, dueAt }],
+    });
+
+    // Taken out by the customer: buying it after all is refused.
+    const removed = service(
+      ORDER_STATUS.PICKING_UP,
+      'courier-1',
+      asked('REMOVE', 'REPLACE', future),
+    );
     await expect(
       runWithContext(ownCourier, () =>
-        after.svc.reprice('o1', [{ orderItemId: 'i-pcs', actualQuantity: 3 }]),
+        removed.svc.reprice('o1', [{ orderItemId: 'i-pcs', actualQuantity: 3 }]),
       ),
     ).rejects.toBeInstanceOf(ConflictError);
-    expect(after.applied).toEqual([]);
+    expect(removed.settled).toEqual(['o1']);
+    expect(removed.applied).toEqual([]);
+
+    // Unanswered past its time: the fallback stands, here «remove».
+    const lapsed = service(ORDER_STATUS.PICKING_UP, 'courier-1', asked(null, 'REMOVE', past));
+    await expect(
+      runWithContext(ownCourier, () =>
+        lapsed.svc.reprice('o1', [{ orderItemId: 'i-pcs', actualQuantity: 1 }]),
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    // Still open, or «replace»: the courier reports what the counter had.
+    for (const world of [asked(null, 'REMOVE', future), asked('REPLACE', 'REMOVE', past)]) {
+      const open = service(ORDER_STATUS.PICKING_UP, 'courier-1', world);
+      await runWithContext(ownCourier, () =>
+        open.svc.reprice('o1', [{ orderItemId: 'i-pcs', actualQuantity: 3 }]),
+      );
+      expect(open.applied).toHaveLength(1);
+    }
+    // Leaving it out is always allowed.
+    await runWithContext(ownCourier, () =>
+      removed.svc.reprice('o1', [{ orderItemId: 'i-pcs', actualQuantity: 0 }]),
+    );
+    expect(removed.applied).toHaveLength(1);
   });
 
   it('names a line as missing once: a later save of the sheet does not tell the customer again', async () => {
@@ -336,9 +367,14 @@ describe('actual-quantities', () => {
     expect(applied).toEqual([]);
   });
 
-  it('shows the customer a web address, never a script', async () => {
+  it('shows the customer only a scale photo uploaded through the app', async () => {
     const { svc, applied } = service(ORDER_STATUS.PICKING_UP);
-    for (const photoUrl of ['javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd']) {
+    for (const photoUrl of [
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'file:///etc/passwd',
+      'https://elsewhere.example/scale.jpg',
+    ]) {
       await expect(
         runWithContext(ownCourier, () => svc.reprice('o1', [kg(2, photoUrl)])),
       ).rejects.toBeInstanceOf(ConflictError);
@@ -348,8 +384,18 @@ describe('actual-quantities', () => {
 });
 
 describe('OrdersRepository.applyActualQuantities', () => {
-  const guard = { courierId: 'courier-1', statuses: WEIGHING_STATUSES };
-  const row = { id: 'o1', total: 50_000, deliveryFee: 5_000, serviceFee: 0, discount: 0, items };
+  const guard = { courierId: 'courier-1', statuses: WEIGHING_STATUSES, onlyDown: false };
+  const readAt = new Date('2026-12-10T09:00:00Z');
+  const row = {
+    id: 'o1',
+    total: 50_000,
+    deliveryFee: 5_000,
+    serviceFee: 0,
+    discount: 0,
+    maxTotal: null,
+    updatedAt: readAt,
+    items,
+  };
 
   function repository(found: unknown, updated = 1) {
     const calls: { fn: string; args: Record<string, unknown> }[] = [];
@@ -392,9 +438,10 @@ describe('OrdersRepository.applyActualQuantities', () => {
     };
     expect(calls[0]).toMatchObject({ fn: 'order.findFirst', args: { where } });
     // 2.5 kg at 10 000 + 500 g at 20 + 3 pieces at 5 000, plus the fee: 25 000 + 10 000 + 15 000 + 5 000.
+    // Written only over the row as read: a report in between makes this one weigh again.
     expect(calls[1]).toMatchObject({
       fn: 'order.updateMany',
-      args: { where, data: { subtotal: 50_000, total: 55_000 } },
+      args: { where: { ...where, updatedAt: readAt }, data: { subtotal: 50_000, total: 55_000 } },
     });
     expect(calls[2]).toMatchObject({
       fn: 'orderItem.update',
@@ -448,5 +495,98 @@ describe('OrdersRepository.applyActualQuantities', () => {
       ),
     ).rejects.toBeInstanceOf(ConflictError);
     expect(raced.calls.map((c) => c.fn)).toEqual(['order.findFirst', 'order.updateMany']);
+  });
+});
+
+describe('the bill as the customer agreed it', () => {
+  const guard = { courierId: 'courier-1', statuses: WEIGHING_STATUSES, onlyDown: false };
+  const base = {
+    id: 'o1',
+    total: 50_000,
+    deliveryFee: 5_000,
+    serviceFee: 0,
+    discount: 0,
+    maxTotal: null as number | null,
+    updatedAt: new Date('2026-12-10T09:00:00Z'),
+    items,
+  };
+  function repository(found: unknown) {
+    const calls: string[] = [];
+    const tx = {
+      order: {
+        async findFirst() {
+          calls.push('order.findFirst');
+          return found;
+        },
+        async updateMany() {
+          calls.push('order.updateMany');
+          return { count: 1 };
+        },
+      },
+      orderItem: {
+        async update(args: { data: Record<string, unknown> }) {
+          calls.push(`orderItem.update:${Object.keys(args.data).sort().join(',')}`);
+        },
+      },
+    };
+    return { repo: new OrdersRepository({} as never), tx, calls };
+  }
+  const weigh = (found: unknown, quantity: number, options = guard, photoUrl?: string) => {
+    const { repo, tx, calls } = repository(found);
+    const result = runWithContext(ownCourier, () =>
+      repo.applyActualQuantities(
+        'o1',
+        [{ orderItemId: 'i-kg', actualQuantity: quantity, ...(photoUrl ? { photoUrl } : {}) }],
+        tx as never,
+        options,
+      ),
+    );
+    return { result, calls };
+  };
+
+  it('lets the scale go as far as the customer’s limit, and not a tiyin further', async () => {
+    // 2.5 kg comes to 55 000 with the fee: exactly the limit.
+    const atLimit = weigh({ ...base, maxTotal: 55_000 }, 2.5);
+    await expect(atLimit.result).resolves.toEqual({ previousTotal: 50_000, total: 55_000 });
+
+    const over = weigh({ ...base, maxTotal: 54_999 }, 2.5);
+    await expect(over.result).rejects.toMatchObject({ code: 'BILL_LIMIT' });
+    expect(over.calls).toEqual(['order.findFirst']);
+  });
+
+  it('has no limit on an order placed before limits existed', async () => {
+    // Four times the 1 kg ordered at 10 000: 40 000 more than the line's original 10 000.
+    await expect(weigh({ ...base, maxTotal: null }, 4).result).resolves.toMatchObject({
+      total: 70_000,
+    });
+  });
+
+  it('only lets a paid bill go down, checked on the row this write sees', async () => {
+    const paid = { ...guard, onlyDown: true };
+    await expect(weigh(base, 2.5, paid).result).rejects.toBeInstanceOf(ConflictError);
+    await expect(weigh(base, 1.5, paid).result).resolves.toMatchObject({ total: 45_000 });
+  });
+
+  it('dates a scale photo when it is new, not when it is sent again', async () => {
+    const photo = 'https://cdn.example/scale.jpg';
+    const fresh = weigh(base, 2, guard, photo);
+    await fresh.result;
+    expect(fresh.calls).toContain(
+      'orderItem.update:actualQuantity,actualTotal,weighedAt,weighingPhotoUrl',
+    );
+
+    const same = weigh(
+      {
+        ...base,
+        items: items.map((item) =>
+          item.id === 'i-kg' ? { ...item, weighingPhotoUrl: photo } : item,
+        ),
+      },
+      2,
+      guard,
+      photo,
+    );
+    await same.result;
+    expect(same.calls).toContain('orderItem.update:actualQuantity,actualTotal');
   });
 });

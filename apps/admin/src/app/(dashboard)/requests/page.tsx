@@ -1,12 +1,13 @@
 'use client';
 
-import { tr } from '@bazar/storefront';
+import { parseCounterPrice, tr } from '@bazar/storefront';
 import { WS_EVENT, type HaggleDto, type ProductLookDto, type StoreDto } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 
-import { api } from '@/lib/api';
+import { deskTime } from '@/features/labels';
+import { api, apiErrorText } from '@/lib/api';
 
 /**
  * What customers asked the stalls for and are waiting on: a lower price («попросить скидку») and a
@@ -116,9 +117,6 @@ export default function RequestsPage() {
   );
 }
 
-const until = (iso: string) =>
-  new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-
 /** Yes at the customer's price, yes at the stall's own number, or no. The price holds for a day. */
 function HaggleRow({
   row,
@@ -130,18 +128,27 @@ function HaggleRow({
   onDone: (text: string) => void;
 }) {
   const [counter, setCounter] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const answer = async (accept: boolean) => {
-    const own = counter.trim();
+    // «Согласен» with a number of its own is a counter-offer: between the ask and the list price,
+    // typed as people type sums («15 000», «12,5»). Checked here, so a typo is never sent.
+    let price: number | undefined;
+    if (accept && counter.trim() !== '') {
+      const parsed = parseCounterPrice(counter, row);
+      if (!parsed.ok) {
+        setError(parsed.error);
+        return;
+      }
+      price = parsed.value;
+    }
     setBusy(true);
+    setError(null);
     try {
-      await api().haggle.answer(row.id, {
-        accept,
-        ...(accept && own ? { price: Math.round(Number(own) * 100) } : {}),
-      });
+      await api().haggle.answer(row.id, { accept, ...(price === undefined ? {} : { price }) });
       onDone(accept ? 'Цена отправлена покупателю' : 'Отказ отправлен');
-    } catch {
-      onDone('Не получилось ответить — возможно, уже ответили');
+    } catch (cause) {
+      setError(apiErrorText(cause, 'Не получилось ответить — проверьте связь'));
     } finally {
       setBusy(false);
     }
@@ -155,14 +162,20 @@ function HaggleRow({
             {storeName}
           </Link>{' '}
           · просят {formatMoney(row.askedPrice.amount)} вместо {formatMoney(row.listPrice.amount)}
-          {row.message ? ` · «${row.message}»` : ''} · ждёт до {until(row.expiresAt)}
+          {row.message ? ` · «${row.message}»` : ''} · ждёт до {deskTime(row.expiresAt)}
         </div>
       </div>
       <input
-        className="field w-28 tabular-nums"
+        className={`field w-28 tabular-nums ${error ? 'border-danger' : ''}`}
         placeholder="своя цена"
+        inputMode="decimal"
+        aria-label="Своя цена, сум"
+        aria-invalid={error ? true : undefined}
         value={counter}
-        onChange={(event) => setCounter(event.target.value)}
+        onChange={(event) => {
+          setCounter(event.target.value);
+          setError(null);
+        }}
       />
       <button
         type="button"
@@ -180,6 +193,11 @@ function HaggleRow({
       >
         Нет
       </button>
+      {error ? (
+        <p role="alert" className="w-full text-xs text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -202,8 +220,8 @@ function LookRow({
       const uploaded = await api().uploads.image('product-images', file, file.type || 'image/jpeg');
       await api().looks.answer(row.id, { photoUrl: uploaded.url });
       onDone('Фото отправлено покупателю');
-    } catch {
-      onDone('Фото не ушло — возможно, уже ответили');
+    } catch (cause) {
+      onDone(apiErrorText(cause, 'Фото не ушло — проверьте связь'));
     } finally {
       setBusy(false);
     }
@@ -216,7 +234,7 @@ function LookRow({
           <Link href={`/stores/${row.storeId}`} className="underline decoration-dotted">
             {storeName}
           </Link>{' '}
-          · ждёт до {until(row.expiresAt)}
+          · ждёт до {deskTime(row.expiresAt)}
         </div>
       </div>
       <label className={`btn-primary cursor-pointer ${busy ? 'opacity-50' : ''}`}>

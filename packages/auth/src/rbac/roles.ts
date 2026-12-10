@@ -29,8 +29,11 @@ const COURIER: readonly Permission[] = [
 const VENDOR: readonly Permission[] = [];
 
 /**
- * Support/dispatch desk: runs the orders and the stalls end to end — confirms, declines, assigns,
- * keeps every shelf's prices and stock — and touches no settings or money rules.
+ * Support/dispatch desk: runs the orders and the stalls day to day — confirms, declines, assigns,
+ * keeps every shelf's prices and stock, each stall's card and hours, opens and closes a live stall
+ * for the day — and touches no settings or money rules. Whether a stall trades at all (approval,
+ * suspension, removal) and its chain stay with `vendor:write`, its order minimums with
+ * `pricing:write`: the admins' (see stores.service).
  */
 const OPERATOR: readonly Permission[] = [
   PERMISSION.ORDER_READ,

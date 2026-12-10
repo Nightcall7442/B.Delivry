@@ -23,6 +23,7 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  ValidationError,
 } from '../../../common/errors/domain.errors.js';
 import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import type { RealtimePublisher } from '../../../infrastructure/redis/realtime-events.js';
@@ -40,6 +41,12 @@ export interface LooksServiceDeps extends ServiceDeps {
   realtime: RealtimePublisher;
   /** The tenant's courier-as-sensor settings (the automation module's). */
   sensors: () => Promise<SensorsPolicy>;
+  /**
+   * Whether an answer's photo is a file this platform's upload route wrote into the catalogue or
+   * the weighing folder. The container builds it from the same storage config the upload route
+   * writes with (`STORAGE_PUBLIC_URL`, else the provider's own address).
+   */
+  isOwnUpload: (url: string) => boolean;
 }
 
 /** The courier at the counter, buying: the same window the bill may be weighed in. */
@@ -49,7 +56,8 @@ const AT_THE_STALL: readonly OrderStatus[] = [
 ];
 
 const PUSH_TITLE: Record<LookSource, string> = {
-  desk: 'Продавец показал товар',
+  // The desk uploads what it got from the stall: nobody at the counter «showed» it in the app.
+  desk: 'Фото товара с прилавка',
   scale: 'Курьер показал товар',
   courier: 'Курьер показал товар',
 };
@@ -69,6 +77,7 @@ export class LooksService extends BaseService {
   private readonly queue: JobQueue;
   private readonly realtime: RealtimePublisher;
   private readonly sensors: () => Promise<SensorsPolicy>;
+  private readonly isOwnUpload: (url: string) => boolean;
 
   constructor(deps: LooksServiceDeps) {
     super(deps);
@@ -76,6 +85,7 @@ export class LooksService extends BaseService {
     this.queue = deps.queue;
     this.realtime = deps.realtime;
     this.sensors = deps.sensors;
+    this.isOwnUpload = deps.isOwnUpload;
   }
 
   /**
@@ -181,6 +191,8 @@ export class LooksService extends BaseService {
         productId,
         order: { tenantId: this.tenantId() },
         weighingPhotoUrl: { not: null },
+        // Weighed, not «not at the stall» (0): a photo of an empty spot shows no good.
+        actualQuantity: { gt: 0 },
         weighedAt: { gte: new Date(now.getTime() - sensors.scalePhotoMinutes * 60_000) },
       },
       orderBy: { weighedAt: 'desc' },
@@ -291,8 +303,16 @@ export class LooksService extends BaseService {
   /**
    * The photo, uploaded by the desk or by a courier buying at that stall now. Taken late is still
    * taken — the good shows it either way — but an ask is answered once: the first photo stands.
+   * The link goes into the customer's push and onto the good's public page, so it has to be a file
+   * this platform's upload route wrote, never an address from elsewhere.
    */
   async answer(id: string, photoUrl: string): Promise<LookRow> {
+    if (!this.isOwnUpload(photoUrl)) {
+      throw new ValidationError(
+        { photoUrl: ['Upload the photo first: only its link from /uploads is accepted'] },
+        'Not an uploaded photo',
+      );
+    }
     const row = await this.prisma.productLook.findFirst({
       where: { id, tenantId: this.tenantId() },
       include: INCLUDE,

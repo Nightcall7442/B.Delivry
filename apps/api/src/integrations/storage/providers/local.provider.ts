@@ -4,6 +4,7 @@
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { StorageConfig, StorageFolder } from '../../../config/index.js';
+import { uploadBase } from '../public-url.js';
 import type { StorageProvider, UploadInput, UploadResult } from '../storage-provider.interface.js';
 
 /**
@@ -38,14 +39,14 @@ export class LocalStorageProvider implements StorageProvider {
 
     return {
       key: input.key,
-      url: `${this.config.publicUrl ?? '/storage'}/${input.folder}/${input.key}`,
+      url: `${uploadBase(this.config)}/${input.folder}/${input.key}`,
       size: input.body.byteLength,
     };
   }
 
   /** No signing on a local disk; the path is returned as-is. */
   async getSignedUrl(folder: StorageFolder, key: string): Promise<string> {
-    return `${this.config.publicUrl ?? '/storage'}/${folder}/${key}`;
+    return `${uploadBase(this.config)}/${folder}/${key}`;
   }
 
   async delete(folder: StorageFolder, key: string): Promise<void> {

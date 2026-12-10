@@ -46,6 +46,25 @@ export function registerOrderNotificationHandlers(
     });
   };
 
+  // The courier waits at the counter: the customer is asked at once, with the minutes they have.
+  events.on(ORDER_EVENT.SUBSTITUTION_ASKED, async (event) => {
+    const { orderId, number, customerId, askId, name, dueAt, createdAt } = event.payload;
+    const minutes = Math.max(
+      1,
+      Math.round((new Date(dueAt).getTime() - new Date(createdAt).getTime()) / 60_000),
+    );
+    const key = `notify:substitution:${askId}`;
+    await send({
+      tenantId: event.tenantId,
+      userId: customerId,
+      template: TEMPLATE.ORDER_SUBSTITUTION_ASK,
+      params: { orderNumber: number, item: name['ru'] ?? Object.values(name)[0] ?? '', minutes },
+      orderId,
+      deepLink: `/orders/${orderId}`,
+      idempotencyKey: key,
+    });
+  });
+
   events.on(ORDER_EVENT.STATUS_CHANGED, async (event) => {
     const template = STATUS_TEMPLATES[event.payload.to];
     if (template === undefined) return;

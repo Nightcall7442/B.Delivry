@@ -16,6 +16,8 @@ import { persistLocationsJob } from './workers/tracking.job.js';
 import { updateEtaJob } from './workers/update-eta.job.js';
 import { orderReviewDeadlineJob } from './workers/order-review-deadline.job.js';
 import { restoreHiddenProductJob } from './workers/restore-hidden-product.job.js';
+import { settleSubstitutionJob } from './workers/settle-substitution.job.js';
+import { autopilotSweepJob } from './workers/autopilot-sweep.job.js';
 
 export * from './queues.js';
 export { registerSchedulers } from './schedulers/index.js';
@@ -52,6 +54,8 @@ export function buildJobHandlers(
   register(JOB.END_STALE_SALES, endStaleSalesJob(container));
   register(JOB.ORDER_REVIEW_DEADLINE, orderReviewDeadlineJob(container));
   register(JOB.RESTORE_HIDDEN_PRODUCT, restoreHiddenProductJob(container));
+  register(JOB.SETTLE_SUBSTITUTION, settleSubstitutionJob(container));
+  register(JOB.AUTOPILOT_SWEEP, autopilotSweepJob(container));
 
   return handlers;
 }

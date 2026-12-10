@@ -3,7 +3,7 @@
  * sheet. Everything here is the API's order and the tracking room — the same
  * layout for every status, only the words, the tiles and the buttons change.
  */
-import { ORDER_STATUS, isTerminalOrderStatus } from '@bazar/constants';
+import { ORDER_STATUS, isTerminalOrderStatus, type SubstitutionAnswer } from '@bazar/constants';
 import { haversineMeters } from '@bazar/maps';
 import {
   ONLINE_PROVIDERS,
@@ -69,6 +69,11 @@ import {
 } from '@bazar/mobile';
 import { scene, sceneFont } from '@/components/bazar';
 import { AfterDelivery } from '@/components/order/AfterDelivery';
+import {
+  SubstitutionQuestions,
+  SubstitutionSummary,
+  useAskClock,
+} from '@/components/order/SubstitutionAsks';
 import { Shell } from '@/components/ui/Shell';
 
 import { DEFAULT_POINT } from '@/features/address/store';
@@ -88,8 +93,16 @@ export function OrderScreen({ orderId }: { orderId: string }) {
   const router = useRouter();
   const { user, ready: authReady } = useAuth();
   const t = useT();
-  const { order, courier, courierInfo, etaMinutes, cancellable, ready, cancel } =
-    useLiveOrder(orderId);
+  const {
+    order,
+    courier,
+    courierInfo,
+    etaMinutes,
+    cancellable,
+    ready,
+    cancel,
+    answerSubstitution,
+  } = useLiveOrder(orderId);
 
   if (!order) {
     return (
@@ -132,6 +145,7 @@ export function OrderScreen({ orderId }: { orderId: string }) {
       eta={etaMinutes}
       cancellable={cancellable}
       onCancel={() => void cancel(t('order.cancelReason')).catch(() => undefined)}
+      onAnswer={answerSubstitution}
     />
   );
 }
@@ -143,6 +157,7 @@ function OrderSheet({
   eta,
   cancellable,
   onCancel,
+  onAnswer,
 }: {
   order: OrderDto;
   courier: LatLngDto | null;
@@ -150,6 +165,7 @@ function OrderSheet({
   eta: number | null;
   cancellable: boolean;
   onCancel: () => void;
+  onAnswer: (askId: string, answer: SubstitutionAnswer) => Promise<void>;
 }) {
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
@@ -159,6 +175,7 @@ function OrderSheet({
   const quantities = useCartQuantities();
   const { replace: replaceCart } = useCartActions();
   const status = order.status;
+  const askClock = useAskClock(order.substitutionAsks);
 
   // "Повторить": the same lines land on the cart and the customer is at checkout.
   const repeat = () => {
@@ -337,6 +354,9 @@ function OrderSheet({
       }
       footer={terminal ? <Button label={t('order.repeat')} onPress={repeat} /> : undefined}
     >
+      {/* The courier is at the stall and a line is missing: the answer cannot wait below. */}
+      <SubstitutionQuestions order={order} now={askClock} onAnswer={onAnswer} />
+
       {hasCourier && courierInfo ? (
         <Panel style={[s.courier, s.paper]}>
           <View style={s.avatar}>
@@ -371,6 +391,8 @@ function OrderSheet({
           <OrderChat orderId={order.id} me="CUSTOMER" onClose={() => setChat(false)} />
         </View>
       ) : null}
+
+      <SubstitutionSummary order={order} now={askClock} />
 
       {story.length > 0 ? (
         <Panel style={[s.paper, { marginTop: 12, padding: 14 }]}>
@@ -604,6 +626,12 @@ function OrderSheet({
           }
           onPress={() => setDetails((v) => !v)}
         />
+        {order.billLimit && !terminal ? (
+          // The promise from checkout: weighed goods may come out heavier, the bill not past this.
+          <Text role="caption" style={{ paddingHorizontal: 12 }}>
+            {t('order.billLimit', { amount: t.money(order.billLimit.amount) })}
+          </Text>
+        ) : null}
         {order.paymentMethod === 'INVOICE' ? (
           <Pressable
             onPress={() => Linking.openURL(`${WEB_URL}/${locale}/orders/${order.id}/invoice`)}
