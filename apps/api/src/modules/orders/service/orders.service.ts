@@ -75,8 +75,11 @@ export interface OrdersServiceDeps extends ServiceDeps {
   addresses: AddressesService;
   pricing: PricingService;
   promotions: PromotionsService;
-  /** Tenant switch: skip the operator review step. */
-  autoConfirm: (tenantId: string) => Promise<boolean>;
+  /**
+   * The desk's autopilot: decides a just-placed order and says whether it confirms itself now. It
+   * also starts the desk's clock on the orders it leaves to a person.
+   */
+  autoConfirm: (orderId: string) => Promise<boolean>;
   haggle: HaggleService;
 }
 
@@ -90,7 +93,7 @@ export class OrdersService extends BaseService {
   private readonly addresses: AddressesService;
   private readonly pricing: PricingService;
   private readonly promotions: PromotionsService;
-  private readonly autoConfirm: (tenantId: string) => Promise<boolean>;
+  private readonly autoConfirm: (orderId: string) => Promise<boolean>;
 
   constructor(deps: OrdersServiceDeps) {
     super(deps);
@@ -262,9 +265,9 @@ export class OrdersService extends BaseService {
       }),
     );
 
-    // Cash orders need no payment step, so a tenant that trusts its stores can
-    // send them straight to the courier search.
-    if (input.paymentMethod === PAYMENT_METHOD.CASH && (await this.autoConfirm(this.tenantId()))) {
+    // The autopilot's first look: an order its rules pass (and that needs no money first) goes
+    // straight to the courier search; the rest wait for the desk, with the reasons written down.
+    if (await this.autoConfirm(order.id)) {
       return this.confirm(order.id, true);
     }
 
@@ -521,7 +524,7 @@ export class OrdersService extends BaseService {
 
   /**
    * The desk takes the order: it has called the stall (or knows the counter) and the goods will be
-   * there. Or, with the tenant's auto-confirm on, a cash order confirms itself.
+   * there. Or the autopilot does, for an order its rules pass (`automatic`).
    */
   async confirm(orderId: string, automatic = false): Promise<OrderWithRelations> {
     if (!automatic) await this.assertDesk(orderId);
@@ -690,6 +693,30 @@ export class OrdersService extends BaseService {
       }),
     );
 
+    return updated;
+  }
+
+  /**
+   * The platform says no: the desk did not answer in time and the tenant would rather decline than
+   * keep the customer waiting. Same event as any cancel, so the customer is told and any money held
+   * goes back by itself.
+   */
+  async cancelBySystem(orderId: string, reason: string): Promise<OrderWithRelations> {
+    if (this.context().system !== true) throw new ForbiddenError('Only the platform cancels so');
+    const order = await this.getOrThrow(orderId);
+    const updated = await this.changeStatus(orderId, ORDER_STATUS.CANCELLED, 'system', reason);
+    await this.publish(
+      createEvent(ORDER_EVENT.CANCELLED, {
+        orderId: order.id,
+        number: order.number,
+        customerId: order.customerId,
+        storeId: order.storeId,
+        cityId: order.addressCityId,
+        reason,
+        cancelledBy: 'system',
+        refundable: order.paymentStatus === 'CAPTURED' || order.paymentStatus === 'AUTHORIZED',
+      }),
+    );
     return updated;
   }
 

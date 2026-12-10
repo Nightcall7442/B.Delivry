@@ -1,6 +1,7 @@
 /**
  * Constants barrel.
  */
+export * from './automation.js';
 export * from './cities.js';
 export * from './countries.js';
 export * from './courier-status.js';

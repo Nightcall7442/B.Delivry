@@ -314,6 +314,47 @@ model TenantSettings {
   @@map("tenant_settings")
 }
 
+// The desk's autopilot, one row per tenant. The rules are JSON the automation module validates and
+// fills with defaults, so a rule added later needs no migration; `version` names the rules each
+// decision was made under.
+model AutomationPolicy {
+  tenantId     String   @id
+  orderConfirm Json
+  version      Int      @default(1)
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("automation_policies")
+}
+
+// What the machine decided about one order, and what a person then did with it. In shadow mode the
+// pair is how a rule earns trust; in live mode a person's cancel of a confirmed order is an override.
+model AutomationDecision {
+  id            String    @id @default(uuid())
+  tenantId      String
+  // "order.confirm" for now: one decision per subject and kind, re-decided when the facts change
+  // (the money arrived).
+  kind          String
+  subjectId     String
+  mode          String
+  verdict       String
+  reasons       Json
+  policyVersion Int
+  // The order became a person's to answer (paid, or paid later), and by when they must have.
+  readyAt       DateTime?
+  dueAt         DateTime?
+  escalatedAt   DateTime?
+  humanVerdict  String?
+  humanAt       DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([kind, subjectId])
+  @@index([tenantId, kind, createdAt])
+  @@map("automation_decisions")
+}
+
 // ============================================================================
 // IDENTITY & ACCESS
 // ============================================================================

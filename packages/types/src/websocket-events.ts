@@ -29,6 +29,8 @@ export const WS_EVENT = {
   OPERATOR_ORDER_UPSERT: 'operator.order_upsert',
   /** A customer asked a stall for a discount or a live photo: the desk answers for the stall. */
   OPERATOR_REQUEST: 'operator.request',
+  /** An order waited for the desk past its deadline: everyone on the board should see it. */
+  OPERATOR_ATTENTION: 'operator.attention',
 } as const;
 
 export type WsEventName = (typeof WS_EVENT)[keyof typeof WS_EVENT];
@@ -75,6 +77,13 @@ export interface ServerEvents {
     cityId: Id;
   };
   [WS_EVENT.OPERATOR_REQUEST]: { kind: 'haggle' | 'look'; id: Id; storeId: Id; cityId: Id };
+  [WS_EVENT.OPERATOR_ATTENTION]: {
+    kind: 'order.overdue';
+    orderId: Id;
+    number: string;
+    cityId: Id;
+    waitedMinutes: number;
+  };
 }
 
 export interface WsMessage<K extends WsEventName = WsEventName> {

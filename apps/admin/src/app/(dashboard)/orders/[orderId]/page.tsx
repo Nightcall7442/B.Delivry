@@ -14,7 +14,13 @@ import {
   slotLabel,
   tr,
 } from '@bazar/storefront';
-import { WS_EVENT, type CourierDto, type OrderDto, type OrderTrackingDto } from '@bazar/types';
+import {
+  WS_EVENT,
+  type AutomationDecisionDto,
+  type CourierDto,
+  type OrderDto,
+  type OrderTrackingDto,
+} from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
@@ -30,6 +36,7 @@ import {
   ago,
   when,
 } from '@/features/labels';
+import { HUMAN_LABEL, VERDICT_LABEL, describeReason } from '@/features/automation';
 import { api } from '@/lib/api';
 import { formatUzPhone } from '@bazar/utils/phone';
 
@@ -45,6 +52,7 @@ export default function OrderPage() {
   const { orderId } = useParams<{ orderId: string }>();
   const [order, setOrder] = useState<OrderDto | null>(null);
   const [tracking, setTracking] = useState<OrderTrackingDto | null>(null);
+  const [decision, setDecision] = useState<AutomationDecisionDto | null>(null);
   const [couriers, setCouriers] = useState<CourierDto[]>([]);
   const [courierId, setCourierId] = useState('');
   const [reason, setReason] = useState('');
@@ -52,14 +60,20 @@ export default function OrderPage() {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [fetched, live] = await Promise.all([
+    const [fetched, live, decided] = await Promise.all([
       api().orders.get(orderId),
       api()
         .tracking.order(orderId)
         .catch(() => null),
+      // The autopilot's view of this order, when it had one (off writes nothing).
+      api()
+        .automation.decisions({ orderId, limit: 1 })
+        .then((rows) => rows[0] ?? null)
+        .catch(() => null),
     ]);
     setOrder(fetched);
     setTracking(live);
+    setDecision(decided);
   }, [orderId]);
 
   useEffect(() => {
@@ -347,6 +361,7 @@ export default function OrderPage() {
 
           <section className="card p-4">
             <h2 className="font-display text-lead font-bold">Статус</h2>
+            {decision ? <Autopilot decision={decision} /> : null}
             <div className="mt-2 flex flex-col gap-2">
               {order.status === ORDER_STATUS.PENDING ? (
                 <button
@@ -403,6 +418,39 @@ export default function OrderPage() {
           </section>
         </aside>
       </div>
+    </div>
+  );
+}
+
+/** Why the order confirmed itself, or why it is waiting for a person — before they decide. */
+function Autopilot({ decision }: { decision: AutomationDecisionDto }) {
+  return (
+    <div className="mt-2 rounded-control bg-[var(--kraft)] px-3 py-2 text-sm">
+      <span className="font-bold">
+        Автопилот{decision.mode === 'shadow' ? ' (тень)' : ''}: {VERDICT_LABEL[decision.verdict]}
+      </span>
+      {decision.reasons.length > 0 ? (
+        <ul className="mt-1 list-inside list-disc">
+          {decision.reasons.map((reason) => (
+            <li key={reason.code}>{describeReason(reason)}</li>
+          ))}
+        </ul>
+      ) : null}
+      {decision.dueAt && !decision.humanVerdict ? (
+        <span className="mt-1 block text-ink-muted">
+          Ответить до{' '}
+          {new Date(decision.dueAt).toLocaleTimeString('ru-RU', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+          {decision.escalatedAt ? ' — срок прошёл' : ''}
+        </span>
+      ) : null}
+      {decision.humanVerdict ? (
+        <span className="mt-1 block text-ink-muted">
+          Диспетчер {HUMAN_LABEL[decision.humanVerdict]}
+        </span>
+      ) : null}
     </div>
   );
 }

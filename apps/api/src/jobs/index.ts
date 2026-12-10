@@ -14,6 +14,7 @@ import { runSubscriptionsJob } from './workers/run-subscriptions.job.js';
 import { sendNotificationJob } from './workers/send-notification.job.js';
 import { persistLocationsJob } from './workers/tracking.job.js';
 import { updateEtaJob } from './workers/update-eta.job.js';
+import { orderReviewDeadlineJob } from './workers/order-review-deadline.job.js';
 
 export * from './queues.js';
 export { registerSchedulers } from './schedulers/index.js';
@@ -48,6 +49,7 @@ export function buildJobHandlers(
   register(JOB.RUN_SUBSCRIPTIONS, runSubscriptionsJob(container));
   register(JOB.EXPIRE_CASHBACK, expireCashbackJob(container));
   register(JOB.END_STALE_SALES, endStaleSalesJob(container));
+  register(JOB.ORDER_REVIEW_DEADLINE, orderReviewDeadlineJob(container));
 
   return handlers;
 }

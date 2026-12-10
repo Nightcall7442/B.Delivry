@@ -87,6 +87,11 @@ import {
 } from '../modules/favorites/index.js';
 import { HaggleController, HaggleService } from '../modules/haggle/index.js';
 import { LooksController, LooksService } from '../modules/looks/index.js';
+import {
+  AutomationController,
+  AutomationRepository,
+  AutomationService,
+} from '../modules/automation/index.js';
 import { RegularsController, RegularsService } from '../modules/regulars/index.js';
 import {
   NotificationsController,
@@ -170,6 +175,7 @@ export interface Container {
     geo: GeoService;
     haggle: HaggleService;
     looks: LooksService;
+    automation: AutomationService;
     regulars: RegularsService;
     notifications: NotificationsService;
     telegramBot: TelegramBotService;
@@ -204,6 +210,7 @@ export interface Container {
     geo: GeoController;
     haggle: HaggleController;
     looks: LooksController;
+    automation: AutomationController;
     regulars: RegularsController;
     notifications: NotificationsController;
     orders: OrdersController;
@@ -281,6 +288,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     admin: new AdminRepository(prisma),
     analytics: new AnalyticsRepository(prisma),
     audit: new AuditRepository(prisma),
+    automation: new AutomationRepository(prisma),
     auth: new AuthRepository(prisma),
     cart: new CartRepository(prisma),
     catalog: new CatalogRepository(prisma),
@@ -364,6 +372,14 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
   const haggle = new HaggleService({ ...deps, prisma, queue, realtime });
   const looks = new LooksService({ ...deps, prisma, queue, realtime });
   const regulars = new RegularsService({ ...deps, prisma });
+  const automation = new AutomationService({
+    ...deps,
+    repository: repositories.automation,
+    cache,
+    queue,
+    realtime,
+    legacyAutoConfirm: (tenantId) => admin.autoConfirm(tenantId),
+  });
   const orders = new OrdersService({
     ...deps,
     prisma,
@@ -375,7 +391,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     pricing,
     promotions,
     haggle,
-    autoConfirm: (tenantId) => admin.autoConfirm(tenantId),
+    autoConfirm: (orderId) => automation.decideOrder(orderId),
   });
 
   const paymentProviders: Map<string, PaymentProvider> = createPaymentProviders(
@@ -455,6 +471,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     geo,
     haggle,
     looks,
+    automation,
     notifications,
     orders,
     regulars,
@@ -490,6 +507,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     favorites: new FavoritesController(favorites),
     haggle: new HaggleController(haggle),
     looks: new LooksController(looks),
+    automation: new AutomationController(automation),
     regulars: new RegularsController(regulars),
     notifications: new NotificationsController(notifications, telegramBot),
     orders: new OrdersController(orders, payments),
@@ -534,6 +552,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     recipient: { orders, notifications },
     delivery,
     favorites,
+    autopilot: { automation, orders, logger },
   });
 
   const container: Container = {

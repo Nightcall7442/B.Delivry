@@ -10,6 +10,7 @@ import { formatUzPhone } from '@bazar/utils/phone';
 const NAV = [
   { href: '/orders', label: 'Заказы' },
   { href: '/requests', label: 'Запросы' },
+  { href: '/automation', label: 'Автопилот' },
   { href: '/couriers', label: 'Курьеры' },
   { href: '/stores', label: 'Прилавки' },
   { href: '/vendors', label: 'Продавцы' },

@@ -21,6 +21,8 @@ export default function OrdersPage() {
   const [filter, setFilter] = useState<Filter>('active');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
+  /** Orders whose time with the desk ran out, as the autopilot reported them; cleared once moved. */
+  const [overdue, setOverdue] = useState<Record<string, { number: string; waited: number }>>({});
 
   const load = useCallback(async () => {
     const page = await api().orders.list({
@@ -41,7 +43,18 @@ export default function OrdersPage() {
   useEffect(() => {
     let cancelled = false;
     const realtime = api().realtime;
-    const off = realtime.on(WS_EVENT.OPERATOR_ORDER_UPSERT, () => void load());
+    const off = realtime.on(WS_EVENT.OPERATOR_ORDER_UPSERT, (event) => {
+      if (event.status !== 'PENDING') {
+        setOverdue(({ [event.orderId]: _gone, ...rest }) => rest);
+      }
+      void load();
+    });
+    const offOverdue = realtime.on(WS_EVENT.OPERATOR_ATTENTION, (event) =>
+      setOverdue((before) => ({
+        ...before,
+        [event.orderId]: { number: event.number, waited: event.waitedMinutes },
+      })),
+    );
     void realtime.connect();
     api()
       .geo.cities()
@@ -55,6 +68,7 @@ export default function OrdersPage() {
     return () => {
       cancelled = true;
       off();
+      offOverdue();
       clearInterval(timer);
     };
   }, [load]);
@@ -95,6 +109,21 @@ export default function OrdersPage() {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
+
+      {Object.keys(overdue).length > 0 ? (
+        <div className="card mt-4 border-2 border-danger p-3 text-sm">
+          <span className="font-bold text-danger">Ждут ответа дольше срока:</span>{' '}
+          {Object.entries(overdue).map(([orderId, item], index) => (
+            <span key={orderId}>
+              {index > 0 ? ', ' : ''}
+              <Link href={`/orders/${orderId}`} className="font-bold underline">
+                {item.number}
+              </Link>{' '}
+              ({item.waited} мин)
+            </span>
+          ))}
+        </div>
+      ) : null}
 
       <div className="card mt-4 overflow-x-auto">
         <table className="w-full text-sm">

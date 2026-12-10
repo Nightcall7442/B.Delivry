@@ -1,0 +1,26 @@
+# automation
+
+The desk's autopilot for new orders: which orders confirm themselves, how long a person has for the
+rest, and how far the machine can be trusted.
+
+- `domain/order-policy.ts` — the rules as a pure function (`evaluateOrder`): facts + policy → verdict
+  (`confirm` / `review` / `wait`) with every reason and the number behind it.
+- `domain/agreement.ts` — the machine's verdicts beside what a person did with the same orders:
+  coverage, precision (false confirms are the costly mistake), needless reviews, answer time, and
+  whether the rules are ready for live.
+- `service/automation.service.ts` — decides an order at placement (inside `OrdersService.create`) and
+  again when its money arrives (`events/handlers/automation.handler.ts`); writes the decision; starts
+  the desk's clock (`jobs/workers/order-review-deadline.job.ts`); records a person's call.
+
+Modes: `off` (nothing written; the old `autoConfirmOrders` cash switch applies), `shadow` (the
+default: decides and writes, a person still confirms), `live` (confirms what passes).
+
+## Depends on
+
+Prisma (`automation_policies`, `automation_decisions`, `orders`), the cache, the job queue, the
+realtime publisher, and the admin module's `autoConfirmOrders` switch.
+
+## Exposes
+
+`GET/PUT /automation/policy`, `GET /automation/stats?days=`, `GET /automation/decisions?orderId=`.
+Reading needs `order:read_any`; changing the rules needs `settings:write`.

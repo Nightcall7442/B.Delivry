@@ -9,6 +9,7 @@ import {
   addressesApi,
   analyticsApi,
   authApi,
+  automationApi,
   cartApi,
   catalogApi,
   couriersApi,
@@ -61,6 +62,7 @@ export function createApiClient(options: ApiClientOptions) {
     geo: geoApi(http),
     haggle: haggleApi(http),
     looks: looksApi(http),
+    automation: automationApi(http),
     regulars: regularsApi(http),
     /** ws://host/ws, derived from the HTTP base so one env var configures both. */
     realtime: new RealtimeClient({

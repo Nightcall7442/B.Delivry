@@ -11,6 +11,7 @@ export * from './favorites.js';
 export * from './geo.js';
 export * from './haggle.js';
 export * from './looks.js';
+export * from './automation.js';
 export * from './regulars.js';
 export * from './notifications.js';
 export * from './orders.js';

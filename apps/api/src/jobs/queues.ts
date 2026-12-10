@@ -28,6 +28,7 @@ export const JOB = {
   RUN_SUBSCRIPTIONS: 'run-subscriptions',
   EXPIRE_CASHBACK: 'expire-cashback',
   END_STALE_SALES: 'end-stale-sales',
+  ORDER_REVIEW_DEADLINE: 'order-review-deadline',
 } as const;
 
 export type JobName = (typeof JOB)[keyof typeof JOB];
@@ -53,6 +54,13 @@ export interface FindCourierJob extends TenantJob {
 export type RunSubscriptionsJob = TenantJob;
 export type ExpireCashbackJob = TenantJob;
 export type EndStaleSalesJob = TenantJob;
+
+/** An order's time with the desk ran out: escalate, or cancel, as the tenant's policy says. */
+export interface OrderReviewDeadlineJob extends TenantJob {
+  orderId: string;
+  /** The deadline itself: an early run (an inline queue in dev) checks it and does nothing. */
+  dueAt: string;
+}
 
 export interface UpdateEtaJob extends TenantJob {
   orderId: string;
@@ -116,6 +124,7 @@ export interface JobPayloads {
   'run-subscriptions': RunSubscriptionsJob;
   'expire-cashback': ExpireCashbackJob;
   'end-stale-sales': EndStaleSalesJob;
+  'order-review-deadline': OrderReviewDeadlineJob;
 }
 
 /** Which queue each job runs on. */
@@ -131,4 +140,6 @@ export const JOB_QUEUE: Record<JobName, QueueName> = {
   'run-subscriptions': QUEUE.MAINTENANCE,
   'expire-cashback': QUEUE.MAINTENANCE,
   'end-stale-sales': QUEUE.MAINTENANCE,
+  // Order flow, like the courier search: not behind the nightly sweeps on the maintenance queue.
+  'order-review-deadline': QUEUE.DELIVERY,
 };
