@@ -17,6 +17,8 @@ export const automationApi = (http: Http) => ({
     orderConfirm?: OrderConfirmPolicy;
     sensors?: SensorsPolicy;
     substitutions?: SubstitutionsPolicy;
+    /** The version on screen: a save over someone else's newer rules is refused (409). */
+    version?: number;
   }) => http.request<AutomationPolicyDto>('PUT', '/automation/policy', { body }),
   /** Agreement with the desk over the last `days`. */
   stats: (days = 7) =>

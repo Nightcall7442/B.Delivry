@@ -23,6 +23,7 @@ import {
   repeatQuantities,
   slotLabel,
   slotTime,
+  billLimitShown,
   startOnlinePayment,
   tr,
   unitLabel,
@@ -47,6 +48,16 @@ import { SubstitutionQuestions, SubstitutionSummary, useAskClock } from './subst
 
 const VEHICLES = ['FOOT', 'BICYCLE', 'SCOOTER', 'MOTORBIKE', 'CAR', 'VAN'];
 
+/** The courier's photo is a URL from another device: only a web link is shown or opened. */
+const isHttpUrl = (url: string): boolean => /^https?:\/\//i.test(url);
+
+/**
+ * A URL as a CSS `url("…")` value. Quoted, with the characters that could end the string or the
+ * declaration percent-encoded, so a crafted link cannot add CSS of its own.
+ */
+const cssUrl = (url: string): string =>
+  `url("${url.replace(/["'\\()\t\n\f\r ]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)}")`;
+
 export function BazaarOrder({ orderId, locale }: { orderId: string; locale: string }) {
   const t = createT(locale);
   const { user, ready: authReady } = useAuth();
@@ -60,7 +71,7 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
     cancel,
     answerSubstitution,
   } = useLiveOrder(orderId);
-  const askClock = useAskClock(order?.substitutionAsks ?? []);
+  const askClock = useAskClock(order?.substitutionAsks ?? [], order?.status ?? null);
   const [confirming, setConfirming] = useState(false);
   const [chat, setChat] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -426,14 +437,14 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
                 className={s.rcLine}
                 style={{ alignItems: 'center', padding: '10px 0' }}
               >
-                {item.weighingPhotoUrl ? (
+                {item.weighingPhotoUrl && isHttpUrl(item.weighingPhotoUrl) ? (
                   <a
                     href={item.weighingPhotoUrl}
                     target="_blank"
                     rel="noreferrer"
                     className={`photo-grade ${s.thumb}`}
                     style={{
-                      backgroundImage: `url(${item.weighingPhotoUrl})`,
+                      backgroundImage: cssUrl(item.weighingPhotoUrl),
                       width: 44,
                       height: 44,
                     }}
@@ -484,10 +495,13 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
               <dd>{t.money(order.totals.total.amount)}</dd>
             </div>
           </dl>
-          {order.billLimit && !terminal ? (
+          {order.billLimit && billLimitShown(order) ? (
             // The promise from checkout: weighed goods may come out heavier, the bill not past this.
+            // A trip over several stalls is one order per stall, each held to its own limit.
             <p className={s.rcHint}>
-              {t('order.billLimit', { amount: t.money(order.billLimit.amount) })}
+              {t(order.groupId ? 'order.billLimitStall' : 'order.billLimit', {
+                amount: t.money(order.billLimit.amount),
+              })}
             </p>
           ) : null}
           {weighed ? <span className={s.stamp}>{t('receipt.weighed')}</span> : null}

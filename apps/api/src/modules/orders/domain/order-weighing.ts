@@ -2,22 +2,10 @@
  * What was actually bought: when the bill may still be corrected, and by how much — weighed goods
  * by what a scale shows, and any line short or not at all when the stall did not have it.
  */
-import {
-  ORDER_STATUS,
-  PRODUCT_UNIT,
-  WEIGHTED_UNITS,
-  type OrderStatus,
-  type ProductUnit,
-} from '@bazar/constants';
+import { PRODUCT_UNIT, WEIGHTED_UNITS, type ProductUnit } from '@bazar/constants';
 
-/**
- * The courier is at the stall, buying and weighing. Before this nothing is bought; from PICKED_UP
- * the goods are in the bag and the customer has already been shown what they cost.
- */
-export const WEIGHING_STATUSES: readonly OrderStatus[] = [
-  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
-  ORDER_STATUS.PICKING_UP,
-];
+/** The courier at the stall, buying and weighing (shared with the apps, which show the window). */
+export { WEIGHING_STATUSES } from '@bazar/constants';
 
 /** A scale differs from the order by a handful of grams or a slice more, not by a multiple. */
 const OVERRUN_FACTOR = 2;

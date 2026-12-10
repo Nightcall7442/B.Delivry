@@ -1,5 +1,6 @@
 'use client';
 
+import { PERMISSION, type Permission } from '@bazar/constants';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, type ReactNode } from 'react';
@@ -7,7 +8,11 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { useAuth } from '@/features/auth';
 import { formatUzPhone } from '@bazar/utils/phone';
 
-const NAV = [
+/**
+ * The sections, each with the permission its page needs to show anything: settings and the brand are
+ * read and written only with settings:write, so an operator is not sent to a page that can only 403.
+ */
+const NAV: readonly { href: string; label: string; needs?: Permission }[] = [
   { href: '/orders', label: 'Заказы' },
   { href: '/requests', label: 'Запросы' },
   { href: '/automation', label: 'Автопилот' },
@@ -17,8 +22,8 @@ const NAV = [
   { href: '/companies', label: 'Компании' },
   { href: '/invoices', label: 'Счета' },
   { href: '/demand', label: 'Спрос' },
-  { href: '/brand', label: 'Бренд' },
-  { href: '/settings', label: 'Настройки' },
+  { href: '/brand', label: 'Бренд', needs: PERMISSION.SETTINGS_WRITE },
+  { href: '/settings', label: 'Настройки', needs: PERMISSION.SETTINGS_WRITE },
 ];
 
 export default function DashboardLayout({ children }: { children: ReactNode }) {
@@ -40,7 +45,8 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
   if (!ready || !user || !isStaff) return null;
 
-  const nav = NAV.map((item) => (
+  const allowed = NAV.filter((item) => !item.needs || user.permissions.includes(item.needs));
+  const nav = allowed.map((item) => (
     <Link
       key={item.href}
       href={item.href}

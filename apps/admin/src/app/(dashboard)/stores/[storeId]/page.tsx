@@ -2,12 +2,13 @@
 
 import {
   CASHBACK,
+  DEFAULT_TIMEZONE,
+  PERMISSION,
   PROMOTION,
   SALE,
   STORE_TAG,
   STORE_TYPE,
   type StoreTag,
-  type StoreType,
 } from '@bazar/constants';
 import {
   STORE_TYPE_LABEL,
@@ -17,7 +18,9 @@ import {
   isFractionalUnit,
   isSetPriced,
   isShopfront,
+  PAYMENT_STATUS_TEXT,
   parseCounterPrice,
+  parsePriceInput,
   parseSaleInput,
   parseTierRows,
   priceInputText,
@@ -32,13 +35,21 @@ import {
   type TierRow,
   validateProductEdit,
 } from '@bazar/storefront';
-import type { HaggleDto, ProductDto, SalesReportDto, StoreDto } from '@bazar/types';
+import type {
+  HaggleDto,
+  ProductDto,
+  SalesReportDto,
+  StoreDto,
+  StoreScheduleDto,
+} from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import { useParams } from 'next/navigation';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
+import { useAuth } from '@/features/auth';
 import { Demand } from '@/features/demand';
-import { deskTime } from '@/features/labels';
+import { FileButton } from '@/features/file-button';
+import { deskDate, deskTime, when } from '@/features/labels';
 import { api, apiErrorText } from '@/lib/api';
 
 type Tab = 'products' | 'import' | 'arrivals' | 'haggle' | 'revenue' | 'demand';
@@ -50,15 +61,24 @@ export default function StorePage() {
   const [products, setProducts] = useState<ProductDto[]>([]);
   const [note, setNote] = useState<string | null>(null);
 
+  // Each save reloads the stall; only the latest reload may land, or a slow one started before a
+  // save would bring back the shelf as it was.
+  const latest = useRef(0);
   const load = () => {
+    const ticket = ++latest.current;
     api()
       .stores.get(storeId)
-      .then(setStore)
+      .then((value) => {
+        if (ticket === latest.current) setStore(value);
+      })
       .catch(() => undefined);
-    api()
-      .catalog.products({ storeId, pageSize: 100 })
-      .then((page) => setProducts(page.items))
-      .catch(() => undefined);
+    allProducts(storeId)
+      .then((items) => {
+        if (ticket === latest.current) setProducts(items);
+      })
+      .catch(() => {
+        if (ticket === latest.current) setNote('Товары не загрузились — обновите страницу');
+      });
   };
   useEffect(load, [storeId]);
 
@@ -117,6 +137,70 @@ export default function StorePage() {
   );
 }
 
+/**
+ * The whole shelf, switched-off goods included: the catalogue lists only goods on sale unless told
+ * otherwise, and the desk has to see a good a courier hid to switch it back on. A stall may hold more
+ * than one page (100) of goods, so page through all of them.
+ */
+async function allProducts(storeId: string): Promise<ProductDto[]> {
+  const products: ProductDto[] = [];
+  for (let page = 1; ; page += 1) {
+    const { items, pagination } = await api().catalog.products({
+      storeId,
+      availableOnly: false,
+      page,
+      pageSize: 100,
+    });
+    products.push(...items);
+    if (!pagination.hasNext || items.length === 0) return products;
+  }
+}
+
+/** Monday first, as the bazaar's week reads; the numbers are the API's (0 = Sunday). */
+const WEEK: readonly { weekday: number; label: string }[] = [
+  { weekday: 1, label: 'Пн' },
+  { weekday: 2, label: 'Вт' },
+  { weekday: 3, label: 'Ср' },
+  { weekday: 4, label: 'Чт' },
+  { weekday: 5, label: 'Пт' },
+  { weekday: 6, label: 'Сб' },
+  { weekday: 0, label: 'Вс' },
+];
+
+interface DayForm {
+  weekday: number;
+  opens: string;
+  closes: string;
+  closed: boolean;
+}
+
+const clock = (minutes: number) =>
+  `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+const minutesOf = (value: string) => {
+  const [h, m] = value.split(':').map(Number);
+  return (h ?? 0) * 60 + (m ?? 0);
+};
+
+/** The week as stored: a weekday with no row is closed, as the API reads it. */
+const weekForm = (schedule: readonly StoreScheduleDto[]): DayForm[] =>
+  WEEK.map(({ weekday }) => {
+    const row = schedule.find((entry) => entry.weekday === weekday);
+    return row
+      ? { weekday, opens: clock(row.opensAt), closes: clock(row.closesAt), closed: row.closed }
+      : { weekday, opens: '08:00', closes: '20:00', closed: true };
+  });
+
+/** A sum in soum as typed («50 000», «12500,5») → tiyin; empty — the tariff's own. */
+function parseSum(text: string): InputResult<number | null> {
+  if (text.trim() === '') return { ok: true, value: null };
+  const parsed = parsePriceInput(text);
+  if (parsed.ok) return parsed;
+  if (parsed.error.startsWith('Слишком')) return { ok: false, error: 'Слишком большая сумма' };
+  return { ok: false, error: 'Сумма больше нуля, например 50 000 — или пусто: по тарифу' };
+}
+
+const CHAIN_SLUG = /^[a-z0-9-]{2,40}$/;
+
 /** Shops: the chain, its own order limits and hours; stalls leave this alone. */
 function Shop({
   store,
@@ -127,63 +211,105 @@ function Shop({
   onChange: () => void;
   say: (text: string) => void;
 }) {
-  const [type, setType] = useState<StoreType>(store.type);
+  const { user } = useAuth();
+  // The API lets the desk keep the hours; the money rules are pricing's and the chain is the
+  // admins' (vendor standing). Fields the user may not change are shown, not offered.
+  const canPricing = user?.permissions.includes(PERMISSION.PRICING_WRITE) ?? false;
+  const canChain = user?.permissions.includes(PERMISSION.VENDOR_WRITE) ?? false;
   const [chain, setChain] = useState(store.chainSlug ?? '');
-  const [minOrder, setMinOrder] = useState(store.minOrder ? String(store.minOrder / 100) : '');
-  const [freeFrom, setFreeFrom] = useState(
-    store.freeDeliveryThreshold ? String(store.freeDeliveryThreshold / 100) : '',
+  const [minOrder, setMinOrder] = useState(
+    store.minOrder === null ? '' : priceInputText(store.minOrder),
   );
-  const today = store.schedule[0];
-  const clock = (minutes: number) =>
-    `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-  const [opens, setOpens] = useState(today ? clock(today.opensAt) : '08:00');
-  const [closes, setCloses] = useState(today ? clock(today.closesAt) : '23:00');
+  const [freeFrom, setFreeFrom] = useState(
+    store.freeDeliveryThreshold === null ? '' : priceInputText(store.freeDeliveryThreshold),
+  );
+  // Each day as it is stored: a closed Sunday stays closed unless someone opens it here.
+  const [week, setWeek] = useState<DayForm[]>(() => weekForm(store.schedule));
+  const [errors, setErrors] = useState<Partial<Record<'chain' | 'minOrder' | 'freeFrom', string>>>(
+    {},
+  );
   const [busy, setBusy] = useState(false);
-  const shopType = type !== STORE_TYPE.BAZAAR_STALL && type !== STORE_TYPE.ENTREPRENEUR;
-  const minutes = (value: string) => {
-    const [h, m] = value.split(':').map(Number);
-    return (h ?? 0) * 60 + (m ?? 0);
-  };
-  const soum = (value: string) =>
-    value.trim() === '' ? null : Math.round(Number(value.replace(',', '.')) * 100);
+  // The type is the admins' and the API does not change it from this form: shown, not edited.
+  const shopType = store.type !== STORE_TYPE.BAZAAR_STALL && store.type !== STORE_TYPE.ENTREPRENEUR;
+  const setDay = (weekday: number, patch: Partial<DayForm>) =>
+    setWeek((before) =>
+      before.map((day) => (day.weekday === weekday ? { ...day, ...patch } : day)),
+    );
+
   // The board over the door: the chain's logo where a stall would have a face.
-  const uploadLogo = async (file: File | undefined) => {
-    if (!file) return;
+  const uploadLogo = async (file: File) => {
     setBusy(true);
     try {
       const uploaded = await api().uploads.image('store-images', file, file.type || 'image/jpeg');
       await api().stores.update(store.id, { logoUrl: uploaded.url });
       say('Логотип обновлён — он на вывеске у покупателя');
       onChange();
-    } catch {
-      say('Логотип не загрузился');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Логотип не загрузился'));
     } finally {
       setBusy(false);
     }
   };
+
   const save = async () => {
+    const min = parseSum(minOrder);
+    const free = parseSum(freeFrom);
+    const slug = chain.trim() || null;
+    const found: typeof errors = {
+      ...(min.ok ? {} : { minOrder: min.error }),
+      ...(free.ok ? {} : { freeFrom: free.error }),
+      ...(slug !== null && !CHAIN_SLUG.test(slug)
+        ? { chain: 'Латиница, цифры и дефис, от 2 до 40 знаков' }
+        : {}),
+    };
+    const badDay = week.find((day) => !day.closed && minutesOf(day.opens) >= minutesOf(day.closes));
+    if (Object.keys(found).length > 0 || badDay || !min.ok || !free.ok) {
+      setErrors(found);
+      say(
+        badDay
+          ? `${WEEK.find((day) => day.weekday === badDay.weekday)?.label ?? 'День'}: открытие должно быть раньше закрытия`
+          : 'Проверьте отмеченные поля — ничего не сохранено',
+      );
+      return;
+    }
+    // Only what changed goes out: an unchanged field is not the operator's to overwrite, and a
+    // field the user may not change is never sent at all.
+    const scheduleChanged = JSON.stringify(week) !== JSON.stringify(weekForm(store.schedule));
+    const update = {
+      ...(canChain && shopType && slug !== store.chainSlug ? { chainSlug: slug } : {}),
+      ...(canPricing && min.value !== store.minOrder ? { minOrder: min.value } : {}),
+      ...(canPricing && free.value !== store.freeDeliveryThreshold
+        ? { freeDeliveryThreshold: free.value }
+        : {}),
+      ...(scheduleChanged
+        ? {
+            schedule: week.map((day) => ({
+              weekday: day.weekday,
+              opensAt: minutesOf(day.opens),
+              closesAt: minutesOf(day.closes),
+              closed: day.closed,
+            })),
+          }
+        : {}),
+    };
+    if (Object.keys(update).length === 0) {
+      say('Без изменений');
+      return;
+    }
     setBusy(true);
+    setErrors({});
     try {
-      await api().stores.update(store.id, {
-        type,
-        chainSlug: chain.trim() || null,
-        minOrder: soum(minOrder),
-        freeDeliveryThreshold: soum(freeFrom),
-        schedule: [0, 1, 2, 3, 4, 5, 6].map((weekday) => ({
-          weekday,
-          opensAt: minutes(opens),
-          closesAt: minutes(closes),
-          closed: false,
-        })),
-      });
+      await api().stores.update(store.id, update);
       say('Сохранено — покупатели видят часы и условия на витрине');
       onChange();
     } catch (cause) {
-      say(cause instanceof Error ? cause.message : 'Не сохранилось');
+      say(apiErrorText(cause, 'Не сохранилось'));
     } finally {
       setBusy(false);
     }
   };
+
+  const tariff = (minor: number | null) => (minor === null ? 'по тарифу' : formatMoney(minor));
   return (
     <div className="card mt-3 p-4">
       <div className="flex items-center gap-4">
@@ -192,96 +318,146 @@ function Shop({
           <img src={store.logoUrl} alt="" className="h-12 w-12 rounded-lg object-contain" />
         ) : null}
         <div className="flex-1">
-          <div className="font-display text-lead font-bold">Тип, часы и условия</div>
+          <div className="font-display text-lead font-bold">
+            Часы и условия · {STORE_TYPE_LABEL[store.type]}
+          </div>
           <div className="max-w-2xl text-xs text-ink-muted">
             {shopType
               ? 'Филиалы одной сети — одна витрина, заказ уходит в ближайший. Логотип стоит на вывеске вместо лица продавца.'
               : 'Свои минимальный заказ и порог бесплатной доставки; пусто — как в тарифе.'}
           </div>
         </div>
-        <label className={`btn-secondary cursor-pointer ${busy ? 'opacity-50' : ''}`}>
+        <FileButton
+          className="btn-secondary"
+          accept="image/*"
+          disabled={busy}
+          onFile={(file) => void uploadLogo(file)}
+        >
           Логотип
-          <input
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => void uploadLogo(e.target.files?.[0])}
-          />
-        </label>
+        </FileButton>
       </div>
       {/* Every field keeps its name above it: a filled «50000» says nothing on its own. */}
-      <div className="mt-3 grid items-end gap-3 sm:grid-cols-3">
-        <label className="block">
-          <span className="eyebrow">Тип точки</span>
-          <select
-            className="field mt-1"
-            value={type}
-            onChange={(e) => setType(e.target.value as StoreType)}
-          >
-            {Object.values(STORE_TYPE).map((value) => (
-              <option key={value} value={value}>
-                {STORE_TYPE_LABEL[value]}
-              </option>
-            ))}
-          </select>
-        </label>
+      <div className="mt-3 grid items-start gap-3 sm:grid-cols-3">
         {/* A chain is the shops' business: a stall at the bazaar has none. */}
-        {shopType ? (
+        {shopType && canChain ? (
           <label className="block">
             <span className="eyebrow">Сеть</span>
             <input
-              className="field mt-1"
+              className={`field mt-1 ${errors.chain ? 'border-danger' : ''}`}
               value={chain}
-              onChange={(e) => setChain(e.target.value.toLowerCase())}
+              aria-invalid={errors.chain ? true : undefined}
+              onChange={(e) => {
+                setChain(e.target.value.toLowerCase());
+                setErrors(({ chain: _gone, ...rest }) => rest);
+              }}
               placeholder="korzinka"
               maxLength={40}
             />
+            {errors.chain ? (
+              <span className="mt-1 block text-xs text-danger">{errors.chain}</span>
+            ) : null}
           </label>
         ) : null}
-        <label className="block">
-          <span className="eyebrow">Часы каждый день</span>
-          <span className="mt-1 flex items-center gap-2">
-            <input
-              className="field tabular-nums"
-              type="time"
-              lang="ru"
-              value={opens}
-              onChange={(e) => setOpens(e.target.value)}
-            />
-            <span className="text-ink-muted">—</span>
-            <input
-              className="field tabular-nums"
-              type="time"
-              lang="ru"
-              value={closes}
-              onChange={(e) => setCloses(e.target.value)}
-            />
-          </span>
-        </label>
-        <label className="block">
-          <span className="eyebrow">Минимальный заказ, сум</span>
-          <input
-            className="field mt-1 tabular-nums"
-            value={minOrder}
-            onChange={(e) => setMinOrder(e.target.value)}
-            placeholder="по тарифу"
-            inputMode="numeric"
-          />
-        </label>
-        <label className="block">
-          <span className="eyebrow">Бесплатная доставка от, сум</span>
-          <input
-            className="field mt-1 tabular-nums"
-            value={freeFrom}
-            onChange={(e) => setFreeFrom(e.target.value)}
-            placeholder="по тарифу"
-            inputMode="numeric"
-          />
-        </label>
-        <button type="button" className="btn-primary" disabled={busy} onClick={() => void save()}>
-          Сохранить
-        </button>
+        {canPricing ? (
+          <>
+            <label className="block">
+              <span className="eyebrow">Минимальный заказ, сум</span>
+              <input
+                className={`field mt-1 tabular-nums ${errors.minOrder ? 'border-danger' : ''}`}
+                value={minOrder}
+                aria-invalid={errors.minOrder ? true : undefined}
+                onChange={(e) => {
+                  setMinOrder(e.target.value);
+                  setErrors(({ minOrder: _gone, ...rest }) => rest);
+                }}
+                placeholder="по тарифу"
+                inputMode="decimal"
+              />
+              {errors.minOrder ? (
+                <span className="mt-1 block text-xs text-danger">{errors.minOrder}</span>
+              ) : null}
+            </label>
+            <label className="block">
+              <span className="eyebrow">Бесплатная доставка от, сум</span>
+              <input
+                className={`field mt-1 tabular-nums ${errors.freeFrom ? 'border-danger' : ''}`}
+                value={freeFrom}
+                aria-invalid={errors.freeFrom ? true : undefined}
+                onChange={(e) => {
+                  setFreeFrom(e.target.value);
+                  setErrors(({ freeFrom: _gone, ...rest }) => rest);
+                }}
+                placeholder="по тарифу"
+                inputMode="decimal"
+              />
+              {errors.freeFrom ? (
+                <span className="mt-1 block text-xs text-danger">{errors.freeFrom}</span>
+              ) : null}
+            </label>
+          </>
+        ) : null}
       </div>
+      {/* What the user may not change, read out rather than offered as fields that would 403. */}
+      {!canPricing || (shopType && !canChain) ? (
+        <p className="mt-2 text-xs text-ink-muted">
+          {shopType && !canChain ? `Сеть: ${store.chainSlug ?? 'нет'}. ` : ''}
+          {!canPricing
+            ? `Минимальный заказ: ${tariff(store.minOrder)}; бесплатная доставка от: ${tariff(store.freeDeliveryThreshold)}. `
+            : ''}
+          Это меняет администратор.
+        </p>
+      ) : null}
+      <fieldset className="mt-3">
+        <legend className="eyebrow">Часы работы</legend>
+        <div className="mt-1 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {week.map((day) => {
+            const label = WEEK.find((entry) => entry.weekday === day.weekday)?.label ?? '';
+            return (
+              <div key={day.weekday} className="flex items-center gap-2 text-sm">
+                <span className="w-6 font-semibold">{label}</span>
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={!day.closed}
+                    aria-label={`${label}: работает`}
+                    onChange={(e) => setDay(day.weekday, { closed: !e.target.checked })}
+                  />
+                  {day.closed ? <span className="text-ink-muted">выходной</span> : null}
+                </label>
+                {day.closed ? null : (
+                  <>
+                    <input
+                      className="field w-auto tabular-nums"
+                      type="time"
+                      lang="ru"
+                      aria-label={`${label}: открывается`}
+                      value={day.opens}
+                      onChange={(e) => setDay(day.weekday, { opens: e.target.value })}
+                    />
+                    <span className="text-ink-muted">—</span>
+                    <input
+                      className="field w-auto tabular-nums"
+                      type="time"
+                      lang="ru"
+                      aria-label={`${label}: закрывается`}
+                      value={day.closes}
+                      onChange={(e) => setDay(day.weekday, { closes: e.target.value })}
+                    />
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </fieldset>
+      <button
+        type="button"
+        className="btn-primary mt-3"
+        disabled={busy}
+        onClick={() => void save()}
+      >
+        Сохранить
+      </button>
     </div>
   );
 }
@@ -303,8 +479,12 @@ function ImportCsv({
     skipped: string[];
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const pick = async (file: File | undefined) => {
-    if (file) setCsv(await file.text());
+  const pick = async (file: File) => {
+    try {
+      setCsv(await file.text());
+    } catch {
+      say('Файл не прочитался — сохраните его как CSV и попробуйте снова');
+    }
   };
   const submit = async () => {
     setBusy(true);
@@ -314,7 +494,7 @@ function ImportCsv({
       say(`Добавлено ${r.created}, обновлено ${r.updated}, пропущено ${r.skipped.length}`);
       onChange();
     } catch (cause) {
-      say(cause instanceof Error ? cause.message : 'Не получилось');
+      say(apiErrorText(cause, 'Не получилось загрузить товары'));
     } finally {
       setBusy(false);
     }
@@ -330,15 +510,13 @@ function ImportCsv({
         пропускаются. Повторная загрузка обновляет цены и остатки по названию.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <label className="btn-secondary cursor-pointer">
+        <FileButton
+          className="btn-secondary"
+          accept=".csv,text/csv,text/plain"
+          onFile={(file) => void pick(file)}
+        >
           Выбрать файл
-          <input
-            type="file"
-            accept=".csv,text/csv,text/plain"
-            className="hidden"
-            onChange={(e) => void pick(e.target.files?.[0])}
-          />
-        </label>
+        </FileButton>
         <button
           type="button"
           className="btn-primary"
@@ -386,6 +564,17 @@ function Promotion({
   const [busy, setBusy] = useState(false);
   const live = store.promotedUntil !== null && Date.parse(store.promotedUntil) > Date.now();
   const buy = async (method: 'BALANCE' | 'ONLINE', provider?: 'payme' | 'click') => {
+    // The wallet is the vendor's money, charged by the desk on their behalf: name the sum and whose
+    // money it is before it moves. A provider checkout asks the payer itself.
+    if (
+      method === 'BALANCE' &&
+      !window.confirm(
+        `Списать ${formatMoney(PROMOTION.PRICE_MINOR)} с баланса продавца этой точки за ${PROMOTION.DAYS} дней рекламы? ` +
+          'Платит кошелёк продавца, не платформа.',
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     try {
       const payment = await api().payments.promote(store.id, {
@@ -397,9 +586,9 @@ function Promotion({
       else if (payment.status === 'CAPTURED') {
         say('Оплачено — точка поднята');
         onChange();
-      } else say(`Платёж: ${payment.status}`);
+      } else say(`Платёж: ${PAYMENT_STATUS_TEXT[payment.status].toLowerCase()}`);
     } catch (cause) {
-      say(cause instanceof Error ? cause.message : 'Не получилось');
+      say(apiErrorText(cause, 'Оплата не прошла — попробуйте позже'));
     } finally {
       setBusy(false);
     }
@@ -411,7 +600,7 @@ function Promotion({
         <div className="font-display text-lead font-bold">Реклама: первое место на главной</div>
         <div className="text-xs tabular-nums text-ink-muted">
           {live
-            ? `Поднята до ${new Date(store.promotedUntil!).toLocaleDateString('ru-RU')} · пометка «Реклама» у покупателя`
+            ? `Поднята до ${deskDate(store.promotedUntil!)} · пометка «Реклама» у покупателя`
             : `${PROMOTION.DAYS} дней первым в списке точек за ${formatMoney(PROMOTION.PRICE_MINOR)}`}
         </div>
       </div>
@@ -498,31 +687,39 @@ function Owner({
   const [mottoUz, setMottoUz] = useState(store.ownerMotto?.uz ?? '');
   const [busy, setBusy] = useState(false);
   const save = async () => {
+    // The API takes a phrase in any of the languages, each one non-empty: a line left blank is
+    // left out, not sent as an empty string it would refuse. The storefront shows the other one.
+    const motto = Object.fromEntries(
+      (
+        [
+          ['ru', mottoRu.trim()],
+          ['uz', mottoUz.trim()],
+        ] as const
+      ).filter(([, text]) => text !== ''),
+    );
     setBusy(true);
     try {
       await api().stores.update(store.id, {
         ownerName: name.trim() || null,
         ownerSince: since.trim() ? Number(since) : null,
-        ownerMotto:
-          mottoRu.trim() || mottoUz.trim() ? { ru: mottoRu.trim(), uz: mottoUz.trim() } : null,
+        ownerMotto: Object.keys(motto).length > 0 ? motto : null,
       });
       say('Сохранено — покупатели видят это на странице точки');
       onChange();
-    } catch {
-      say('Не сохранилось');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Не сохранилось'));
     } finally {
       setBusy(false);
     }
   };
-  const upload = async (file: File | undefined) => {
-    if (!file) return;
+  const upload = async (file: File) => {
     setBusy(true);
     try {
       const uploaded = await api().uploads.image('store-images', file, file.type || 'image/jpeg');
       await api().stores.update(store.id, { ownerPhotoUrl: uploaded.url });
       onChange();
-    } catch {
-      say('Фото не загрузилось');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Фото не загрузилось'));
     } finally {
       setBusy(false);
     }
@@ -548,15 +745,14 @@ function Owner({
             берёт.
           </div>
         </div>
-        <label className={`btn-secondary cursor-pointer ${busy ? 'opacity-50' : ''}`}>
+        <FileButton
+          className="btn-secondary"
+          accept="image/*"
+          disabled={busy}
+          onFile={(file) => void upload(file)}
+        >
           Фото
-          <input
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => void upload(e.target.files?.[0])}
-          />
-        </label>
+        </FileButton>
       </div>
       <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_120px]">
         <input
@@ -608,16 +804,15 @@ function CounterPhoto({
   say: (text: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const upload = async (file: File | undefined) => {
-    if (!file) return;
+  const upload = async (file: File) => {
     setBusy(true);
     try {
       const uploaded = await api().uploads.image('store-images', file, file.type || 'image/jpeg');
       await api().stores.update(store.id, { counterPhotoUrl: uploaded.url });
       say('Фото прилавка обновлено — покупатели видят его на странице точки');
       onChange();
-    } catch {
-      say('Фото не загрузилось');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Фото не загрузилось'));
     } finally {
       setBusy(false);
     }
@@ -638,19 +833,18 @@ function CounterPhoto({
         <div className="font-display text-lead font-bold">Прилавок сейчас</div>
         <div className="text-xs text-ink-muted">
           {store.counterPhotoAt
-            ? `Снято ${new Date(store.counterPhotoAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`
+            ? `Снято ${when(store.counterPhotoAt)}`
             : 'Сфотографируйте витрину утром — это живая витрина для покупателя.'}
         </div>
       </div>
-      <label className={`btn-secondary cursor-pointer ${busy ? 'opacity-50' : ''}`}>
-        Загрузить фото
-        <input
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => void upload(e.target.files?.[0])}
-        />
-      </label>
+      <FileButton
+        className="btn-secondary"
+        accept="image/*"
+        disabled={busy}
+        onFile={(file) => void upload(file)}
+      >
+        {busy ? 'Загружаем…' : 'Загрузить фото'}
+      </FileButton>
     </div>
   );
 }
@@ -710,12 +904,11 @@ function Products({
     try {
       await api().catalog.setAvailability(product.id, !product.available);
       onChange();
-    } catch {
-      say('Не удалось изменить');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Не удалось изменить'));
     }
   };
-  const photo = async (product: ProductDto, file: File | undefined) => {
-    if (!file) return;
+  const photo = async (product: ProductDto, file: File) => {
     try {
       const uploaded = await api().uploads.image('product-images', file, file.type || 'image/jpeg');
       await api().catalog.updateProduct(product.id, {
@@ -723,8 +916,8 @@ function Products({
       });
       say('Фото обновлено');
       onChange();
-    } catch {
-      say('Фото не загрузилось');
+    } catch (cause) {
+      say(apiErrorText(cause, 'Фото не загрузилось'));
     }
   };
 
@@ -750,7 +943,12 @@ function Products({
                 <tr>
                   <td className="px-4 py-2">
                     <div className="flex items-center gap-3">
-                      <label className="cursor-pointer" title="Сменить фото">
+                      <FileButton
+                        className="shrink-0 rounded-lg"
+                        accept="image/*"
+                        onFile={(file) => void photo(product, file)}
+                      >
+                        <span className="sr-only">Сменить фото: {tr(product.name, 'ru')}</span>
                         {/* A product is framed 4:5, like everywhere else. */}
                         {product.images[0] ? (
                           <span className="photo-grade relative block h-10 w-8 overflow-hidden rounded-lg">
@@ -766,13 +964,7 @@ function Products({
                             фото
                           </span>
                         )}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          onChange={(e) => void photo(product, e.target.files?.[0])}
-                        />
-                      </label>
+                      </FileButton>
                       <div>
                         <div className="font-medium">{tr(product.name, 'ru')}</div>
                         <div className="text-xs text-ink-muted">
@@ -1162,13 +1354,27 @@ function Arrivals({
   );
 }
 
+/** «2026-12-10»: the day an instant falls on in Tashkent, whatever the browser's zone. */
+const tashkentDay = (at: Date): string =>
+  at.toLocaleDateString('en-CA', { timeZone: DEFAULT_TIMEZONE });
+
 function Revenue({ storeId }: { storeId: string }) {
   const [report, setReport] = useState<SalesReportDto | null>(null);
   // The month's act for the accountant: delivered orders as CSV, downloaded straight from here.
+  const [error, setError] = useState<string | null>(null);
   const download = async () => {
-    const now = new Date();
-    const from = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
-    const { filename, csv } = await api().stores.report(storeId, { from });
+    setError(null);
+    // The month as the bazaar counts it: on the 1st before 05:00 Tashkent a UTC (or a travelling
+    // laptop's) clock would still be in last month.
+    const from = `${tashkentDay(new Date()).slice(0, 7)}-01`;
+    let report: { filename: string; csv: string };
+    try {
+      report = await api().stores.report(storeId, { from });
+    } catch (cause) {
+      setError(apiErrorText(cause, 'Отчёт не скачался — попробуйте ещё раз'));
+      return;
+    }
+    const { filename, csv } = report;
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: filename });
     a.click();
@@ -1182,14 +1388,25 @@ function Revenue({ storeId }: { storeId: string }) {
   }, [storeId]);
   if (!report) return <p className="mt-3 text-sm text-ink-muted">Считаем…</p>;
   const max = Math.max(1, ...report.series.map((point) => point.value));
-  const byDay = new Map(report.series.map((point) => [point.at.slice(0, 10), point.value]));
+  // Days are Tashkent's on both sides: the bucket's instant and the bar it lands in. A UTC key
+  // would put an evening's sales after 19:00 into the next day's bar.
+  const byDay = new Map<string, number>();
+  for (const point of report.series) {
+    const key = tashkentDay(new Date(point.at));
+    byDay.set(key, (byDay.get(key) ?? 0) + point.value);
+  }
   const days = Array.from({ length: 30 }, (_, i) => {
+    // Tashkent keeps no summer time: a day there is always 24 hours.
     const at = new Date(Date.now() - (29 - i) * 86_400_000);
-    const key = at.toISOString().slice(0, 10);
+    const key = tashkentDay(at);
     return {
       key,
       value: byDay.get(key) ?? 0,
-      label: at.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }),
+      label: at.toLocaleDateString('ru-RU', {
+        timeZone: DEFAULT_TIMEZONE,
+        day: 'numeric',
+        month: 'short',
+      }),
     };
   });
   const delivered = report.byStatus.DELIVERED ?? 0;
@@ -1238,6 +1455,11 @@ function Revenue({ storeId }: { storeId: string }) {
       <button type="button" className="btn-secondary mt-3" onClick={() => void download()}>
         Отчёт за месяц (CSV)
       </button>
+      {error ? (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

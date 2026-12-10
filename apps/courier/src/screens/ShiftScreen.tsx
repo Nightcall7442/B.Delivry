@@ -95,7 +95,15 @@ export function ShiftScreen() {
     decline,
     advance,
     fail,
+    reload,
   } = useShift();
+  // Why the weighing sheet closed on its own (the order was cancelled or moved under it): the card
+  // it lived on may be gone after the reload, so the reason is kept here, until tapped away or the
+  // next delivery takes the card.
+  const [notice, setNotice] = useState<{ text: string; deliveryId: string } | null>(null);
+  useEffect(() => {
+    if (active && notice && active.id !== notice.deliveryId) setNotice(null);
+  }, [active, notice]);
 
   const markers: MapMarker[] = [
     ...(position ? [{ id: 'me', point: position, kind: 'courier' as const }] : []),
@@ -166,6 +174,15 @@ export function ShiftScreen() {
         <View style={s.grip} />
         <ScrollView contentContainerStyle={s.sheetContent} keyboardShouldPersistTaps="handled">
           {error ? <Text style={s.error}>{error}</Text> : null}
+          {notice ? (
+            <Pressable
+              onPress={() => setNotice(null)}
+              accessibilityRole="alert"
+              accessibilityHint="Нажмите, чтобы скрыть"
+            >
+              <Text style={s.error}>{notice.text}</Text>
+            </Pressable>
+          ) : null}
 
           {active ? (
             <ActiveCard
@@ -174,6 +191,10 @@ export function ShiftScreen() {
               busy={busy}
               onAdvance={advance}
               onFail={fail}
+              onGone={(text) => {
+                setNotice({ text, deliveryId: active.id });
+                reload().catch(() => undefined);
+              }}
             />
           ) : offers.length > 0 ? (
             offers.map((offer) => (
@@ -278,12 +299,15 @@ function ActiveCard({
   busy,
   onAdvance,
   onFail,
+  onGone,
 }: {
   delivery: DeliveryDto;
   siblings: DeliveryDto[];
   busy: boolean;
   onAdvance: (handoverCode?: string) => void;
   onFail: (reason: string) => void;
+  /** The order left the stall while the scale sheet was open: the shift is read again. */
+  onGone: (reason: string) => void;
 }) {
   const step = STEP[delivery.status];
   const atDoor = delivery.status === 'AT_DROPOFF';
@@ -298,12 +322,19 @@ function ActiveCard({
   if (weighing) {
     return (
       <Paper style={s.active} flat>
+        {/* Keyed by order: another order on this card starts a fresh sheet, never one with the
+            last order's lines, questions or a late response still landing. */}
         <WeighingSheet
+          key={delivery.orderId}
           orderId={delivery.orderId}
           busy={busy}
           onDone={() => {
             setWeighing(false);
             onAdvance();
+          }}
+          onGone={(reason) => {
+            setWeighing(false);
+            onGone(reason);
           }}
         />
         <Pressable onPress={() => setWeighing(false)} style={{ alignSelf: 'center', padding: 8 }}>

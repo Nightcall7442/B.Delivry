@@ -4,8 +4,9 @@ import { parseCounterPrice, tr } from '@bazar/storefront';
 import { WS_EVENT, type HaggleDto, type ProductLookDto, type StoreDto } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { FileButton } from '@/features/file-button';
 import { deskTime } from '@/features/labels';
 import { api, apiErrorText } from '@/lib/api';
 
@@ -19,15 +20,31 @@ export default function RequestsPage() {
   const [looks, setLooks] = useState<ProductLookDto[]>([]);
   const [stores, setStores] = useState<Record<string, StoreDto>>({});
   const [note, setNote] = useState<string | null>(null);
+  /** The last read failed: the lists below may be stale or empty for that reason, not «нет просьб». */
+  const [failed, setFailed] = useState(false);
+  /** Nothing has been read yet: an empty list is not an answer until the first read lands. */
+  const [loaded, setLoaded] = useState(false);
+  // The socket, the poll and an answer each start a read; only the latest one may write the lists,
+  // so a slow earlier read cannot bring back a request that was just answered.
+  const latest = useRef(0);
 
   const load = useCallback(async () => {
-    const [openHaggles, openLooks] = await Promise.all([api().haggle.open(), api().looks.open()]);
-    setHaggles(openHaggles);
-    setLooks(openLooks);
+    const ticket = ++latest.current;
+    try {
+      const [openHaggles, openLooks] = await Promise.all([api().haggle.open(), api().looks.open()]);
+      if (ticket !== latest.current) return;
+      setHaggles(openHaggles);
+      setLooks(openLooks);
+      setFailed(false);
+    } catch {
+      if (ticket === latest.current) setFailed(true);
+    } finally {
+      if (ticket === latest.current) setLoaded(true);
+    }
   }, []);
 
   useEffect(() => {
-    load().catch(() => undefined);
+    void load();
     api()
       .stores.all()
       .then((all) => setStores(Object.fromEntries(all.map((store) => [store.id, store]))))
@@ -38,7 +55,9 @@ export default function RequestsPage() {
   useEffect(() => {
     let cancelled = false;
     const realtime = api().realtime;
-    const off = realtime.on(WS_EVENT.OPERATOR_REQUEST, () => void load().catch(() => undefined));
+    const off = realtime.on(WS_EVENT.OPERATOR_REQUEST, () => void load());
+    // Asks sent while the socket was down are not replayed.
+    const offReconnect = realtime.onReconnect(() => void load());
     void realtime.connect();
     api()
       .geo.cities()
@@ -47,10 +66,11 @@ export default function RequestsPage() {
         for (const city of cities) realtime.join(`operator:${city.id}`);
       })
       .catch(() => undefined);
-    const timer = setInterval(() => void load().catch(() => undefined), 20_000);
+    const timer = setInterval(() => void load(), 20_000);
     return () => {
       cancelled = true;
       off();
+      offReconnect();
       clearInterval(timer);
     };
   }, [load]);
@@ -59,6 +79,19 @@ export default function RequestsPage() {
     setNote(text);
     setTimeout(() => setNote(null), 2500);
   };
+  /** What an empty list says: nothing asked, still reading, or the read failed. */
+  const empty = !loaded ? (
+    <p className="px-4 py-3 text-sm text-ink-muted">Загружаем…</p>
+  ) : failed ? (
+    <p role="alert" className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm text-danger">
+      Не удалось загрузить запросы — проверьте связь.
+      <button type="button" className="btn-secondary" onClick={() => void load()}>
+        Повторить
+      </button>
+    </p>
+  ) : (
+    <p className="px-4 py-3 text-sm text-ink-muted">Новых просьб нет.</p>
+  );
   const storeName = (storeId: string) => {
     const store = stores[storeId];
     return store ? tr(store.name, 'ru') : 'Прилавок';
@@ -73,14 +106,21 @@ export default function RequestsPage() {
       </p>
       {/* On the ground, not on paper: ochre as text, the one accent that reads there. */}
       {note ? <p className="mt-2 text-sm text-[var(--ochre-light)]">{note}</p> : null}
+      {/* A failed refresh over lists already shown: they may be out of date. */}
+      {failed && haggles.length + looks.length > 0 ? (
+        <p role="alert" className="mt-2 flex flex-wrap items-center gap-3 text-sm text-danger">
+          Список не обновился — проверьте связь.
+          <button type="button" className="btn-secondary" onClick={() => void load()}>
+            Повторить
+          </button>
+        </p>
+      ) : null}
 
       <h2 className="font-display mt-6 text-title font-bold text-[var(--cream)]">
         Просят скидку · {haggles.length}
       </h2>
       <div className="card mt-3 divide-y divide-line">
-        {haggles.length === 0 ? (
-          <p className="px-4 py-3 text-sm text-ink-muted">Новых просьб нет.</p>
-        ) : null}
+        {haggles.length === 0 ? empty : null}
         {haggles.map((row) => (
           <HaggleRow
             key={row.id}
@@ -88,7 +128,7 @@ export default function RequestsPage() {
             storeName={storeName(row.storeId)}
             onDone={(text) => {
               say(text);
-              void load().catch(() => undefined);
+              void load();
             }}
           />
         ))}
@@ -98,9 +138,7 @@ export default function RequestsPage() {
         Покажите товар · {looks.length}
       </h2>
       <div className="card mt-3 divide-y divide-line">
-        {looks.length === 0 ? (
-          <p className="px-4 py-3 text-sm text-ink-muted">Новых просьб нет.</p>
-        ) : null}
+        {looks.length === 0 ? empty : null}
         {looks.map((row) => (
           <LookRow
             key={row.id}
@@ -108,7 +146,7 @@ export default function RequestsPage() {
             storeName={storeName(row.storeId)}
             onDone={(text) => {
               say(text);
-              void load().catch(() => undefined);
+              void load();
             }}
           />
         ))}
@@ -213,8 +251,7 @@ function LookRow({
   onDone: (text: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const upload = async (file: File | undefined) => {
-    if (!file) return;
+  const upload = async (file: File) => {
     setBusy(true);
     try {
       const uploaded = await api().uploads.image('product-images', file, file.type || 'image/jpeg');
@@ -237,16 +274,14 @@ function LookRow({
           · ждёт до {deskTime(row.expiresAt)}
         </div>
       </div>
-      <label className={`btn-primary cursor-pointer ${busy ? 'opacity-50' : ''}`}>
-        Загрузить фото
-        <input
-          type="file"
-          accept="image/*"
-          className="hidden"
-          disabled={busy}
-          onChange={(event) => void upload(event.target.files?.[0])}
-        />
-      </label>
+      <FileButton
+        className="btn-primary"
+        accept="image/*"
+        disabled={busy}
+        onFile={(file) => void upload(file)}
+      >
+        {busy ? 'Загружаем…' : 'Загрузить фото'}
+      </FileButton>
     </div>
   );
 }

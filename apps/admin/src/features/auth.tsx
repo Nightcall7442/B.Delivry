@@ -42,7 +42,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setReady(true));
   }, []);
 
-  useEffect(() => onSignedOut(() => setUser(null)), []);
+  // The socket was opened with the previous identity's token: left open it would keep delivering
+  // the operator rooms to whoever signs in next (or to nobody at the login screen).
+  useEffect(
+    () =>
+      onSignedOut(() => {
+        api().realtime.close();
+        setUser(null);
+      }),
+    [],
+  );
 
   const requestCode = useCallback(async (phone: string) => {
     const result = await api().auth.requestOtp({ phone });
@@ -59,6 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await api()
       .auth.logout()
       .catch(() => undefined);
+    api().realtime.close();
     browserTokens.set(null);
     setUser(null);
   }, []);

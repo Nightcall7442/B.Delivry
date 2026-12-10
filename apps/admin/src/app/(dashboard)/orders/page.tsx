@@ -2,7 +2,7 @@
 
 import { isTerminalOrderStatus, type OrderStatus } from '@bazar/constants';
 import { tr } from '@bazar/storefront';
-import { WS_EVENT, type OrderDto } from '@bazar/types';
+import { WS_EVENT, type OrderDto, type OrderListQuery } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -13,10 +13,48 @@ import { formatUzPhone } from '@bazar/utils/phone';
 
 type Filter = 'active' | 'attention' | 'all';
 
-/** What needs a human: nobody found, nobody confirmed, nothing moving. */
-const ATTENTION: readonly OrderStatus[] = ['PENDING', 'SEARCHING_COURIER', 'FAILED'];
+/**
+ * What needs a human: nobody confirmed, nobody found — and deliveries that failed. The first two are
+ * live orders; FAILED is final and never leaves, so the board shows the recent failures only.
+ */
+const ATTENTION_LIVE: OrderStatus[] = ['PENDING', 'SEARCHING_COURIER'];
+const FAILED_WINDOW_DAYS = 3;
 
+/** The API's largest page. */
 const PAGE_SIZE = 100;
+/** A live board longer than this is an incident, not a list: the rest is reached by number. */
+const MAX_PAGES = 10;
+/** The search box asks the API once typing pauses, not on every key. */
+const SEARCH_DEBOUNCE_MS = 300;
+
+/**
+ * Every order matching `query`, page after page. The API sorts newest first, so one page of a long
+ * board would drop the oldest waiting orders — the ones that need the desk most.
+ */
+async function listAll(query: OrderListQuery): Promise<{ items: OrderDto[]; complete: boolean }> {
+  const items: OrderDto[] = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const { items: rows, pagination } = await api().orders.list({
+      ...query,
+      page,
+      pageSize: PAGE_SIZE,
+    });
+    items.push(...rows);
+    if (!pagination.hasNext || rows.length === 0) return { items, complete: true };
+  }
+  return { items, complete: false };
+}
+
+const failedSince = () => new Date(Date.now() - FAILED_WINDOW_DAYS * 86_400_000).toISOString();
+
+/** How many orders the «Внимание» tab holds, whatever tab is open: two counts, no rows. */
+async function attentionCount(): Promise<number> {
+  const [live, failed] = await Promise.all([
+    api().orders.list({ status: ATTENTION_LIVE, pageSize: 1 }),
+    api().orders.list({ status: 'FAILED', from: failedSince(), pageSize: 1 }),
+  ]);
+  return live.pagination.total + failed.pagination.total;
+}
 
 interface Overdue {
   number: string;
@@ -59,7 +97,13 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<OrderDto[]>([]);
   const [filter, setFilter] = useState<Filter>('active');
   const [search, setSearch] = useState('');
+  /** What was last asked of the API: the search box as it stood once typing paused. */
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  /** The board is longer than what was loaded (see MAX_PAGES, and «Все» shows one page). */
+  const [truncated, setTruncated] = useState(false);
+  const [attention, setAttention] = useState<number | null>(null);
   /** Orders whose time with the desk ran out, as the socket reported them; reconciled on each load. */
   const [overdue, setOverdue] = useState<Record<string, Overdue>>({});
   /** Goods a courier found missing, off sale for now: the desk may want to call the stall. */
@@ -67,22 +111,57 @@ export default function OrdersPage() {
     Record<string, { name: string; storeId: string; until: string }>
   >({});
 
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  // The socket, the poll, the filter and the search each start a load; only the newest may write,
+  // or a slow «Все» answer landing after a switch to «Активные» would fill the wrong board.
+  const latest = useRef(0);
+
   const load = useCallback(async () => {
-    const term = search.trim();
-    const page = await api().orders.list({
-      pageSize: PAGE_SIZE,
-      ...(filter === 'all' ? {} : { activeOnly: true }),
-      ...(term ? { search: term } : {}),
-    });
-    setOrders(page.items);
-    // Every pending order is active: a whole, unsearched active list that lacks one means it moved.
-    const complete = filter !== 'all' && term === '' && page.items.length < PAGE_SIZE;
-    setOverdue((before) => reconcile(before, page.items, complete));
-    setLoading(false);
-  }, [filter, search]);
+    const ticket = ++latest.current;
+    const term = query.trim();
+    const searched = term ? { search: term } : {};
+    try {
+      const [board, count] = await Promise.all([
+        filter === 'attention'
+          ? Promise.all([
+              listAll({ status: ATTENTION_LIVE, ...searched }),
+              listAll({ status: 'FAILED', from: failedSince(), ...searched }),
+            ]).then(([live, failures]) => ({
+              items: [...live.items, ...failures.items].sort((a, b) =>
+                b.placedAt.localeCompare(a.placedAt),
+              ),
+              complete: live.complete && failures.complete,
+            }))
+          : filter === 'active'
+            ? listAll({ activeOnly: true, ...searched })
+            : // History: the latest page; an older order is found by its number.
+              api()
+                .orders.list({ pageSize: PAGE_SIZE, ...searched })
+                .then((page) => ({ items: page.items, complete: !page.pagination.hasNext })),
+        attentionCount().catch(() => null),
+      ]);
+      if (ticket !== latest.current) return;
+      setOrders(board.items);
+      setTruncated(!board.complete);
+      if (count !== null) setAttention(count);
+      setFailed(false);
+      // Every pending order is on the active and the attention boards: a whole, unsearched one
+      // that lacks an order means it moved on.
+      const complete = filter !== 'all' && term === '' && board.complete;
+      setOverdue((before) => reconcile(before, board.items, complete));
+    } catch {
+      if (ticket === latest.current) setFailed(true);
+    } finally {
+      if (ticket === latest.current) setLoading(false);
+    }
+  }, [filter, query]);
 
   useEffect(() => {
-    load().catch(() => setLoading(false));
+    void load();
   }, [load]);
 
   // The socket and the poll always run the latest `load` (filter, search) through a ref, so typing
@@ -97,7 +176,7 @@ export default function OrdersPage() {
   // one reload, which at this scale is cheaper than merging rows by hand.
   useEffect(() => {
     let cancelled = false;
-    const reload = () => void loadRef.current().catch(() => undefined);
+    const reload = () => void loadRef.current();
     const realtime = api().realtime;
     const off = realtime.on(WS_EVENT.OPERATOR_ORDER_UPSERT, (event) => {
       if (event.status !== 'PENDING') {
@@ -118,6 +197,8 @@ export default function OrdersPage() {
         }));
       }
     });
+    // Moves made while the socket was down are not replayed.
+    const offReconnect = realtime.onReconnect(reload);
     void realtime.connect();
     api()
       .geo.cities()
@@ -132,6 +213,7 @@ export default function OrdersPage() {
       cancelled = true;
       off();
       offOverdue();
+      offReconnect();
       clearInterval(timer);
     };
   }, []);
@@ -140,10 +222,7 @@ export default function OrdersPage() {
   // since.
   const banner = { ...overdueOf(orders, Date.now()), ...overdue };
 
-  const rows = orders.filter((order) =>
-    filter === 'attention' ? ATTENTION.includes(order.status) : true,
-  );
-  const attention = orders.filter((order) => ATTENTION.includes(order.status)).length;
+  const rows = orders;
 
   return (
     <div>
@@ -155,7 +234,7 @@ export default function OrdersPage() {
             [
               ['active', 'Активные'],
               // The count is always there: the control keeps its width while the board changes.
-              ['attention', `Внимание · ${attention}`],
+              ['attention', `Внимание · ${attention ?? '…'}`],
               ['all', 'Все'],
             ] as const
           ).map(([key, label]) => (
@@ -176,6 +255,28 @@ export default function OrdersPage() {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
+
+      {failed ? (
+        <p
+          role="alert"
+          className="card mt-4 flex flex-wrap items-center gap-3 p-3 text-sm text-danger"
+        >
+          {orders.length > 0
+            ? 'Список не обновился — проверьте связь. На экране может быть устаревшее.'
+            : 'Не удалось загрузить заказы — проверьте связь.'}
+          <button type="button" className="btn-secondary" onClick={() => void load()}>
+            Повторить
+          </button>
+        </p>
+      ) : null}
+
+      {truncated ? (
+        <p className="mt-4 text-sm text-[var(--cream-muted)]">
+          {filter === 'all'
+            ? `Показаны последние ${PAGE_SIZE} заказов — более старый найдите по номеру.`
+            : `Показаны первые ${PAGE_SIZE * MAX_PAGES} заказов — уточните поиск по номеру.`}
+        </p>
+      ) : null}
 
       {Object.keys(banner).length > 0 ? (
         <div className="card mt-4 border-2 border-danger p-3 text-sm">
@@ -262,15 +363,15 @@ export default function OrdersPage() {
                 </tr>
               );
             })}
-            {!loading && rows.length === 0 ? (
+            {!loading && !failed && rows.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-4 py-12 text-center text-ink-muted">
-                  {search.trim()
-                    ? `По «${search.trim()}» ничего не нашли — проверьте номер заказа.`
+                  {query.trim()
+                    ? `По «${query.trim()}» ничего не нашли — проверьте номер заказа.`
                     : filter === 'active'
                       ? 'Активных заказов нет — новые появятся здесь сами.'
                       : filter === 'attention'
-                        ? 'Всё идёт своим ходом: заказов, которым нужен человек, нет.'
+                        ? `Всё идёт своим ходом: заказов, которым нужен человек, нет (не доставленные — за ${FAILED_WINDOW_DAYS} дня).`
                         : 'Заказов пока нет.'}
                 </td>
               </tr>

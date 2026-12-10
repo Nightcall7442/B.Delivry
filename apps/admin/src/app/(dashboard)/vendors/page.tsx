@@ -1,9 +1,12 @@
 'use client';
 
+import { PERMISSION } from '@bazar/constants';
 import type { VendorRowDto, VendorStatus } from '@bazar/types';
 import { useEffect, useState } from 'react';
 
-import { api } from '@/lib/api';
+import { useAuth } from '@/features/auth';
+import { deskDate } from '@/features/labels';
+import { api, apiErrorText } from '@/lib/api';
 import { formatUzPhone } from '@bazar/utils/phone';
 
 const LEGAL: Record<VendorRowDto['legalType'], string> = {
@@ -18,6 +21,9 @@ const LEGAL: Record<VendorRowDto['legalType'], string> = {
  * work in the system.
  */
 export default function VendorsPage() {
+  const { user } = useAuth();
+  // Operators read the applications (vendor:read); deciding them is vendor:write, the admins'.
+  const canDecide = user?.permissions.includes(PERMISSION.VENDOR_WRITE) ?? false;
   const [pending, setPending] = useState<VendorRowDto[]>([]);
   const [active, setActive] = useState<VendorRowDto[]>([]);
   const [note, setNote] = useState<string | null>(null);
@@ -39,8 +45,8 @@ export default function VendorsPage() {
       await api().vendors.setStatus(row.id, status);
       setNote(`${row.displayName}: ${said}`);
       load();
-    } catch {
-      setNote('Не сохранилось');
+    } catch (cause) {
+      setNote(apiErrorText(cause, 'Не сохранилось'));
     }
   };
 
@@ -101,15 +107,14 @@ export default function VendorsPage() {
                 <div className="text-xs text-ink-muted">{formatUzPhone(row.phone)}</div>
               </td>
               <td className={`px-4 py-2 tabular-nums ${pendingRows ? '' : 'text-right'}`}>
-                {pendingRows
-                  ? new Date(row.createdAt).toLocaleDateString('ru-RU', {
-                      day: 'numeric',
-                      month: 'long',
-                    })
-                  : row._count.stores}
+                {pendingRows ? deskDate(row.createdAt) : row._count.stores}
               </td>
               <td className="px-4 py-2 text-right">
-                {pendingRows ? (
+                {!canDecide ? (
+                  <span className="text-xs text-ink-muted">
+                    {pendingRows ? 'решает администратор' : ''}
+                  </span>
+                ) : pendingRows ? (
                   <>
                     <button
                       type="button"

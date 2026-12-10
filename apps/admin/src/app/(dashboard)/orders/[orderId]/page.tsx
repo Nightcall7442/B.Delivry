@@ -12,8 +12,12 @@ import {
   PAYMENT_METHOD_TEXT,
   PAYMENT_STATUS_TEXT,
   UNIT_LABEL,
+  askCountdown,
+  isAskOpen,
+  receiveOrder,
   slotLabel,
   tr,
+  upsertSubstitutionAsk,
 } from '@bazar/storefront';
 import {
   WS_EVENT,
@@ -26,7 +30,7 @@ import {
 import { formatMoney } from '@bazar/utils/money';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   COURIER_LABEL,
@@ -44,13 +48,23 @@ import { HUMAN_LABEL, VERDICT_LABEL, describeReason } from '@/features/automatio
 import { api, apiErrorText } from '@/lib/api';
 import { formatUzPhone } from '@bazar/utils/phone';
 
-/** Moves the desk may make by hand; courier steps stay with the courier app. */
+/**
+ * Moves the desk may make by hand; courier steps stay with the courier app. REFUNDED is not one of
+ * them: setting the status moves no money, and a «Вернуть деньги» that only relabels the order would
+ * tell the customer a refund happened when it did not. Refunds go through payments.
+ */
 const MANUAL: readonly OrderStatus[] = [
   ORDER_STATUS.CANCELLED,
   ORDER_STATUS.FAILED,
   ORDER_STATUS.DELIVERED,
-  ORDER_STATUS.REFUNDED,
 ];
+
+/** What each manual move does, asked before it is made: none of them can be taken back here. */
+const MANUAL_CONFIRM: Partial<Record<OrderStatus, string>> = {
+  CANCELLED: 'Отменить заказ? Покупатель увидит причину.',
+  FAILED: 'Отметить заказ как не доставленный? Заказ закроется, покупатель увидит причину.',
+  DELIVERED: 'Отметить заказ доставленным? Заказ закроется, как будто курьер его вручил.',
+};
 
 export default function OrderPage() {
   const { orderId } = useParams<{ orderId: string }>();
@@ -60,10 +74,16 @@ export default function OrderPage() {
   const [couriers, setCouriers] = useState<CourierDto[]>([]);
   const [courierId, setCourierId] = useState('');
   const [reason, setReason] = useState('');
+  /** Why the courier is taken off: for the courier and the log, not the customer's cancel reason. */
+  const [releaseReason, setReleaseReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A status event, a payment event and the desk's own action may each start a read; only the
+  // newest may write, or an older answer landing late would show a status the order has left.
+  const latest = useRef(0);
 
   const load = useCallback(async () => {
+    const ticket = ++latest.current;
     const [fetched, live, decided] = await Promise.all([
       api().orders.get(orderId),
       api()
@@ -75,7 +95,9 @@ export default function OrderPage() {
         .then((rows) => rows[0] ?? null)
         .catch(() => null),
     ]);
-    setOrder(fetched);
+    if (ticket !== latest.current) return;
+    // Questions arrive on this browser's clock, and an answer the socket brought meanwhile stays.
+    setOrder((current) => receiveOrder(current?.id === fetched.id ? current : null, fetched));
     setTracking(live);
     setDecision(decided);
   }, [orderId]);
@@ -90,18 +112,31 @@ export default function OrderPage() {
 
   useEffect(() => {
     const realtime = api().realtime;
+    // A reload the socket asked for: a failure says so instead of becoming an unhandled rejection.
+    const reload = () => {
+      load().catch((cause: unknown) => setError(describe(cause)));
+    };
     void realtime.connect();
     realtime.join(room.order(orderId));
     const offStatus = realtime.on(WS_EVENT.ORDER_STATUS_CHANGED, (event) => {
-      if (event.orderId === orderId) void load();
+      if (event.orderId === orderId) reload();
     });
     const offPayment = realtime.on(WS_EVENT.ORDER_PAYMENT_UPDATED, (event) => {
-      if (event.orderId === orderId) void load();
+      if (event.orderId === orderId) reload();
     });
-    // A courier's question about a missing line, or its answer: the card below changes.
+    // A courier's question about a missing line, or its answer: shown at once (on this browser's
+    // clock), then the order is read again for the lines and the bill the answer changed.
     const offSubstitution = realtime.on(WS_EVENT.ORDER_SUBSTITUTION, (event) => {
-      if (event.orderId === orderId) void load();
+      if (event.orderId !== orderId) return;
+      setOrder((current) =>
+        current
+          ? { ...current, substitutionAsks: upsertSubstitutionAsk(current.substitutionAsks, event) }
+          : current,
+      );
+      reload();
     });
+    // Whatever happened while the socket was down was not replayed.
+    const offReconnect = realtime.onReconnect(reload);
     const offLocation = realtime.on(WS_EVENT.COURIER_LOCATION, (event) => {
       if (event.orderId !== orderId) return;
       setTracking((current) =>
@@ -112,6 +147,7 @@ export default function OrderPage() {
       offStatus();
       offPayment();
       offSubstitution();
+      offReconnect();
       offLocation();
       realtime.leave(room.order(orderId));
     };
@@ -271,7 +307,17 @@ export default function OrderPage() {
               order={order}
               busy={busy}
               onAnswer={(askId, answer) =>
-                void run(() => api().orders.answerSubstitution(order.id, askId, answer))
+                void run(async () => {
+                  const ask = await api().orders.answerSubstitution(order.id, askId, answer);
+                  setOrder((current) =>
+                    current
+                      ? {
+                          ...current,
+                          substitutionAsks: upsertSubstitutionAsk(current.substitutionAsks, ask),
+                        }
+                      : current,
+                  );
+                })
               }
             />
           ) : null}
@@ -331,18 +377,39 @@ export default function OrderPage() {
                   <div className="text-ink-muted">ETA {when(tracking.etaAt)}</div>
                 ) : null}
                 {delivery && !terminal ? (
-                  <button
-                    type="button"
-                    className="btn-danger mt-3 w-full"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(() =>
-                        api().delivery.release(delivery.id, reason.trim() || 'Снят диспетчером'),
-                      )
-                    }
-                  >
-                    Снять курьера
-                  </button>
+                  <div className="mt-3 flex flex-col gap-2">
+                    <input
+                      className="field"
+                      placeholder="Почему снимаем (для курьера и журнала)"
+                      aria-label="Почему снимаем курьера"
+                      maxLength={200}
+                      value={releaseReason}
+                      onChange={(event) => setReleaseReason(event.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-danger w-full"
+                      disabled={busy}
+                      onClick={() => {
+                        if (
+                          !window.confirm(
+                            `Снять курьера ${courier.firstName} с заказа? Заказ вернётся в поиск курьера.`,
+                          )
+                        ) {
+                          return;
+                        }
+                        void run(async () => {
+                          await api().delivery.release(
+                            delivery.id,
+                            releaseReason.trim() || 'Снят диспетчером',
+                          );
+                          setReleaseReason('');
+                        });
+                      }}
+                    >
+                      Снять курьера
+                    </button>
+                  </div>
                 ) : null}
               </div>
             ) : (
@@ -416,7 +483,7 @@ export default function OrderPage() {
                   {legal.some((status) => status !== ORDER_STATUS.DELIVERED) &&
                   reason.trim().length < 3 ? (
                     <p className="text-xs text-ink-muted">
-                      Отмена и возврат — с причиной: её увидит клиент.
+                      Отмена и «не доставлен» — с причиной: её увидит клиент.
                     </p>
                   ) : null}
                   {legal.map((status) => (
@@ -427,7 +494,9 @@ export default function OrderPage() {
                       disabled={
                         busy || (status !== ORDER_STATUS.DELIVERED && reason.trim().length < 3)
                       }
-                      onClick={() =>
+                      onClick={() => {
+                        const question = MANUAL_CONFIRM[status];
+                        if (question && !window.confirm(question)) return;
                         void run(() =>
                           status === ORDER_STATUS.CANCELLED
                             ? api().orders.cancel(order.id, { reason: reason.trim() })
@@ -435,8 +504,8 @@ export default function OrderPage() {
                                 status,
                                 ...(reason.trim() ? { comment: reason.trim() } : {}),
                               }),
-                        )
-                      }
+                        );
+                      }}
                     >
                       {ORDER_ACTION[status] ?? ORDER_LABEL[status].text}
                     </button>
@@ -483,9 +552,9 @@ function Substitutions({
   onAnswer: (askId: string, answer: SubstitutionAnswer) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
-  const open = order.substitutionAsks.some(
-    (ask) => ask.answer === null && Date.parse(ask.dueAt) > now,
-  );
+  // Deadlines are already on this browser's clock (receiveAsk where they came in), and a question
+  // is open only while the courier is still at the stall: the server takes no answer after that.
+  const open = order.substitutionAsks.some((ask) => isAskOpen(ask, order.status, now));
   useEffect(() => {
     if (!open) return;
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -498,15 +567,14 @@ function Substitutions({
       <ul className="mt-2 divide-y divide-line text-sm">
         {order.substitutionAsks.map((ask) => {
           const item = order.items.find((line) => line.id === ask.orderItemId);
-          const left = Date.parse(ask.dueAt) - now;
-          const settled = ask.answer ?? (left <= 0 ? ask.fallback : null);
+          const settled = ask.answer ?? (isAskOpen(ask, order.status, now) ? null : ask.fallback);
           return (
             <li key={ask.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <span>
                 <span className="font-semibold">{item ? tr(item.name, 'ru') : 'Позиция'}</span>{' '}
                 <span className="text-ink-muted">
                   {settled === null
-                    ? `ждём ответ · ${Math.floor(left / 60_000)}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, '0')} · иначе: ${ANSWER_TEXT[ask.fallback]}`
+                    ? `ждём ответ · ${askCountdown(ask.dueAt, now)} · иначе: ${ANSWER_TEXT[ask.fallback]}`
                     : `${ANSWER_TEXT[settled]} · ${ANSWERED_BY[ask.answeredBy ?? 'timeout'] ?? ask.answeredBy}${ask.answeredAt ? `, ${deskTime(ask.answeredAt)}` : ''}`}
                 </span>
               </span>

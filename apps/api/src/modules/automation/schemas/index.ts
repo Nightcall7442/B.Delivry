@@ -77,6 +77,11 @@ export const updatePolicySchema = z
     orderConfirm: orderConfirmPolicySchema.optional(),
     sensors: sensorsPolicySchema.optional(),
     substitutions: substitutionsPolicySchema.optional(),
+    /**
+     * The version the editor was looking at. Sent, a save over anyone else's newer one is refused
+     * instead of quietly undoing it (a mode switched off in an incident must stay off).
+     */
+    version: z.number().int().min(0).optional(),
   })
   .refine(
     (body) =>

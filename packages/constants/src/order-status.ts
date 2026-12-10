@@ -98,6 +98,16 @@ export const canTransitionOrderStatus = (from: OrderStatus, to: OrderStatus): bo
   ORDER_STATUS_TRANSITIONS[from].includes(to);
 
 /**
+ * The courier is at the stall, buying and weighing: the scale may change the bill, and the
+ * customer may answer the courier's question about a missing line. Before this nothing is bought;
+ * from PICKED_UP the goods are in the bag.
+ */
+export const WEIGHING_STATUSES: readonly OrderStatus[] = [
+  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
+  ORDER_STATUS.PICKING_UP,
+];
+
+/**
  * What the courier does when the stall is out of something. Chosen at
  * checkout, printed on the courier's pickup card; it removes the phone call.
  */

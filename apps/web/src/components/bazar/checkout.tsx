@@ -206,6 +206,9 @@ export function BazaarCheckout({
   const [apartment, setApartment] = useState(address?.apartment ?? '');
   const [entrance, setEntrance] = useState(address?.entrance ?? '');
   const [quote, setQuote] = useState<OrderQuoteDto | null>(null);
+  // Cross-bazaar: each stall's own quote, in the trip's order (leader first). The API holds each
+  // stall's order to its own bill limit, so the limit is shown per stall, not for the sum.
+  const [stallQuotes, setStallQuotes] = useState<readonly OrderQuoteDto[]>([]);
   const [quoting, setQuoting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -223,6 +226,7 @@ export function BazaarCheckout({
   useEffect(() => {
     if (!user || !address || items.length === 0) {
       setQuote(null);
+      setStallQuotes([]);
       return;
     }
     let alive = true;
@@ -235,23 +239,27 @@ export function BazaarCheckout({
               stores: groupStores,
               ...(slot ? { scheduledFor: slot } : {}),
             })
-            .then((quotes) => combineQuotes(quotes))
-        : api().orders.quote({
-            storeId: store.id,
-            point: address.point,
-            items,
-            ...(slot ? { scheduledFor: slot } : {}),
-          });
+            .then((quotes) => ({ combined: combineQuotes(quotes), parts: quotes }))
+        : api()
+            .orders.quote({
+              storeId: store.id,
+              point: address.point,
+              items,
+              ...(slot ? { scheduledFor: slot } : {}),
+            })
+            .then((single) => ({ combined: single, parts: [single] }));
     request
       .then((result) => {
         if (!alive) return;
-        setQuote(result);
+        setQuote(result.combined);
+        setStallQuotes(result.parts);
         setError(null);
       })
       .catch((e) => {
         if (!alive) return;
         // A refused re-quote must not leave the last deliverable quote enabling the button.
         setQuote(null);
+        setStallQuotes([]);
         setError(describeOrderError(e, locale));
       })
       .finally(() => alive && setQuoting(false));
@@ -266,6 +274,26 @@ export function BazaarCheckout({
     (part.group?.lines ?? []).map((line) => ({ unit: line.product.unit, total: lineTotal(line) })),
   );
   const weighedGoods = hasWeighedLines(pricedLines);
+  // One limit per stall with weighed goods, from that stall's own quote (the trip's order).
+  const stallLimits =
+    followers.length > 0 && stallQuotes.length === followers.length + 1
+      ? [{ store, group }, ...followers].flatMap((part, index) => {
+          const partLines = (part.group?.lines ?? []).map((line) => ({
+            unit: line.product.unit,
+            total: lineTotal(line),
+          }));
+          const partQuote = stallQuotes[index];
+          return partQuote && hasWeighedLines(partLines)
+            ? [
+                {
+                  id: part.store.id,
+                  name: tr(part.store.name, locale),
+                  limit: checkoutBillLimit(partQuote.totals.total.amount, partLines, overrun),
+                },
+              ]
+            : [];
+        })
+      : null;
   const deliverable = quote?.deliverable ?? false;
   // Why the order cannot be placed right now, in the customer's words.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -442,7 +470,12 @@ export function BazaarCheckout({
           <div className={s.rcSection}>{t('checkout.when')}</div>
           <div className={s.chips}>
             {openNow ? (
-              <button type="button" className={chip(slot === null)} onClick={() => setSlot(null)}>
+              <button
+                type="button"
+                className={chip(slot === null)}
+                aria-pressed={slot === null}
+                onClick={() => setSlot(null)}
+              >
                 {t('checkout.asap')}
                 {quote?.deliverable ? ` · ${t('common.eta', { minutes: quote.etaMinutes })}` : ''}
               </button>
@@ -452,6 +485,7 @@ export function BazaarCheckout({
                 key={option.id}
                 type="button"
                 className={chip(slot === option.startsAt)}
+                aria-pressed={slot === option.startsAt}
                 onClick={() => setSlot(option.startsAt)}
               >
                 {option.label}
@@ -480,6 +514,7 @@ export function BazaarCheckout({
                 key={option}
                 type="button"
                 className={chip(policy === option)}
+                aria-pressed={policy === option}
                 title={substitution[option].hint}
                 onClick={() => setPolicy(option)}
               >
@@ -497,13 +532,25 @@ export function BazaarCheckout({
                     key={option.percent}
                     type="button"
                     className={chip(overrun === option.percent)}
+                    aria-pressed={overrun === option.percent}
                     onClick={() => setOverrun(option.percent)}
                   >
                     {option.label}
                   </button>
                 ))}
               </div>
-              {totals ? (
+              {stallLimits ? (
+                <>
+                  <p className={s.rcHint}>{t('overrun.perStall')}</p>
+                  <ul className={s.rcHint} style={{ listStyle: 'none', padding: 0 }}>
+                    {stallLimits.map((row) => (
+                      <li key={row.id}>
+                        {t('overrun.limitStall', { store: row.name, amount: t.money(row.limit) })}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : totals && followers.length === 0 ? (
                 <p className={s.rcHint}>
                   {t('overrun.limit', {
                     amount: t.money(checkoutBillLimit(totals.total.amount, pricedLines, overrun)),

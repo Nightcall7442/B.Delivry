@@ -155,6 +155,9 @@ export class AutomationService extends BaseService {
   async updatePolicy(input: UpdatePolicyBody): Promise<AutomationPolicyDto> {
     this.authorize(PERMISSION.SETTINGS_WRITE);
     const row = await this.repository.policy();
+    if (input.version !== undefined && input.version !== (row?.version ?? 0)) {
+      throw new ConflictError('The rules were changed meanwhile: reload and try again');
+    }
     const before = this.read(row);
     const valid = {
       orderConfirm: orderConfirmPolicySchema.parse({

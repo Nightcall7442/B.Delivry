@@ -313,7 +313,8 @@ export class OrdersRepository extends BaseRepository {
       status: { in: [...guard.statuses] },
     });
     const order = await tx.order.findFirst({ where, include: { items: true } });
-    if (order === null) throw new ConflictError('The order is no longer being bought');
+    if (order === null)
+      throw new ConflictError('The order is no longer being bought', ERROR_CODE.WEIGHING_CLOSED);
 
     const lines = order.items.map((item) => {
       const actual = actuals.find((entry) => entry.orderItemId === item.id);
@@ -325,7 +326,10 @@ export class OrdersRepository extends BaseRepository {
     const total = Math.max(0, subtotal + order.deliveryFee + order.serviceFee - order.discount);
 
     if (guard.onlyDown && total > order.total) {
-      throw new ConflictError('The order is paid: its bill can only go down');
+      throw new ConflictError(
+        'The order is paid: its bill can only go down',
+        ERROR_CODE.BILL_ONLY_DOWN,
+      );
     }
     if (order.maxTotal !== null && total > order.maxTotal) {
       throw new ConflictError(
@@ -339,7 +343,8 @@ export class OrdersRepository extends BaseRepository {
       where: { ...where, updatedAt: order.updatedAt },
       data: { subtotal, total },
     });
-    if (moved.count === 0) throw new ConflictError('The order changed meanwhile: weigh again');
+    if (moved.count === 0)
+      throw new ConflictError('The order changed meanwhile: weigh again', ERROR_CODE.ORDER_CHANGED);
 
     for (const { item, actual, lineTotal } of lines) {
       if (actual === undefined) continue;

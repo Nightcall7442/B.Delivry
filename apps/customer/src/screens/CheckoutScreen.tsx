@@ -241,6 +241,9 @@ export function CheckoutScreen({
   const [apartment, setApartment] = useState(address?.apartment ?? '');
   const [entrance, setEntrance] = useState(address?.entrance ?? '');
   const [quote, setQuote] = useState<OrderQuoteDto | null>(null);
+  // A trip across stalls: each stall's own quote. The server holds each stall's order to its own
+  // limit, so the limit is shown per stall, not as one number for the trip.
+  const [stallQuotes, setStallQuotes] = useState<OrderQuoteDto[]>([]);
   const [quoting, setQuoting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -275,7 +278,10 @@ export function CheckoutScreen({
               stores: groupStores,
               ...(slot ? { scheduledFor: slot } : {}),
             })
-            .then((quotes) => combineQuotes(quotes))
+            .then((quotes) => {
+              if (alive) setStallQuotes(quotes);
+              return combineQuotes(quotes);
+            })
         : api().orders.quote({
             storeId: store.id,
             point: address.point,
@@ -313,6 +319,28 @@ export function CheckoutScreen({
     total: lineTotal(line),
   }));
   const weighedGoods = hasWeighedLines(pricedLines);
+  const stallLimits =
+    followers.length > 0 && stallQuotes.length === followers.length + 1 && store
+      ? [
+          { store, lines: group?.lines ?? [] },
+          ...followers.map((f) => ({ store: f.store, lines: f.group.lines })),
+        ].flatMap((part, index) => {
+          const partLines = part.lines.map((line) => ({
+            unit: line.product.unit,
+            total: lineTotal(line),
+          }));
+          const partQuote = stallQuotes[index];
+          return partQuote && hasWeighedLines(partLines)
+            ? [
+                {
+                  id: part.store.id,
+                  name: tr(part.store.name, locale),
+                  limit: checkoutBillLimit(partQuote.totals.total.amount, partLines, overrun),
+                },
+              ]
+            : [];
+        })
+      : null;
   const deliverable = quote?.deliverable ?? false;
   // A disabled button explains nothing: it carries the reason itself.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -498,6 +526,7 @@ export function CheckoutScreen({
           <Chip
             label={`${t('checkout.asap')}${quote?.deliverable ? ` · ${t('common.eta', { minutes: quote.etaMinutes })}` : ''}`}
             active={slot === null}
+            accessibilityRole="radio"
             onPress={() => setSlot(null)}
           />
         ) : null}
@@ -506,6 +535,7 @@ export function CheckoutScreen({
             key={option.id}
             label={option.label}
             active={slot === option.startsAt}
+            accessibilityRole="radio"
             onPress={() => setSlot(option.startsAt)}
           />
         ))}
@@ -589,6 +619,7 @@ export function CheckoutScreen({
               key={option}
               label={substitution[option].title}
               active={policy === option}
+              accessibilityRole="radio"
               onPress={() => setPolicy(option)}
             />
           ))}
@@ -607,11 +638,21 @@ export function CheckoutScreen({
                   key={option.percent}
                   label={option.label}
                   active={overrun === option.percent}
+                  accessibilityRole="radio"
                   onPress={() => setOverrun(option.percent)}
                 />
               ))}
             </View>
-            {totals ? (
+            {stallLimits ? (
+              <View style={{ marginTop: 4 }}>
+                <Text role="caption">{t('overrun.perStall')}</Text>
+                {stallLimits.map((row) => (
+                  <Text key={row.id} role="caption">
+                    {t('overrun.limitStall', { store: row.name, amount: t.money(row.limit) })}
+                  </Text>
+                ))}
+              </View>
+            ) : totals && followers.length === 0 ? (
               <Text role="caption" style={{ marginTop: 4 }}>
                 {t('overrun.limit', {
                   amount: t.money(checkoutBillLimit(totals.total.amount, pricedLines, overrun)),

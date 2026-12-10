@@ -22,12 +22,14 @@ export const ORDER_LABEL: Record<OrderStatus, { text: string; tone: string }> = 
   REFUNDED: { text: 'Возврат', tone: 'bg-sand-100 text-ink-muted' },
 };
 
-/** The desk's buttons say what they do, not the status they leave behind. */
+/**
+ * The desk's buttons say what they do, not the status they leave behind. No «Вернуть деньги»: a
+ * status change moves no money, so the panel does not offer one dressed up as a refund.
+ */
 export const ORDER_ACTION: Partial<Record<OrderStatus, string>> = {
   CANCELLED: 'Отменить заказ',
   FAILED: 'Не доставлен',
   DELIVERED: 'Отметить доставленным',
-  REFUNDED: 'Вернуть деньги',
 };
 
 /** The desk's reading of the customer's «если чего-то нет». */

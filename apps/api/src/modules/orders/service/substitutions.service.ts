@@ -17,7 +17,12 @@ import {
 import type { SubstitutionsPolicy } from '@bazar/types';
 import type { SubstitutionAsk } from '@prisma/client';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import { ConflictError, ForbiddenError, NotFoundError } from '../../../common/errors/index.js';
+import {
+  ConflictError,
+  ERROR_CODE,
+  ForbiddenError,
+  NotFoundError,
+} from '../../../common/errors/index.js';
 import { createEvent } from '../../../events/event-bus.js';
 import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import { substitutionAsks } from '../../../infrastructure/telemetry/metrics.js';
@@ -77,7 +82,10 @@ export class SubstitutionsService extends BaseService {
       throw new ForbiddenError('Only the courier buying this order may ask about it');
     }
     if (!WEIGHING_STATUSES.includes(order.status)) {
-      throw new ConflictError('Questions are asked at the stall, while buying');
+      throw new ConflictError(
+        'Questions are asked at the stall, while buying',
+        ERROR_CODE.WEIGHING_CLOSED,
+      );
     }
     if (order.substitutionPolicy !== SUBSTITUTION_POLICY.CALL) {
       throw new ConflictError('The customer already chose what to do when a good is missing');
@@ -154,7 +162,7 @@ export class SubstitutionsService extends BaseService {
     if (ask.answer === answer) return ask;
     if (ask.answer !== null) throw settledError(ask);
     if (!WEIGHING_STATUSES.includes(order.status)) {
-      throw new ConflictError('The courier has finished buying');
+      throw new ConflictError('The courier has finished buying', ERROR_CODE.WEIGHING_CLOSED);
     }
 
     const now = this.now();

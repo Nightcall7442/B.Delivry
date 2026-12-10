@@ -14,6 +14,7 @@ import {
   type ReviewFallback,
   type SubstitutionAnswer,
 } from '@bazar/constants';
+import { isApiError } from '@bazar/api-client';
 import { parsePriceInput, priceInputText, type InputResult } from '@bazar/storefront';
 import type {
   AutomationDecisionDto,
@@ -24,7 +25,7 @@ import type {
   SubstitutionsPolicy,
 } from '@bazar/types';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { useAuth } from '@/features/auth';
 import {
@@ -118,6 +119,18 @@ const rulesForm = (policy: OrderConfirmPolicy): RulesForm => ({
 
 const sameForm = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b);
 
+/** Someone else saved the policy after this screen read it: the API refused to write over it. */
+const isConflict = (error: unknown) => isApiError(error) && error.status === 409;
+
+/**
+ * What the desk is told after a refused save. The newer policy is loaded and shown; edits made here
+ * stay in their fields (a card follows the new policy only where it was untouched), so nothing typed
+ * is lost, and saving again is a deliberate choice made with the other person's rules in view.
+ */
+const conflictNote = (what: string, version: number) =>
+  `${what}: пока вы правили, правила изменил кто-то другой. На экране теперь версия ${version}; ` +
+  'ваши несохранённые правки остались в полях — проверьте их и сохраните снова.';
+
 /** The form → the policy under `mode`, or every field that is wrong. */
 function parseRules(
   form: RulesForm,
@@ -203,21 +216,42 @@ export default function AutomationPage() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    const [current, record, latest] = await Promise.all([
-      api().automation.policy(),
-      api().automation.stats(days),
-      api().automation.decisions({ limit: 50 }),
-    ]);
-    setPolicy(current);
-    setForm((before) => before ?? rulesForm(current.orderConfirm));
-    setStats(record);
-    setDecisions(latest);
-  }, [days]);
-
+  // The policy and the decisions are read once per visit (and again after a refused save): the
+  // period select changes only the record, and re-reading the policy with it would replace the
+  // version the editor is working against behind their back.
   useEffect(() => {
-    load().catch(() => setNote('Не удалось загрузить автопилот'));
-  }, [load]);
+    let alive = true;
+    Promise.all([api().automation.policy(), api().automation.decisions({ limit: 50 })])
+      .then(([current, latest]) => {
+        if (!alive) return;
+        setPolicy(current);
+        setForm((before) => before ?? rulesForm(current.orderConfirm));
+        setDecisions(latest);
+      })
+      .catch(() => {
+        if (alive) setNote('Не удалось загрузить автопилот — обновите страницу');
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // The record for the chosen period. Switching 7 → 30 → 7 quickly must not leave the 30-day
+  // numbers under a «за 7 дней» select: an answer for a period no longer chosen is dropped.
+  useEffect(() => {
+    let alive = true;
+    api()
+      .automation.stats(days)
+      .then((record) => {
+        if (alive) setStats(record);
+      })
+      .catch(() => {
+        if (alive) setNote('Не удалось загрузить статистику автопилота');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [days]);
 
   const change = <K extends keyof RulesForm>(key: K, value: RulesForm[K]) => {
     setForm((before) => (before === null ? before : { ...before, [key]: value }));
@@ -246,6 +280,17 @@ export default function AutomationPage() {
     );
   };
 
+  /** A save was refused as stale: read the newer policy and say so (see `conflictNote`). */
+  const reloadAfterConflict = async (what: string) => {
+    try {
+      const fresh = await api().automation.policy();
+      adopt(fresh);
+      setNote(conflictNote(what, fresh.version));
+    } catch {
+      setNote(`${what}: правила изменил кто-то другой. Обновите страницу, чтобы увидеть новые.`);
+    }
+  };
+
   const saveRules = async () => {
     if (!form || !policy) return;
     const parsed = parseRules(form, policy.orderConfirm.mode);
@@ -257,7 +302,10 @@ export default function AutomationPage() {
     setBusy(true);
     setNote(null);
     try {
-      const saved = await api().automation.updatePolicy({ orderConfirm: parsed.value });
+      const saved = await api().automation.updatePolicy({
+        orderConfirm: parsed.value,
+        version: policy.version,
+      });
       setPolicy(saved);
       setForm(rulesForm(saved.orderConfirm));
       setErrors({});
@@ -265,7 +313,8 @@ export default function AutomationPage() {
         `Сохранено, версия ${saved.version}. Действует на новые заказы в течение пяти минут.`,
       );
     } catch (cause) {
-      setNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
+      if (isConflict(cause)) await reloadAfterConflict('Правила не сохранены');
+      else setNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
     } finally {
       setBusy(false);
     }
@@ -288,6 +337,7 @@ export default function AutomationPage() {
     try {
       const saved = await api().automation.updatePolicy({
         orderConfirm: { ...policy.orderConfirm, mode },
+        version: policy.version,
       });
       const unsaved = form !== null && !sameForm(form, rulesForm(policy.orderConfirm));
       adopt(saved);
@@ -297,7 +347,8 @@ export default function AutomationPage() {
       );
     } catch (cause) {
       // Nothing was changed on screen before the answer, so there is nothing to put back.
-      setNote(apiErrorText(cause, 'Режим не переключился — проверьте связь и права'));
+      if (isConflict(cause)) await reloadAfterConflict('Режим не переключился');
+      else setNote(apiErrorText(cause, 'Режим не переключился — проверьте связь и права'));
     } finally {
       setBusy(false);
     }
@@ -453,12 +504,14 @@ export default function AutomationPage() {
       {policy ? (
         <Sensors
           policy={policy.sensors}
+          version={policy.version}
           stats={stats}
           canEdit={canEdit}
           onSaved={(saved, text) => {
-            setPolicy(saved);
+            adopt(saved);
             setNote(text);
           }}
+          onConflict={reloadAfterConflict}
           onNote={setNote}
         />
       ) : null}
@@ -466,12 +519,14 @@ export default function AutomationPage() {
       {policy ? (
         <Substitutions
           policy={policy.substitutions}
+          version={policy.version}
           stats={stats}
           canEdit={canEdit}
           onSaved={(saved, text) => {
-            setPolicy(saved);
+            adopt(saved);
             setNote(text);
           }}
+          onConflict={reloadAfterConflict}
           onNote={setNote}
         />
       ) : null}
@@ -514,15 +569,21 @@ const sensorsForm = (policy: SensorsPolicy): SensorsForm => ({
  */
 function Sensors({
   policy,
+  version,
   stats,
   canEdit,
   onSaved,
+  onConflict,
   onNote,
 }: {
   policy: SensorsPolicy;
+  /** The policy version on screen, sent with the save so a newer one is not written over. */
+  version: number;
   stats: AutomationStatsDto | null;
   canEdit: boolean;
   onSaved: (saved: AutomationPolicyDto, note: string) => void;
+  /** The save was refused as stale: the page reloads the policy and tells the desk. */
+  onConflict: (what: string) => Promise<void>;
   onNote: (note: string) => void;
 }) {
   const [form, setForm] = useState(() => sensorsForm(policy));
@@ -565,13 +626,15 @@ function Sensors({
           scalePhotoMinutes: photo.value,
           courierLooks: form.courierLooks,
         },
+        version,
       });
       setForm(sensorsForm(saved.sensors));
       setErrors({});
       onSaved(saved, `Сохранено, версия ${saved.version}.`);
     } catch (cause) {
       // The edits stay on screen to be fixed or tried again.
-      onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
+      if (isConflict(cause)) await onConflict('Не сохранено');
+      else onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
     } finally {
       setBusy(false);
     }
@@ -704,15 +767,21 @@ const checkAskMinutes = (text: string) =>
  */
 function Substitutions({
   policy,
+  version,
   stats,
   canEdit,
   onSaved,
+  onConflict,
   onNote,
 }: {
   policy: SubstitutionsPolicy;
+  /** The policy version on screen, sent with the save so a newer one is not written over. */
+  version: number;
   stats: AutomationStatsDto | null;
   canEdit: boolean;
   onSaved: (saved: AutomationPolicyDto, note: string) => void;
+  /** The save was refused as stale: the page reloads the policy and tells the desk. */
+  onConflict: (what: string) => Promise<void>;
   onNote: (note: string) => void;
 }) {
   const [form, setForm] = useState(() => substitutionsForm(policy));
@@ -737,12 +806,14 @@ function Substitutions({
     try {
       const saved = await api().automation.updatePolicy({
         substitutions: { askMinutes: minutesResult.value, unanswered: form.unanswered },
+        version,
       });
       setForm(substitutionsForm(saved.substitutions));
       setError(undefined);
       onSaved(saved, `Сохранено, версия ${saved.version}.`);
     } catch (cause) {
-      onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
+      if (isConflict(cause)) await onConflict('Не сохранено');
+      else onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
     } finally {
       setBusy(false);
     }

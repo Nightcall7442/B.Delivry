@@ -381,6 +381,23 @@ describe('actual-quantities', () => {
     }
     expect(applied).toEqual([]);
   });
+
+  it('offers «Покажите товар» a scale photo only when it is a new shot, not one sent again', async () => {
+    const photo = 'https://cdn.test/weighing/meat.jpg';
+    const { svc, published } = service(ORDER_STATUS.PICKING_UP, 'courier-1', {
+      items: items.map((item) =>
+        item.id === 'i-kg' ? { ...item, productId: 'meat', weighingPhotoUrl: photo } : item,
+      ),
+    });
+    await runWithContext(ownCourier, () => svc.reprice('o1', [kg(2, photo)]));
+    await runWithContext(ownCourier, () =>
+      svc.reprice('o1', [kg(2, 'https://cdn.test/weighing/meat-2.jpg')]),
+    );
+    expect(published.map((event) => event.payload['photos'])).toEqual([
+      [],
+      [{ productId: 'meat', url: 'https://cdn.test/weighing/meat-2.jpg' }],
+    ]);
+  });
 });
 
 describe('OrdersRepository.applyActualQuantities', () => {

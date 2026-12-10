@@ -261,6 +261,12 @@ export type OrderRow = Order & {
   >;
 };
 
+/** Milliseconds a question has left at `now`; 0 once answered or past its deadline. */
+export const askMsLeft = (
+  ask: { answer: string | null; dueAt: Date | string },
+  now: number = Date.now(),
+): number => (ask.answer !== null ? 0 : Math.max(0, new Date(ask.dueAt).getTime() - now));
+
 export function toSubstitutionAskDto(row: SubstitutionAsk): SubstitutionAskDto {
   return {
     id: row.id,
@@ -269,6 +275,7 @@ export function toSubstitutionAskDto(row: SubstitutionAsk): SubstitutionAskDto {
     answer: row.answer as SubstitutionAnswer | null,
     answeredBy: row.answeredBy as SubstitutionAnsweredBy | null,
     dueAt: iso(row.dueAt),
+    msLeft: askMsLeft(row),
     answeredAt: row.answeredAt === null ? null : iso(row.answeredAt),
     createdAt: iso(row.createdAt),
   };

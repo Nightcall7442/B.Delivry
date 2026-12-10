@@ -6,8 +6,10 @@
 import { isApiError } from '@bazar/api-client';
 import {
   OVERRUN_PERCENT_CHOICES,
+  type OrderStatus,
   type OverrunPercent,
   type ProductUnit,
+  WEIGHING_STATUSES,
   WEIGHTED_UNITS,
 } from '@bazar/constants';
 import { createT, type MessageKey } from '@bazar/i18n';
@@ -43,31 +45,87 @@ export const overrunChoices = (
   }));
 };
 
-/** Still waiting for the customer: unanswered and before its deadline. */
-export const isAskOpen = (ask: SubstitutionAskDto, now: number = Date.now()): boolean =>
-  ask.answer === null && Date.parse(ask.dueAt) > now;
+/**
+ * A question as this device received it, its deadline moved onto the device's own clock: the
+ * moment it arrived plus the time the server said was left. A phone set minutes fast or slow then
+ * still counts the same minutes the server does. Apply once, where an ask comes in (a read of the
+ * order, a socket event, an answer); never twice to the same copy.
+ */
+export function receiveAsk(
+  ask: SubstitutionAskDto,
+  receivedAt: number = Date.now(),
+): SubstitutionAskDto {
+  if (ask.answer !== null) return ask;
+  return { ...ask, dueAt: new Date(receivedAt + Math.max(0, ask.msLeft)).toISOString() };
+}
+
+/** An order's questions, each moved onto this device's clock (see `receiveAsk`). */
+export const receiveAsks = (
+  asks: readonly SubstitutionAskDto[] | undefined,
+  receivedAt: number = Date.now(),
+): SubstitutionAskDto[] => (asks ?? []).map((ask) => receiveAsk(ask, receivedAt));
 
 /**
- * The order's questions with one replaced or added, as the websocket sends them (the event carries
- * the whole question as it stands now, plus its order id, which the list does not keep).
+ * Questions that arrived merged into those on screen. An answer is final, so an answered copy is
+ * never replaced by an unanswered one (a read that left before the answer, landing after it); a
+ * question the incoming copy does not have yet (it came over the socket meanwhile) stays.
+ */
+export function mergeAsks(
+  current: readonly SubstitutionAskDto[] | undefined,
+  incoming: readonly SubstitutionAskDto[],
+): SubstitutionAskDto[] {
+  const byId = new Map((current ?? []).map((ask) => [ask.id, ask]));
+  for (const ask of incoming) {
+    const before = byId.get(ask.id);
+    byId.set(
+      ask.id,
+      before !== undefined && before.answer !== null && ask.answer === null ? before : ask,
+    );
+  }
+  return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+/**
+ * Still waiting for the customer: unanswered, before its deadline (already on this device's clock,
+ * see `receiveAsk`), and the courier still at the stall — once they have left, the server takes no
+ * answer whatever the clock says.
+ */
+export const isAskOpen = (
+  ask: SubstitutionAskDto,
+  orderStatus: OrderStatus,
+  now: number = Date.now(),
+): boolean =>
+  ask.answer === null && Date.parse(ask.dueAt) > now && WEIGHING_STATUSES.includes(orderStatus);
+
+/**
+ * One question from the socket put into the order's list: moved onto this device's clock, and an
+ * answer already on screen kept (see `mergeAsks`).
  */
 export function upsertSubstitutionAsk(
-  asks: readonly SubstitutionAskDto[],
-  event: SubstitutionAskDto,
+  asks: readonly SubstitutionAskDto[] | undefined,
+  event: SubstitutionAskDto & { orderId?: string },
+  receivedAt: number = Date.now(),
 ): SubstitutionAskDto[] {
-  const ask: SubstitutionAskDto = {
-    id: event.id,
-    orderItemId: event.orderItemId,
-    fallback: event.fallback,
-    answer: event.answer,
-    answeredBy: event.answeredBy,
-    dueAt: event.dueAt,
-    answeredAt: event.answeredAt,
-    createdAt: event.createdAt,
+  const { orderId: _order, ...ask } = event;
+  return mergeAsks(asks, [receiveAsk(ask, receivedAt)]);
+}
+
+/**
+ * A fresh read of an order put on screen: its questions on this device's clock and merged into
+ * those already shown (a socket question or answer that landed while the read was out survives).
+ */
+export function receiveOrder<T extends { substitutionAsks?: SubstitutionAskDto[] }>(
+  current: T | null,
+  fetched: T,
+  receivedAt: number = Date.now(),
+): T {
+  return {
+    ...fetched,
+    substitutionAsks: mergeAsks(
+      current?.substitutionAsks,
+      receiveAsks(fetched.substitutionAsks, receivedAt),
+    ),
   };
-  return asks.some((row) => row.id === ask.id)
-    ? asks.map((row) => (row.id === ask.id ? ask : row))
-    : [...asks, ask];
 }
 
 /** «2:41» to the deadline; «0:00» once it has passed. */

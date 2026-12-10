@@ -134,6 +134,10 @@ export const ru = {
   'checkout.reason.outOfZone': 'Сюда пока не возим — выберите адрес в зоне доставки',
   'checkout.reason.storeClosed': 'Точка сейчас закрыта',
   'checkout.reason.windowStarted': 'Это окно уже началось — выберите следующее',
+  // Credit counts the bill limit, not the first total: the way out is a smaller limit.
+  'checkout.reason.creditLimit':
+    'С запасом на вес заказ не помещается в лимит по счёту — выберите «Не дороже» или уберите часть товаров',
+  'checkout.reason.invoiceOff': 'Оплата по счёту для вас пока не включена — выберите другой способ',
   'checkout.closedPickSlot': 'Ряды сейчас закрыты — соберём и привезём в выбранное окно.',
   'checkout.noWindows':
     'Всю неделю здесь не работают — окон доставки нет. Возьмите у другого прилавка.',
@@ -600,7 +604,11 @@ export const ru = {
   'overrun.10': 'до +10%',
   'overrun.20': 'до +20%',
   'overrun.limit': 'Итого не больше {amount}',
+  // A trip over several stalls is several orders: each is held to its own limit.
+  'overrun.perStall': 'Лимит у каждого продавца свой:',
+  'overrun.limitStall': '{store}: не больше {amount}',
   'order.billLimit': 'Не дороже: {amount}',
+  'order.billLimitStall': 'Не дороже за покупки у этого продавца: {amount}',
   // The courier's question when the stall has no such line and the customer asked to be called.
   'subAsk.title': 'У продавца нет: {name}',
   'subAsk.replace': 'Заменить похожим',
@@ -616,6 +624,8 @@ export const ru = {
   'subAsk.by.customer': 'ваш ответ',
   'subAsk.by.desk': 'договорились по телефону',
   'subAsk.by.timeout': 'время вышло',
+  // The Android notification channel for order news (shown in the system settings).
+  'push.channel': 'Заказы',
   'unit.KG': 'кг',
   'unit.G': 'г',
   'unit.PCS': 'шт',

@@ -3,13 +3,19 @@
  * on the map into a saved address and explain the API's refusals in words.
  */
 import { isApiError, type ApiClient } from '@bazar/api-client';
-import { SAME_BAZAAR_METERS } from '@bazar/constants';
+import {
+  ORDER_STATUS,
+  type OrderStatus,
+  type ProductUnit,
+  SAME_BAZAAR_METERS,
+} from '@bazar/constants';
 import { haversineMeters } from '@bazar/maps';
 import type { MoneyDto, OrderQuoteDto } from '@bazar/types';
 import { createT, type MessageKey } from '@bazar/i18n';
 
 import type { DeliveryAddress } from './address.js';
 import type { OnlineProvider } from './labels.js';
+import { hasWeighedLines } from './substitution-asks.js';
 
 /** The API's refusal for a point of sale in another city than the address (`OTHER_CITY_REASON`). */
 export const OTHER_CITY_REASON = 'Store is in another city than the address';
@@ -75,10 +81,59 @@ export function onlinePaymentDue(order: {
   return weighed || pickedUp ? 'due' : 'waiting';
 }
 
+/** The API's code for both credit refusals (`ERROR_CODE.CREDIT_LIMIT` in apps/api). */
+const CREDIT_LIMIT_CODE = 'CREDIT_LIMIT';
+/** The API's credit refusal for an INVOICE order that is not switched on for the customer. */
+const INVOICE_OFF_REASON = 'Invoice payment is not enabled';
+
+/**
+ * The credit refusals by code: the API checks the open invoices plus this order's bill limit (the
+ * total and the chosen share for heavier weighed goods), so «Не дороже» is often the way to fit.
+ */
+function creditReasonText(error: { code: string; message: string }, locale: string): string | null {
+  if (error.code !== CREDIT_LIMIT_CODE) return null;
+  return createT(locale)(
+    error.message === INVOICE_OFF_REASON
+      ? 'checkout.reason.invoiceOff'
+      : 'checkout.reason.creditLimit',
+  );
+}
+
 export const describeOrderError = (error: unknown, locale = 'ru'): string =>
   isApiError(error)
-    ? (orderReasonText(error.message, locale) ?? `${error.message} (${error.code})`)
+    ? (orderReasonText(error.message, locale) ??
+      creditReasonText(error, locale) ??
+      `${error.message} (${error.code})`)
     : createT(locale)('common.error');
+
+/** Nothing is bought yet or the courier is still at the stall: the scale may still move the bill. */
+const BEFORE_PICKUP: readonly OrderStatus[] = [
+  ORDER_STATUS.PENDING,
+  ORDER_STATUS.CONFIRMED,
+  ORDER_STATUS.SEARCHING_COURIER,
+  ORDER_STATUS.COURIER_ASSIGNED,
+  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
+  ORDER_STATUS.PICKING_UP,
+];
+
+/**
+ * Whether the order screen still shows the limit agreed at checkout: only while the goods may yet
+ * be weighed (the bag has not left the stall), only when something is weighed at all, and only
+ * while the limit says more than the total already does.
+ */
+export function billLimitShown(order: {
+  status: OrderStatus;
+  items: readonly { unit: ProductUnit }[];
+  billLimit: MoneyDto | null;
+  totals: { total: MoneyDto };
+}): boolean {
+  return (
+    order.billLimit !== null &&
+    BEFORE_PICKUP.includes(order.status) &&
+    hasWeighedLines(order.items) &&
+    order.billLimit.amount > order.totals.total.amount
+  );
+}
 
 /**
  * The API wants a saved address; the pin on the map is not one yet. Save it the

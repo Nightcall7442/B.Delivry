@@ -413,6 +413,23 @@ describe('the policy', () => {
     ).rejects.toBeInstanceOf(ConflictError);
   });
 
+  it('refuses a save made from an older page than the stored rules', async () => {
+    const { service, run, saved } = setup({ policy: { mode: 'off' } });
+    const { version } = await run(() => service.getPolicy(), as(['ADMIN']));
+    // Somebody else switched the autopilot off meanwhile; this tab still shows the old version.
+    await run(
+      () => service.updatePolicy({ sensors: { courierLooks: false } as never }),
+      as(['ADMIN']),
+    );
+    await expect(
+      run(
+        () => service.updatePolicy({ orderConfirm: { mode: 'live' } as never, version }),
+        as(['ADMIN']),
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect(saved).toHaveLength(1);
+  });
+
   it('reads a stored part that no longer parses as its defaults, without failing', async () => {
     const { service, run } = setup({ policy: { mode: 'bogus' } as never });
     expect((await run(() => service.getPolicy(), as(['OPERATOR']))).orderConfirm.mode).toBe(

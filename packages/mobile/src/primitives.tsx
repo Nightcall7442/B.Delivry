@@ -71,12 +71,16 @@ export function Button({
   trailing,
   variant = 'primary',
   disabled,
+  busy,
   style,
+  accessibilityState,
   ...rest
 }: PressableProps & {
   label: string;
   trailing?: string;
   variant?: 'primary' | 'secondary' | 'danger';
+  /** The press is being sent: read out as busy (the caller usually disables it too). */
+  busy?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   // Primary is the pomegranate pill; danger the same pill pressed deeper; secondary a paper slip.
@@ -93,6 +97,13 @@ export function Button({
   return (
     <Pressable
       disabled={disabled}
+      // A screen reader says «button» and whether it can be pressed, not just the label.
+      accessibilityRole="button"
+      accessibilityState={{
+        ...accessibilityState,
+        disabled: Boolean(disabled),
+        ...(busy !== undefined ? { busy } : {}),
+      }}
       style={({ pressed }) => [
         s.button,
         press.base,
@@ -112,21 +123,36 @@ export function Button({
   );
 }
 
+/** A 38dp chip plus this on every side reaches the 48dp touch target. */
+const CHIP_SLOP = 5;
+
 export function Chip({
   leading,
   label,
   active,
   onPress,
+  accessibilityRole = 'button',
 }: {
   leading?: ReactNode;
   label: string;
   active?: boolean;
   onPress?: () => void;
+  /**
+   * «radio» for one choice out of a row (a slot, a limit), «checkbox» for an on/off filter; a plain
+   * action («+ укроп») stays a button.
+   */
+  accessibilityRole?: 'button' | 'radio' | 'checkbox' | 'tab';
 }) {
+  // Radios and checkboxes are read as checked; buttons and tabs as selected.
+  const checkable = accessibilityRole === 'radio' || accessibilityRole === 'checkbox';
   return (
     <Pressable
       onPress={onPress}
-      hitSlop={4}
+      hitSlop={CHIP_SLOP}
+      accessibilityRole={accessibilityRole}
+      accessibilityState={
+        active === undefined ? undefined : checkable ? { checked: active } : { selected: active }
+      }
       style={({ pressed }) => [s.chip, press.base, active && s.chipActive, pressed && press.down]}
     >
       {leading}

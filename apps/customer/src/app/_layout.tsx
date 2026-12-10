@@ -1,5 +1,5 @@
 /**
- * Root layout: fonts, the local stores, a header-less stack. Every
+ * Root layout: fonts, the local stores, a header-less stack, push. Every
  * screen draws its own top buttons over the map.
  */
 import {
@@ -27,8 +27,17 @@ import { AddressProvider } from '@/features/address/store';
 import { CartProvider } from '@/features/cart/store';
 import { FavoritesProvider } from '@/features/favorites/store';
 import { patchOkinaOnWeb } from '@/lib/okina';
+import { configurePushHandler, usePushNotifications } from '@/services/push.service';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+// Before any notification can arrive: how one is shown while the app is open.
+configurePushHandler();
+
+/** Push registration and taps, under the providers it reads; renders nothing, blocks nothing. */
+function PushNotifications() {
+  usePushNotifications();
+  return null;
+}
 
 export default function RootLayout() {
   const [loaded, error] = useFonts({
@@ -72,6 +81,7 @@ export default function RootLayout() {
                       freezeOnBlur: true,
                     }}
                   />
+                  <PushNotifications />
                 </FavoritesProvider>
               </CartProvider>
             </AddressProvider>

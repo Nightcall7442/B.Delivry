@@ -2413,3 +2413,16 @@
   font-size: var(--fs-caption);
   color: var(--cream-muted);
 }
+
+/* Read by screen readers, not drawn: the polite announcement of a new courier question. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

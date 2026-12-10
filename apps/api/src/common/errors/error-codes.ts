@@ -42,6 +42,14 @@ export const ERROR_CODE = {
   CREDIT_LIMIT: 'CREDIT_LIMIT',
   /** A weighing would take the bill past the limit the customer agreed to at checkout. */
   BILL_LIMIT: 'BILL_LIMIT',
+  /** The courier is no longer buying at the stall: nothing is weighed, asked or answered now. */
+  WEIGHING_CLOSED: 'WEIGHING_CLOSED',
+  /** The order is paid: a weighing may only take its bill down. */
+  BILL_ONLY_DOWN: 'BILL_ONLY_DOWN',
+  /** The order changed between the read and the write of a weighing: weigh again. */
+  ORDER_CHANGED: 'ORDER_CHANGED',
+  /** The customer (or the clock) took this line out: it is not bought after all. */
+  LINE_REMOVED: 'LINE_REMOVED',
   ORDERS_DISABLED: 'ORDERS_DISABLED',
   CART_EMPTY: 'CART_EMPTY',
 

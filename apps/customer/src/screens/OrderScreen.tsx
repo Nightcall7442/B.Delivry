@@ -10,6 +10,7 @@ import {
   SLOT_HOURS,
   WEEKDAY_ORDER,
   alpha,
+  billLimitShown,
   freshnessDeadline,
   freshnessOpen,
   lateMinutes,
@@ -88,6 +89,11 @@ const WEB_URL = process.env['EXPO_PUBLIC_WEB_URL'] ?? 'http://localhost:3000';
 const KRAFT = color.field;
 const KRAFT_TINT = alpha(color.field, isDark ? 0.55 : 0.42);
 const pct = (value: number) => `${value}%` as const;
+
+/** A scale photo opens only as a web link: never another scheme handed to the OS. */
+const openPhoto = (url: string | null) => {
+  if (url !== null && /^https?:\/\//i.test(url)) void Linking.openURL(url).catch(() => undefined);
+};
 
 export function OrderScreen({ orderId }: { orderId: string }) {
   const router = useRouter();
@@ -175,7 +181,7 @@ function OrderSheet({
   const quantities = useCartQuantities();
   const { replace: replaceCart } = useCartActions();
   const status = order.status;
-  const askClock = useAskClock(order.substitutionAsks);
+  const askClock = useAskClock(order.substitutionAsks ?? [], order.status);
 
   // "Повторить": the same lines land on the cart and the customer is at checkout.
   const repeat = () => {
@@ -437,7 +443,7 @@ function OrderSheet({
                       {photos.map((item) => (
                         <Pressable
                           key={item.id}
-                          onPress={() => Linking.openURL(item.weighingPhotoUrl ?? '')}
+                          onPress={() => openPhoto(item.weighingPhotoUrl)}
                           style={s.storyPhoto}
                         >
                           <Photo uri={item.weighingPhotoUrl} style={StyleSheet.absoluteFill} />
@@ -626,10 +632,13 @@ function OrderSheet({
           }
           onPress={() => setDetails((v) => !v)}
         />
-        {order.billLimit && !terminal ? (
+        {order.billLimit && billLimitShown(order) ? (
           // The promise from checkout: weighed goods may come out heavier, the bill not past this.
+          // A trip over several stalls is one order per stall, each held to its own limit.
           <Text role="caption" style={{ paddingHorizontal: 12 }}>
-            {t('order.billLimit', { amount: t.money(order.billLimit.amount) })}
+            {t(order.groupId ? 'order.billLimitStall' : 'order.billLimit', {
+              amount: t.money(order.billLimit.amount),
+            })}
           </Text>
         ) : null}
         {order.paymentMethod === 'INVOICE' ? (
@@ -650,7 +659,7 @@ function OrderSheet({
           {order.items.map((item) => (
             <View key={item.id} style={s.item}>
               {item.weighingPhotoUrl ? (
-                <Pressable onPress={() => Linking.openURL(item.weighingPhotoUrl ?? '')}>
+                <Pressable onPress={() => openPhoto(item.weighingPhotoUrl)}>
                   <Photo uri={item.weighingPhotoUrl} style={s.thumb} />
                 </Pressable>
               ) : null}

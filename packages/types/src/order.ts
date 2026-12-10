@@ -61,6 +61,12 @@ export interface SubstitutionAskDto {
   answer: SubstitutionAnswer | null;
   answeredBy: SubstitutionAnsweredBy | null;
   dueAt: IsoDateTime;
+  /**
+   * Milliseconds to `dueAt` by the server's clock when this was sent; 0 once answered or past.
+   * A phone's clock may be minutes off: a client reads the deadline as the moment it received this
+   * plus `msLeft` (`receiveAsk` in @bazar/storefront), never `dueAt` against its own clock.
+   */
+  msLeft: number;
   answeredAt: IsoDateTime | null;
   createdAt: IsoDateTime;
 }

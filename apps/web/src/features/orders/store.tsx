@@ -5,8 +5,19 @@
 'use client';
 
 import { room } from '@bazar/api-client';
-import { CUSTOMER_CANCELLABLE_STATUSES, isTerminalOrderStatus } from '@bazar/constants';
-import { isSettledAskError, upsertSubstitutionAsk } from '@bazar/storefront';
+import {
+  CUSTOMER_CANCELLABLE_STATUSES,
+  SUBSTITUTION_POLICY,
+  WEIGHING_STATUSES,
+  isTerminalOrderStatus,
+} from '@bazar/constants';
+import {
+  isAskOpen,
+  isSettledAskError,
+  mergeAsks,
+  receiveOrder,
+  upsertSubstitutionAsk,
+} from '@bazar/storefront';
 import type {
   CourierPublicDto,
   LatLngDto,
@@ -15,10 +26,13 @@ import type {
   SubstitutionAskDto,
 } from '@bazar/types';
 import { WS_EVENT } from '@bazar/types';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useAuth } from '@/features/auth';
 import { api } from '@/lib/api';
+
+/** How often an order whose courier may be asking is read again, in case the socket missed it. */
+const ASK_POLL_MS = 15_000;
 
 export function useOrderList(): { orders: OrderDto[]; ready: boolean; reload: () => void } {
   const { user, ready: authReady } = useAuth();
@@ -66,7 +80,8 @@ export interface LiveOrder {
   cancel: (reason: string) => Promise<void>;
   /**
    * The customer's answer to the courier's question. A question the clock or the desk settled
-   * first (409) is not an error here: the order is read again and shows how it was settled.
+   * first (409) is not an error here: the order is read again and shows how it was settled. It
+   * throws when the answer did not count and the question is still open after that read.
    */
   answerSubstitution: (
     askId: string,
@@ -79,17 +94,46 @@ export function useLiveOrder(orderId: string): LiveOrder {
   const [order, setOrder] = useState<OrderDto | null>(null);
   const [tracking, setTracking] = useState<OrderTrackingDto | null>(null);
   const [ready, setReady] = useState(false);
+  // Reads are numbered: a slow one that lands after a newer one must not put an older order back.
+  const loads = useRef(0);
+  // False once the screen is gone: a read or an answer that lands later sets nothing.
+  const alive = useRef(false);
+  // A socket question that came before the first read was on screen: merged into that read, since
+  // the read may have left before the question existed.
+  const early = useRef<SubstitutionAskDto[]>([]);
+  // Which order's read is on screen (null before the first): until then a question goes to `early`.
+  const shownFor = useRef<string | null>(null);
 
-  const load = useCallback(async () => {
+  /** Reads the order (and tracking) again; resolves with the order as read, applied or not. */
+  const load = useCallback(async (): Promise<OrderDto> => {
+    const seq = ++loads.current;
     const [fetched, live] = await Promise.all([
       api().orders.get(orderId),
       api()
         .tracking.order(orderId)
         .catch(() => null),
     ]);
-    setOrder(fetched);
+    if (!alive.current) return fetched;
+    // An older read than one already on screen is dropped; with nothing on screen yet it is still
+    // better than the loading line (the newer read replaces it when it lands).
+    if (seq !== loads.current && shownFor.current === orderId) return fetched;
+    const pending = early.current;
+    early.current = [];
+    shownFor.current = orderId;
+    setOrder((current) => {
+      const next = receiveOrder(current?.id === fetched.id ? current : null, fetched);
+      return pending.length > 0
+        ? { ...next, substitutionAsks: mergeAsks(next.substitutionAsks, pending) }
+        : next;
+    });
     setTracking(live);
+    return fetched;
   }, [orderId]);
+
+  // Fire-and-forget reads (a socket event, focus, a reconnect): a failure waits for the next one.
+  const reload = useCallback(() => {
+    load().catch(() => undefined);
+  }, [load]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -97,26 +141,36 @@ export function useLiveOrder(orderId: string): LiveOrder {
       setReady(true);
       return;
     }
-    let alive = true;
+    alive.current = true;
+    if (shownFor.current !== orderId) early.current = [];
     load()
-      .catch(() => alive && setOrder(null))
-      .finally(() => alive && setReady(true));
+      .catch(() => {
+        // A newer read may already have put the order on screen: a failed first read keeps it.
+        if (alive.current && shownFor.current !== orderId) setOrder(null);
+      })
+      .finally(() => {
+        if (alive.current) setReady(true);
+      });
 
     const realtime = api().realtime;
     void realtime.connect();
     realtime.join(room.order(orderId));
     const offStatus = realtime.on(WS_EVENT.ORDER_STATUS_CHANGED, (event) => {
-      if (event.orderId === orderId) void load();
+      if (event.orderId === orderId) reload();
     });
     const offPayment = realtime.on(WS_EVENT.ORDER_PAYMENT_UPDATED, (event) => {
-      if (event.orderId === orderId) void load();
+      if (event.orderId === orderId) reload();
     });
     const offRepriced = realtime.on(WS_EVENT.ORDER_REPRICED, (event) => {
-      if (event.orderId === orderId) void load();
+      if (event.orderId === orderId) reload();
     });
     // The courier asked about a line the stall did not have, or the question was settled.
     const offSubstitution = realtime.on(WS_EVENT.ORDER_SUBSTITUTION, (event) => {
       if (event.orderId !== orderId) return;
+      if (shownFor.current !== orderId) {
+        early.current = upsertSubstitutionAsk(early.current, event);
+        return;
+      }
       setOrder((current) =>
         current
           ? {
@@ -138,26 +192,43 @@ export function useLiveOrder(orderId: string): LiveOrder {
         current ? { ...current, courierPoint: event.point, courierUpdatedAt: event.at } : current,
       );
     });
+    // Events sent while the socket was down are not replayed: read the order again.
+    const offReconnect = realtime.onReconnect(reload);
     // The tab was in the background: the socket may have missed a transition.
-    const onFocus = () => void load();
-    window.addEventListener('focus', onFocus);
+    window.addEventListener('focus', reload);
     return () => {
-      alive = false;
+      alive.current = false;
       offStatus();
       offPayment();
       offRepriced();
       offSubstitution();
       offEta();
       offLocation();
+      offReconnect();
       realtime.leave(room.order(orderId));
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', reload);
     };
-  }, [orderId, user, authReady, load]);
+  }, [orderId, user, authReady, load, reload]);
+
+  // The courier is at the stall and may ask about a missing line in the app: a missed socket event
+  // would leave the customer without the question until the clock settles it, so read every 15 s.
+  const asking =
+    order !== null &&
+    order.substitutionPolicy === SUBSTITUTION_POLICY.CALL &&
+    WEIGHING_STATUSES.includes(order.status);
+  useEffect(() => {
+    if (!asking) return;
+    const poll = setInterval(reload, ASK_POLL_MS);
+    return () => clearInterval(poll);
+  }, [asking, reload]);
 
   const cancel = useCallback(
     async (reason: string) => {
       const updated = await api().orders.cancel(orderId, { reason });
-      setOrder(updated);
+      if (!alive.current) return;
+      // Fresher than any read still out: those are dropped when they land.
+      loads.current += 1;
+      setOrder((current) => receiveOrder(current?.id === updated.id ? current : null, updated));
     },
     [orderId],
   );
@@ -166,6 +237,7 @@ export function useLiveOrder(orderId: string): LiveOrder {
     async (askId: string, answer: NonNullable<SubstitutionAskDto['answer']>) => {
       try {
         const ask = await api().orders.answerSubstitution(orderId, askId, answer);
+        if (!alive.current) return;
         setOrder((current) =>
           current
             ? {
@@ -176,7 +248,12 @@ export function useLiveOrder(orderId: string): LiveOrder {
         );
       } catch (error) {
         if (!isSettledAskError(error)) throw error;
-        await load();
+        // Usually the clock or the desk settled it first, and the fresh read shows how. But a 409
+        // also comes when the courier has left the stall or the order was cancelled: if the read
+        // still has the question open, the answer did not count, and the card must say so.
+        const fresh = receiveOrder(null, await load());
+        const still = (fresh.substitutionAsks ?? []).find((row) => row.id === askId);
+        if (still && isAskOpen(still, fresh.status)) throw error;
       }
     },
     [orderId, load],

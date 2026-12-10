@@ -178,8 +178,12 @@ export class AnalyticsRepository extends BaseRepository {
         : []),
     ];
 
+    // `placedAt` is a plain timestamp holding UTC (Prisma's DateTime): it is read as UTC first,
+    // then turned into Tashkent's wall clock, so a bucket is a Tashkent day (an order at 02:00
+    // there belongs to that day, not the one before). The bucket comes back as that wall-clock
+    // midnight labelled UTC: its date is the Tashkent date.
     const rows = await this.prisma.$queryRaw<{ bucket: Date; value: bigint }[]>(Prisma.sql`
-      SELECT date_trunc(${granularity}, "placedAt" AT TIME ZONE 'Asia/Tashkent') AS bucket,
+      SELECT date_trunc(${granularity}, ("placedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Tashkent') AS bucket,
              COALESCE(SUM("total"), 0)::bigint AS value
       FROM "orders"
       WHERE ${Prisma.join(conditions, ' AND ')}

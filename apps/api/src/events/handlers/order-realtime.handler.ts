@@ -9,7 +9,7 @@ import {
   type SubstitutionAnsweredBy,
 } from '@bazar/constants';
 import { WS_EVENT } from '@bazar/types';
-import { money } from '../../common/dto/index.js';
+import { askMsLeft, money } from '../../common/dto/index.js';
 import type { RealtimePublisher } from '../../infrastructure/redis/realtime-events.js';
 import { room } from '../../websocket/rooms.js';
 import { DELIVERY_EVENT } from '../../modules/delivery/domain/delivery.events.js';
@@ -85,6 +85,7 @@ export function registerOrderRealtimeHandlers(events: EventBus, realtime: Realti
         answeredBy: event.payload.answeredBy ?? null,
         answeredAt: event.payload.answeredAt ?? null,
         dueAt: event.payload.dueAt,
+        msLeft: askMsLeft({ answer: event.payload.answer ?? null, dueAt: event.payload.dueAt }),
         createdAt: event.payload.createdAt,
       },
     );

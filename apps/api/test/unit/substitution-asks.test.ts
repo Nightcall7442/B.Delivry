@@ -7,6 +7,7 @@
 import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
+import { askMsLeft } from '../../src/common/dto/index.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
@@ -281,6 +282,17 @@ describe('the clock', () => {
     expect(await run(platform, () => service.settleAllOverdue())).toBe(2);
     expect(await run(platform, () => service.settleAllOverdue())).toBe(0);
     expect([...asks.values()].map((ask) => ask.answeredBy)).toEqual(['timeout', 'timeout']);
+  });
+});
+
+describe('the time left, as the server tells it', () => {
+  // Phones' clocks drift by minutes; the apps count down from this, not from `dueAt`.
+  it('is what is left by the server clock, and nothing once answered or past', () => {
+    const now = Date.parse('2026-12-10T10:00:00Z');
+    const dueAt = new Date(now + 90_000);
+    expect(askMsLeft({ answer: null, dueAt }, now)).toBe(90_000);
+    expect(askMsLeft({ answer: 'REMOVE', dueAt }, now)).toBe(0);
+    expect(askMsLeft({ answer: null, dueAt: new Date(now - 1) }, now)).toBe(0);
   });
 });
 

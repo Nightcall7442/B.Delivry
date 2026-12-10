@@ -778,7 +778,10 @@ export class OrdersService extends BaseService {
     const carried = await this.getOrThrow(orderId);
     this.assertCarriedByCaller(carried);
     if (!WEIGHING_STATUSES.includes(carried.status)) {
-      throw new ConflictError('The bill can only change while the courier is buying at the stall');
+      throw new ConflictError(
+        'The bill can only change while the courier is buying at the stall',
+        ERROR_CODE.WEIGHING_CLOSED,
+      );
     }
     // Questions the clock should have answered by now are answered first, then read back with the
     // order: the answers below are what stands.
@@ -811,7 +814,10 @@ export class OrdersService extends BaseService {
         actual.actualQuantity > 0 &&
         effectiveAnswer(ask, now) === SUBSTITUTION_ANSWER.REMOVE
       ) {
-        throw new ConflictError('The customer asked to leave this line out');
+        throw new ConflictError(
+          'The customer asked to leave this line out',
+          ERROR_CODE.LINE_REMOVED,
+        );
       }
     }
     // What each line ends up as: this report, else an earlier one, else what was ordered.
@@ -840,11 +846,17 @@ export class OrdersService extends BaseService {
         : [];
     });
     // Fresh photos of goods on the scale: the courier's eyes, which may answer «Покажите товар».
+    // A photo sent again with a later report is the same old shot, not a live look (the repository
+    // keeps its time the same way).
     const photos = actuals.flatMap((actual) => {
-      const productId = lines.get(actual.orderItemId)?.productId ?? null;
-      return actual.photoUrl === undefined || productId === null || actual.actualQuantity === 0
+      const item = lines.get(actual.orderItemId);
+      return actual.photoUrl === undefined ||
+        item === undefined ||
+        item.productId === null ||
+        actual.actualQuantity === 0 ||
+        actual.photoUrl === item.weighingPhotoUrl
         ? []
-        : [{ productId, url: actual.photoUrl }];
+        : [{ productId: item.productId, url: actual.photoUrl }];
     });
 
     // Paid already: what goes back cannot be taken again, so from here the bill only goes down — a
