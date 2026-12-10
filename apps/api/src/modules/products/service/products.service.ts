@@ -15,6 +15,7 @@ import { slugify } from '@bazar/utils';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import {
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   ValidationError,
 } from '../../../common/errors/domain.errors.js';
@@ -406,16 +407,16 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * Writing to a store's catalogue requires owning that store, or being staff. The desk owns no
-   * stall and edits any shelf of the tenant (it still needs `product:write`, which operators lack);
-   * a vendor — and a token with no vendorId is no vendor — only their own.
+   * Writing to a store's catalogue is the desk's: it keeps every shelf's prices and stock. It needs
+   * `product:write` (operators and admins hold it) and to be the desk, within the store's tenant.
    */
   private async assertOwnsStore(storeId: string): Promise<void> {
+    // No resource for can(): there is no product:write_any, and the desk owns no stall. Refused
+    // before the lookup, so nobody else learns which stall ids exist; the tenant is checked after.
+    this.authorize(PERMISSION.PRODUCT_WRITE);
+    if (!currentViewer().staff) throw new ForbiddenError('Shelves are kept by the desk');
     const store = await this.stores.get(storeId);
-    this.authorize(
-      PERMISSION.PRODUCT_WRITE,
-      currentViewer().staff ? undefined : { tenantId: store.tenantId, vendorId: store.vendorId },
-    );
+    if (store.tenantId !== this.tenantId()) throw new NotFoundError('Store', storeId);
   }
 
   private async invalidate(storeId: string): Promise<void> {

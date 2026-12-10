@@ -26,8 +26,9 @@ export const WS_EVENT = {
   /** The desk handed this courier a delivery without an offer. */
   DELIVERY_ASSIGNED: 'delivery.assigned',
   NOTIFICATION: 'notification',
-  STORE_NEW_ORDER: 'store.new_order',
   OPERATOR_ORDER_UPSERT: 'operator.order_upsert',
+  /** A customer asked a stall for a discount or a live photo: the desk answers for the stall. */
+  OPERATOR_REQUEST: 'operator.request',
 } as const;
 
 export type WsEventName = (typeof WS_EVENT)[keyof typeof WS_EVENT];
@@ -68,8 +69,12 @@ export interface ServerEvents {
   [WS_EVENT.DELIVERY_OFFER_EXPIRED]: { deliveryId: Id };
   [WS_EVENT.DELIVERY_ASSIGNED]: { deliveryId: Id; orderId: Id };
   [WS_EVENT.NOTIFICATION]: NotificationDto;
-  [WS_EVENT.STORE_NEW_ORDER]: { orderId: Id; number: string; itemCount: number };
-  [WS_EVENT.OPERATOR_ORDER_UPSERT]: OrderStatusChangedEvent & { cityId: Id };
+  /** A new order (previousStatus null) or a move of one, on the city's desk board. */
+  [WS_EVENT.OPERATOR_ORDER_UPSERT]: Omit<OrderStatusChangedEvent, 'previousStatus'> & {
+    previousStatus: OrderStatus | null;
+    cityId: Id;
+  };
+  [WS_EVENT.OPERATOR_REQUEST]: { kind: 'haggle' | 'look'; id: Id; storeId: Id; cityId: Id };
 }
 
 export interface WsMessage<K extends WsEventName = WsEventName> {

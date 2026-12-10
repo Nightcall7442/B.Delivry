@@ -240,8 +240,8 @@ async function seedTariff(): Promise<void> {
 }
 
 /**
- * The demo marketplace: one vendor account, the six stalls and shops the
- * storefront fixtures describe, their photos and 24 products. Keyed on slugs,
+ * The demo marketplace: one vendor (the owner the stalls pay out to — the desk
+ * runs them), the six stalls and shops the storefront fixtures describe, their photos and 24 products. Keyed on slugs,
  * so re-running refreshes prices and photos instead of duplicating rows.
  */
 async function seedStorefront(tenantId: string): Promise<{ stores: number; products: number }> {

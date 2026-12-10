@@ -352,7 +352,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
   const addresses = new AddressesService({ ...deps, repository: repositories.addresses, geo });
   const promotions = new PromotionsService({ ...deps, repository: repositories.promotions });
   const customers = new CustomersService({ ...deps, repository: repositories.customers, auth });
-  const vendors = new VendorsService({ ...deps, repository: repositories.vendors, auth });
+  const vendors = new VendorsService({ ...deps, repository: repositories.vendors });
   const users = new UsersService({ ...deps, repository: repositories.users, auth });
 
   const favorites = new FavoritesService({
@@ -362,7 +362,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     stores,
   });
   const haggle = new HaggleService({ ...deps, prisma, queue, realtime });
-  const looks = new LooksService({ ...deps, prisma, queue });
+  const looks = new LooksService({ ...deps, prisma, queue, realtime });
   const regulars = new RegularsService({ ...deps, prisma });
   const orders = new OrdersService({
     ...deps,
@@ -520,14 +520,6 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     vendors: new VendorsController(vendors),
   };
 
-  const vendorUserOf = async (storeId: string) =>
-    (
-      await prisma.store.findUnique({
-        where: { id: storeId },
-        select: { vendor: { select: { userId: true } } },
-      })
-    )?.vendor.userId ?? null;
-
   // Wiring the reactions last, once every service exists.
   registerEventHandlers({
     events,
@@ -537,9 +529,9 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     autoAssign: (tenantId) => admin.autoAssign(tenantId),
     stats: { couriers, customers },
     paymentSync: { orders, payments },
-    guarantee: { orders, payments, queue, vendorUserOf },
+    guarantee: { orders, payments, queue },
     perks: { customers, couriers, orders, payments, stores, queue },
-    recipient: { orders, notifications, vendorUserOf },
+    recipient: { orders, notifications },
     delivery,
     favorites,
   });

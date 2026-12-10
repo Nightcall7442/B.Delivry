@@ -95,14 +95,12 @@ export class ReviewsService extends BaseService {
     return this.repository.summary(target, targetId);
   }
 
-  /** Vendor or courier answering a review about them. */
+  /** A courier answering a review about them, or the desk (for a stall, always the desk). */
   async reply(id: string, reply: string): Promise<Review> {
     const review = await this.getOrThrow(id);
     const user = this.currentUser();
 
-    const owns =
-      (review.target === 'COURIER' && review.targetId === user.courierId) ||
-      (review.target === 'STORE' && (await this.ownsStore(review.targetId)));
+    const owns = review.target === 'COURIER' && review.targetId === user.courierId;
 
     if (!owns) this.authorize(PERMISSION.SUPPORT_HANDLE);
     if (review.reply !== null) throw new ConflictError('This review already has a reply');
@@ -128,11 +126,6 @@ export class ReviewsService extends BaseService {
   private async refreshTargetRating(target: ReviewTarget, targetId: string): Promise<void> {
     if (target === 'STORE') await this.stores.refreshRating(targetId);
     if (target === 'COURIER') await this.couriers.refreshRating(targetId);
-  }
-
-  private async ownsStore(storeId: string): Promise<boolean> {
-    const store = await this.stores.get(storeId);
-    return store.vendorId === this.currentUser().vendorId;
   }
 
   private async getOrThrow(id: string): Promise<Review> {

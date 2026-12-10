@@ -10,18 +10,15 @@ import type { ReactNode } from 'react';
 
 import { api, browserTokens, onSignedOut } from '@/lib/api';
 
+/** The desk: orders, stalls and requests are run from here. Vendors have no cabinet. */
 const STAFF = new Set(['OPERATOR', 'ADMIN', 'SUPER_ADMIN']);
-/** A vendor sees only their own stalls: the cabinet, not the desk. */
-const VENDOR = 'VENDOR';
 
 interface AuthApi {
   user: CurrentUserDto | null;
   /** True once the stored session has been checked. */
   ready: boolean;
-  /** Anyone allowed in: desk staff or a vendor. */
+  /** Anyone allowed in: desk staff (operators, admins). */
   isStaff: boolean;
-  /** Vendor account (no desk rights): the cabinet navigation. */
-  isVendor: boolean;
   requestCode: (phone: string) => Promise<{ retryAfter: number; codeLength: number }>;
   verifyCode: (phone: string, code: string) => Promise<CurrentUserDto>;
   signOut: () => Promise<void>;
@@ -70,10 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       user,
       ready,
-      isStaff: user?.roles.some((role) => STAFF.has(role) || role === VENDOR) ?? false,
-      isVendor:
-        (user?.roles.includes(VENDOR) ?? false) &&
-        !(user?.roles.some((role) => STAFF.has(role)) ?? false),
+      isStaff: user?.roles.some((role) => STAFF.has(role)) ?? false,
       requestCode,
       verifyCode,
       signOut,

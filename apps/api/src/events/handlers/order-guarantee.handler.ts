@@ -23,8 +23,6 @@ export interface GuaranteeDeps {
   orders: OrdersService;
   payments: PaymentsService;
   queue: JobQueue;
-  /** The user behind a stall, to tell them what the courier marked as not there. */
-  vendorUserOf: (storeId: string) => Promise<string | null>;
 }
 
 /** Minutes past the promise, or 0. Shared shape with the storefront's `lateMinutes`. */
@@ -47,10 +45,10 @@ export function registerOrderGuaranteeHandlers(events: EventBus, deps: Guarantee
   });
 
   // «Нет у продавца» does not fail the order: the line left the bill. The customer hears what was
-  // not there and the new total, and the stall hears it too (it is their goods the courier says
-  // were not there); money already taken above the new total goes back to the balance.
+  // not there and the new total (the desk sees it on the order); money already taken above the new
+  // total goes back to the balance.
   events.on(ORDER_EVENT.REPRICED, async (event) => {
-    const { orderId, number, total, currency, missing, storeId } = event.payload;
+    const { orderId, number, total, currency, missing } = event.payload;
     await runWithContext(systemContext(event.tenantId, `reprice:${event.id}`, 'uz'), async () => {
       if (missing.length > 0) {
         const params = {
@@ -61,12 +59,8 @@ export function registerOrderGuaranteeHandlers(events: EventBus, deps: Guarantee
           total: total / 100,
           currency,
         };
-        const vendorUserId = await deps.vendorUserOf(storeId);
         const recipients = [
           { userId: event.payload.customerId, key: `notify:missing:${orderId}:${event.id}` },
-          ...(vendorUserId === null
-            ? []
-            : [{ userId: vendorUserId, key: `notify:missing-stall:${orderId}:${event.id}` }]),
         ];
         for (const { userId, key } of recipients) {
           await deps.queue.enqueue(

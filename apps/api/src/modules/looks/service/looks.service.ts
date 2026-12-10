@@ -1,11 +1,12 @@
 /**
  * «Покажите товар». A customer asks the stall for a photograph of one good as it lies on the counter
- * now; the seller shoots it and the customer hears at once, the photo in the push. The photo then
+ * now; the desk gets it from the stall (or the courier on the spot) and uploads it, and the customer
+ * hears at once, the photo in the push. The photo then
  * shows on the good's page for everyone while it is fresh — one buyer's question answers the next.
  */
 import { LOOK, PERMISSION } from '@bazar/constants';
 import { TEMPLATE } from '@bazar/notifications';
-import type { LivePhotoDto } from '@bazar/types';
+import { WS_EVENT, type LivePhotoDto } from '@bazar/types';
 import type { PrismaClient, ProductLook } from '@prisma/client';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import {
@@ -14,7 +15,9 @@ import {
   NotFoundError,
 } from '../../../common/errors/domain.errors.js';
 import type { JobQueue } from '../../../infrastructure/redis/queue.js';
+import type { RealtimePublisher } from '../../../infrastructure/redis/realtime-events.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
+import { room } from '../../../websocket/rooms.js';
 import {
   currentViewer,
   purchasableStoreWhere,
@@ -24,6 +27,7 @@ import {
 export interface LooksServiceDeps extends ServiceDeps {
   prisma: PrismaClient;
   queue: JobQueue;
+  realtime: RealtimePublisher;
 }
 
 export type LookRow = ProductLook & { product: { name: unknown } };
@@ -34,11 +38,13 @@ const ruName = (name: unknown): string => (name as Record<string, string>)['ru']
 export class LooksService extends BaseService {
   private readonly prisma: PrismaClient;
   private readonly queue: JobQueue;
+  private readonly realtime: RealtimePublisher;
 
   constructor(deps: LooksServiceDeps) {
     super(deps);
     this.prisma = deps.prisma;
     this.queue = deps.queue;
+    this.realtime = deps.realtime;
   }
 
   /**
@@ -57,7 +63,7 @@ export class LooksService extends BaseService {
         available: true,
         store: purchasableStoreWhere(),
       },
-      select: { id: true, storeId: true, name: true, store: { select: { vendorId: true } } },
+      select: { id: true, storeId: true, store: { select: { cityId: true } } },
     });
     if (product === null) throw new NotFoundError('Product', productId);
 
@@ -82,23 +88,13 @@ export class LooksService extends BaseService {
       include: INCLUDE,
     });
 
-    const vendor = await this.prisma.vendor.findUnique({
-      where: { id: product.store.vendorId },
-      select: { userId: true },
+    // The desk answers for the stall: the ask lands on the city's board at once.
+    await this.realtime.emit(room.operator(product.store.cityId), WS_EVENT.OPERATOR_REQUEST, {
+      kind: 'look',
+      id: row.id,
+      storeId: row.storeId,
+      cityId: product.store.cityId,
     });
-    if (vendor !== null) {
-      await this.queue.enqueue(QUEUE.NOTIFICATIONS, JOB.SEND_NOTIFICATION, {
-        tenantId: row.tenantId,
-        userId: vendor.userId,
-        template: TEMPLATE.PROMO,
-        params: {
-          title: 'Покажите товар',
-          body: `${ruName(product.name)}: покупатель просит живое фото — снимите с прилавка`,
-        },
-        deepLink: `/stores/${product.storeId}`,
-        idempotencyKey: `notify:look:${row.id}`,
-      });
-    }
     return row;
   }
 
@@ -113,6 +109,17 @@ export class LooksService extends BaseService {
       },
       orderBy: { createdAt: 'desc' },
       take: 50,
+      include: INCLUDE,
+    });
+  }
+
+  /** Every photo still waiting, across the stalls: the desk's queue, oldest first. */
+  async open(): Promise<LookRow[]> {
+    this.assertDesk();
+    return this.prisma.productLook.findMany({
+      where: { tenantId: this.tenantId(), photoUrl: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
       include: INCLUDE,
     });
   }
@@ -136,8 +143,8 @@ export class LooksService extends BaseService {
   }
 
   /**
-   * The stall's photo. Taken late is still taken — the good shows it either way — but an ask is
-   * answered once: of two phones at one stall, the first photo stands.
+   * The stall's photo, uploaded by the desk. Taken late is still taken — the good shows it either
+   * way — but an ask is answered once: of two operators on one ask, the first photo stands.
    */
   async answer(id: string, photoUrl: string): Promise<LookRow> {
     const row = await this.prisma.productLook.findFirst({
@@ -202,15 +209,19 @@ export class LooksService extends BaseService {
   private async assertStoreAccess(storeId: string): Promise<void> {
     const store = await this.prisma.store.findFirst({
       where: { id: storeId, tenantId: this.tenantId() },
-      select: { vendorId: true, tenantId: true },
+      select: { tenantId: true },
     });
     if (store === null) throw new NotFoundError('Store', storeId);
-    // The desk is whoever may read every order; a token without a vendorId is not that.
-    const staff = this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY);
-    this.authorize(
-      PERMISSION.STORE_WRITE,
-      staff ? undefined : { vendorId: store.vendorId, tenantId: store.tenantId },
-    );
+    // The lookup above is the tenant's: a stall of another tenant is already NotFound.
+    this.assertDesk();
+  }
+
+  /** The desk answers for every stall: it holds store:write, and is whoever may read every order. */
+  private assertDesk(): void {
+    this.authorize(PERMISSION.STORE_WRITE);
+    if (!this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY)) {
+      throw new ForbiddenError('Requests to a stall are answered by the desk');
+    }
   }
 
   private callerCustomerId(): string {

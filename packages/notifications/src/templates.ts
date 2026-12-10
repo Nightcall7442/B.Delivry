@@ -23,7 +23,6 @@ export const TEMPLATE = {
   PAYMENT_REFUNDED: 'payment.refunded',
   COURIER_NEW_OFFER: 'courier.new_offer',
   COURIER_PAYOUT: 'courier.payout',
-  STORE_NEW_ORDER: 'store.new_order',
   SUPPORT_REPLY: 'support.reply',
   PROMO: 'promo.generic',
 } as const;
@@ -112,11 +111,6 @@ export const TEMPLATE_CHANNELS: Record<TemplateKey, readonly NotificationChannel
   ],
   'courier.new_offer': [NOTIFICATION_CHANNEL.PUSH],
   'courier.payout': [NOTIFICATION_CHANNEL.PUSH, NOTIFICATION_CHANNEL.IN_APP],
-  'store.new_order': [
-    NOTIFICATION_CHANNEL.PUSH,
-    NOTIFICATION_CHANNEL.TELEGRAM,
-    NOTIFICATION_CHANNEL.IN_APP,
-  ],
   'support.reply': [NOTIFICATION_CHANNEL.PUSH, NOTIFICATION_CHANNEL.IN_APP],
   'promo.generic': [NOTIFICATION_CHANNEL.PUSH, NOTIFICATION_CHANNEL.IN_APP],
   'order.for_recipient': [NOTIFICATION_CHANNEL.SMS],

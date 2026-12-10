@@ -297,10 +297,7 @@ async function server(register: (app: FastifyInstance) => Promise<void>, prefix:
   registerErrorHandler(app);
   app.addHook('onRequest', async (request) => {
     const header = request.headers['x-test-roles'];
-    if (typeof header === 'string') {
-      const [roles, vendorId] = header.split('@');
-      request.user = user(roles!.split(','), vendorId === undefined ? {} : { vendorId }) as never;
-    }
+    if (typeof header === 'string') request.user = user(header.split(',')) as never;
   });
   await app.register(register, { prefix });
   return app;
@@ -337,7 +334,7 @@ describe('the routes keep their guards', () => {
       ['DELETE', `/geo/zones/${ID}`],
     ] as const) {
       expect(await status(app, method, url), `${method} ${url} anonymous`).toBe(401);
-      for (const roles of ['CUSTOMER', 'COURIER', 'VENDOR@vendor-a', 'OPERATOR']) {
+      for (const roles of ['CUSTOMER', 'COURIER', 'VENDOR', 'OPERATOR']) {
         expect(await status(app, method, url, roles), `${method} ${url} ${roles}`).toBe(403);
       }
     }
@@ -356,7 +353,7 @@ describe('the routes keep their guards', () => {
     ] as const;
     for (const [method, url] of routes) {
       expect(await status(app, method, url), `${method} ${url} anonymous`).toBe(401);
-      for (const roles of ['CUSTOMER', 'COURIER', 'VENDOR@vendor-a', 'OPERATOR']) {
+      for (const roles of ['CUSTOMER', 'COURIER', 'VENDOR', 'OPERATOR']) {
         expect(await status(app, method, url, roles), `${method} ${url} ${roles}`).toBe(403);
       }
     }
@@ -370,11 +367,12 @@ describe('the routes keep their guards', () => {
     expect(await status(app, 'GET', `/products/${ID}`)).toBe(401);
     expect(await status(app, 'GET', '/products', 'CUSTOMER')).toBe(200);
     expect(await status(app, 'GET', `/products/${ID}`, 'CUSTOMER')).toBe(200);
+    // The shelf is the desk's: operators and admins keep it, the stall's vendor runs nothing.
     const history = `/products/${ID}/price-history`;
-    for (const roles of ['CUSTOMER', 'COURIER', 'OPERATOR']) {
+    for (const roles of ['CUSTOMER', 'COURIER', 'VENDOR']) {
       expect(await status(app, 'GET', history, roles), roles).toBe(403);
     }
-    expect(await status(app, 'GET', history, 'VENDOR@vendor-a')).toBe(200);
+    expect(await status(app, 'GET', history, 'OPERATOR')).toBe(200);
     expect(await status(app, 'GET', history, 'ADMIN')).toBe(200);
   });
 
@@ -399,7 +397,11 @@ describe('the routes keep their guards', () => {
       ['PUT', `/stores/${ID}/schedule`],
       ['DELETE', `/stores/${ID}`],
     ] as const) {
-      expect(await status(app, method, url, 'CUSTOMER'), `${method} ${url}`).toBe(403);
+      for (const roles of ['CUSTOMER', 'COURIER', 'VENDOR']) {
+        expect(await status(app, method, url, roles), `${method} ${url} ${roles}`).toBe(403);
+      }
+      // The desk runs the stalls: past the guard (an empty body may still fail validation).
+      expect(await status(app, method, url, 'OPERATOR'), `${method} ${url} OPERATOR`).not.toBe(403);
     }
   });
 });

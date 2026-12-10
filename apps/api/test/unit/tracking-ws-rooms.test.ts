@@ -26,7 +26,7 @@ const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const userOf = (
   roles: Role[],
   tenantId: string,
-  ids: { customerId?: string; vendorId?: string; courierId?: string; id?: string } = {},
+  ids: { customerId?: string; courierId?: string; id?: string } = {},
 ) => ({
   id: ids.id ?? `user-${roles.join('-')}-${tenantId}`,
   tenantId,
@@ -54,7 +54,6 @@ const ORDER = {
   status: 'IN_DELIVERY',
   customerId: 'cust-1',
   courierId: 'courier-1',
-  store: { vendorId: 'vendor-1' },
 };
 
 const matches = (row: Record<string, unknown>, where: Record<string, unknown>) =>
@@ -83,7 +82,6 @@ function guards(orderLookup?: (id: string) => Promise<unknown>) {
           const allowed = can(user, PERMISSION.ORDER_READ, {
             tenantId: ORDER.tenantId,
             customerId: ORDER.customerId,
-            vendorId: ORDER.store.vendorId,
             ...(ORDER.courierId === null ? {} : { courierId: ORDER.courierId }),
           });
           if (!allowed) throw new ForbiddenError('Missing permission: order:read');
@@ -183,17 +181,7 @@ describe('joining a store room', () => {
     expect(await gateway.requestJoin(connection, 'store:store-b1')).toBe(true);
   });
 
-  it('gives a vendor their own stalls and nobody else', async () => {
-    const { gateway, connect } = harness();
-    const { connection } = connect(userOf([ROLE.VENDOR], 't1', { vendorId: 'vendor-1' }));
-
-    expect(await gateway.requestJoin(connection, 'store:store-a1')).toBe(true);
-    // Same tenant, another vendor.
-    expect(await gateway.requestJoin(connection, 'store:store-a2')).toBe(false);
-    expect(await gateway.requestJoin(connection, 'store:store-b1')).toBe(false);
-  });
-
-  it('refuses a vendor token without a vendor, and everyone who is not staff or a vendor', async () => {
+  it('refuses everyone who is not the desk, the stall’s own vendor included', async () => {
     const { gateway, connect } = harness();
     for (const who of [
       userOf([ROLE.VENDOR], 't1'),
@@ -242,7 +230,7 @@ describe('joining a city room', () => {
   it('is for the desk only', async () => {
     const { gateway, connect } = harness();
     for (const who of [
-      userOf([ROLE.VENDOR], 't1', { vendorId: 'vendor-1' }),
+      userOf([ROLE.VENDOR], 't1'),
       userOf([ROLE.CUSTOMER], 't1', { customerId: 'cust-1' }),
       userOf([ROLE.COURIER], 't1', { courierId: 'courier-1' }),
     ]) {
@@ -270,8 +258,8 @@ describe('joining an order room', () => {
     expect(await join(userOf([ROLE.ADMIN], 't2'))).toBe(false);
   });
 
-  it('is not for the stall: the order room carries the road to the door and the chat', async () => {
-    expect(await join(userOf([ROLE.VENDOR], 't1', { vendorId: 'vendor-1' }))).toBe(false);
+  it('is not for the stall’s vendor: they are no party to the order', async () => {
+    expect(await join(userOf([ROLE.VENDOR], 't1'))).toBe(false);
   });
 
   it('is denied, not granted, when the lookup itself fails', async () => {

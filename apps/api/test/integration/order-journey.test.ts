@@ -2,15 +2,16 @@
  * The whole order, on a real database.
  *
  * A customer signs up by signing in with the code the SMS carried, saves an address, checks the
- * price and orders from a stall for cash, with a wish on one line. The stall sees it and confirms.
+ * price and orders from a stall for cash, with a wish on one line. The desk sees it on its board and
+ * confirms it for the stall (the stall's own vendor cannot: they do not work in the system).
  * The courier search finds the courier on shift, who takes the trip, weighs the meat at the counter
  * (a little under what was ordered, so the bill goes down), carries it and hands it over. Then the
  * money is where it should be: the cash payment captured, the cashback on the customer's balance,
  * the courier's fee earned and the cash they hold owed, the stall's payout on hold for the
  * complaint window and free once it has passed.
  *
- * Then the roads off that path: the customer changes their mind, the stall cannot gather the
- * order, a line is not at the stall, the goods are gone altogether, a basket below the minimum,
+ * Then the roads off that path: the customer changes their mind, the desk declines an order the
+ * stall cannot gather, a line is not at the stall, the goods are gone altogether, a basket below the minimum,
  * a stranger asking for someone else's order.
  *
  * Every actor goes through @bazar/api-client, as the apps do; see ./harness.ts.
@@ -50,6 +51,7 @@ describe.skipIf('skip' in db)(
     let api: Api;
     let world: World;
     let customer: Client;
+    let desk: Client;
     let vendor: Client;
     let courier: Client;
     let addressId: string;
@@ -58,8 +60,9 @@ describe.skipIf('skip' in db)(
       if ('skip' in db) return;
       api = await startApi(db.url);
       world = await seedWorld(api.prisma);
-      [customer, vendor, courier] = await Promise.all([
+      [customer, desk, vendor, courier] = await Promise.all([
         signIn(api, world.slug, world.customerPhone),
+        signIn(api, world.slug, world.operatorPhone),
         signIn(api, world.slug, world.vendorPhone),
         signIn(api, world.slug, world.courierPhone),
       ]);
@@ -88,11 +91,11 @@ describe.skipIf('skip' in db)(
       });
 
     /**
-     * The stall confirms; the courier, standing at the bazaar (the app sends the position as the
+     * The desk confirms for the stall; the courier, standing at the bazaar (the app sends the position as the
      * shift goes on), gets the offer, takes it and walks up to the counter.
      */
     async function atTheCounter(placed: OrderDto): Promise<DeliveryDto> {
-      await vendor.orders.confirm(placed.id);
+      await desk.orders.confirm(placed.id);
       await courier.http.request('POST', '/tracking/location', { body: world.place.stall });
       const offer = await waitFor('an offer to the courier', async () =>
         (await courier.delivery.offers()).find((row) => row.orderId === placed.id),
@@ -134,9 +137,12 @@ describe.skipIf('skip' in db)(
       expect(placed.totals.total.amount).toBe(quote.totals.total.amount);
       expect(lineOf(placed, world.meat.id).comment).toBe('без кости');
 
-      // ------------------------------------------------------------------ the stall sees it
-      const pile = await vendor.orders.list({ as: 'store', activeOnly: true });
-      expect(pile.items.map((row) => row.id)).toContain(placed.id);
+      // ------------------------------------------------------------------ the desk sees it
+      const board = await desk.orders.list({ activeOnly: true });
+      expect(board.items.map((row) => row.id)).toContain(placed.id);
+      // The stall's vendor does not run it: no order of theirs to see, none to confirm.
+      expect((await refusal(vendor.orders.list({ activeOnly: true }))).status).toBe(403);
+      expect((await refusal(vendor.orders.confirm(placed.id))).status).toBe(403);
 
       // ------------------------------------------------------------------ a courier takes it
       const trip = await atTheCounter(placed);
@@ -191,9 +197,10 @@ describe.skipIf('skip' in db)(
         return balance.amount === handed.payout.amount - total;
       });
 
-      // The stall: everything it is owed is on hold while the customer may still complain.
+      // The stall: everything it is owed is on hold while the customer may still complain. The desk
+      // reads it and pays it out.
       const commission = Math.round((52_000_00 * world.tariff.commissionPercent) / 100);
-      const held = await vendor.vendors.payout();
+      const held = await desk.vendors.payout(world.vendorId);
       expect(held.pending).toBe(52_000_00 - commission);
       expect(held.onHold).toBe(held.pending);
       expect(held.available).toBe(0);
@@ -205,7 +212,7 @@ describe.skipIf('skip' in db)(
         where: { id: placed.id },
         data: { deliveredAt: new Date(Date.now() - 3 * 24 * 3_600_000) },
       });
-      const free = await vendor.vendors.payout();
+      const free = await desk.vendors.payout(world.vendorId);
       expect(free.available).toBe(held.pending);
       expect(free.onHold).toBe(0);
 
@@ -234,16 +241,20 @@ describe.skipIf('skip' in db)(
       expect(cancelled.status).toBe(ORDER_STATUS.CANCELLED);
       expect(cancelled.cancelReason).toBe('Передумал');
 
-      // The stall no longer has it to gather, cannot confirm it, and no courier is looked for.
-      const pile = await vendor.orders.list({ as: 'store', activeOnly: true });
-      expect(pile.items.map((row) => row.id)).not.toContain(placed.id);
-      expect((await refusal(vendor.orders.confirm(placed.id))).status).toBe(409);
+      // Off the desk's board, nothing to confirm, and no courier is looked for.
+      const board = await desk.orders.list({ activeOnly: true });
+      expect(board.items.map((row) => row.id)).not.toContain(placed.id);
+      expect((await refusal(desk.orders.confirm(placed.id))).status).toBe(409);
       expect(await api.prisma.delivery.count({ where: { orderId: placed.id } })).toBe(0);
     });
 
-    it('tells the customer when the stall cannot gather the order', async () => {
+    it('tells the customer when the desk declines for a stall that cannot gather the order', async () => {
       const placed = await order([{ productId: world.meat.id, quantity: 2 }]);
-      const declined = await vendor.orders.cancel(placed.id, { reason: 'Говядина закончилась' });
+      // The vendor cannot decline it themselves: the desk calls the stall and declines for it.
+      expect(
+        (await refusal(vendor.orders.cancel(placed.id, { reason: 'Говядина закончилась' }))).status,
+      ).toBe(403);
+      const declined = await desk.orders.cancel(placed.id, { reason: 'Говядина закончилась' });
       expect(declined.status).toBe(ORDER_STATUS.CANCELLED);
 
       const seen = await customer.orders.get(placed.id);
@@ -278,7 +289,7 @@ describe.skipIf('skip' in db)(
     });
 
     it('ends the order, and charges nobody, when the goods are gone altogether', async () => {
-      const before = await vendor.vendors.payout();
+      const before = await desk.vendors.payout(world.vendorId);
       const placed = await order([{ productId: world.meat.id, quantity: 1 }]);
       const trip = await atTheCounter(placed);
 
@@ -289,7 +300,7 @@ describe.skipIf('skip' in db)(
 
       // Nothing was handed over, so nothing was paid and the stall is owed nothing more.
       expect(await customer.payments.forOrder(placed.id)).toEqual([]);
-      expect((await vendor.vendors.payout()).pending).toBe(before.pending);
+      expect((await desk.vendors.payout(world.vendorId)).pending).toBe(before.pending);
       // And the courier is free for the next trip.
       expect((await courier.couriers.me()).activeOrderCount).toBe(0);
     });
@@ -316,7 +327,7 @@ describe.skipIf('skip' in db)(
         403,
       );
       expect((await refusal(stranger.orders.confirm(placed.id))).status).toBe(403);
-      // The customer cannot confirm their own order for the stall, either.
+      // The customer cannot confirm their own order for the stall, either: that is the desk's.
       expect((await refusal(customer.orders.confirm(placed.id))).status).toBe(403);
 
       await customer.orders.cancel(placed.id, { reason: 'Проверка доступа' });

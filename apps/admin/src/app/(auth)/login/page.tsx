@@ -29,7 +29,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (ready && user && isStaff) router.replace(user.vendorId ? '/stores' : '/orders');
+    if (ready && user && isStaff) router.replace('/orders');
   }, [ready, user, isStaff, router]);
 
   const run = async (action: () => Promise<void>) => {

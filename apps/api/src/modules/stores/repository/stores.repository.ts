@@ -113,11 +113,11 @@ export class StoresRepository extends BaseRepository {
       ...this.tenantScope(),
       deletedAt: null,
       AND: [visibleStoreWhere(currentViewer())],
-      // The shelf shows live stalls unless asked otherwise. The cabinet's own list (`mine`) is the
-      // caller's stalls whatever their status: a stall in review is still theirs to open.
+      // The shelf shows live stalls unless asked otherwise. The desk's list (`anyStatus`) is every
+      // stall whatever its status: a stall in review is still the desk's to open.
       ...(filters.status !== undefined
         ? { status: filters.status }
-        : filters.mine === true
+        : filters.anyStatus === true
           ? {}
           : { status: 'ACTIVE' as const }),
       ...(filters.cityId !== undefined ? { cityId: filters.cityId } : {}),
@@ -147,23 +147,6 @@ export class StoresRepository extends BaseRepository {
 
   async update(id: string, data: Prisma.StoreUpdateInput): Promise<StoreWithSchedule> {
     return this.prisma.store.update({ where: { id }, data, include: STORE_INCLUDE });
-  }
-
-  /**
-   * The same write, but only while the stall is still in the status it was checked in: an owner's
-   * edit that read the stall before the desk suspended it must not write over the suspension.
-   * Null when the status moved in between.
-   */
-  async updateWhileIn(
-    id: string,
-    status: Store['status'],
-    data: Prisma.StoreUpdateInput,
-  ): Promise<StoreWithSchedule | null> {
-    const { count } = await this.prisma.store.updateMany({
-      where: this.scopedAlive({ id, status }),
-      data: data as Prisma.StoreUpdateManyMutationInput,
-    });
-    return count === 0 ? null : this.findById(id);
   }
 
   async softDelete(id: string): Promise<void> {

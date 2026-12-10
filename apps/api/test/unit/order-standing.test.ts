@@ -1,7 +1,7 @@
 /**
- * `order:update` is held by every vendor, and the routes that confirm or move an order asked for
- * nothing more — so a vendor could confirm, move or cancel the order of ANY stall. Whose order it
- * is now decides who may act, and the vendor of the stall may decline an order early.
+ * Orders are run by the desk: it confirms them, and declines one for a stall that cannot gather the
+ * goods. The stall's vendor is not a party — they hold no order rights at all, of their own stall
+ * or any other — and the customer may only cancel their own while the goods are still the stall's.
  */
 import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS, type OrderStatus } from '@bazar/constants';
@@ -10,8 +10,6 @@ import { ForbiddenError, InvalidStateTransitionError } from '../../src/common/er
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
-
-const STALL_VENDOR = 'vendor-stall';
 
 const as = (roles: string[], ids: Record<string, string> = {}) =>
   ({
@@ -27,10 +25,11 @@ const as = (roles: string[], ids: Record<string, string> = {}) =>
   }) as never;
 
 const asAdmin = as(['ADMIN']);
+const asOperator = as(['OPERATOR']);
 const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
 const asOtherCustomer = as(['CUSTOMER'], { customerId: 'cust-2' });
-const asStallVendor = as(['VENDOR'], { vendorId: STALL_VENDOR });
-const asOtherVendor = as(['VENDOR'], { vendorId: 'vendor-other' });
+/** The vendor the stall belongs to: an account with the VENDOR role and nothing to act through. */
+const asStallVendor = as(['VENDOR']);
 
 function service(status: OrderStatus) {
   const moves: { from: OrderStatus; to: OrderStatus; actorId: string | null }[] = [];
@@ -46,7 +45,6 @@ function service(status: OrderStatus) {
     paymentStatus: 'PENDING',
     scheduledFor: null,
     status: current,
-    store: { vendorId: STALL_VENDOR },
   });
   const svc = new OrdersService({
     prisma: {
@@ -78,8 +76,8 @@ function service(status: OrderStatus) {
 }
 
 describe('confirming an order', () => {
-  it('is the vendor’s of that stall, and the desk’s', async () => {
-    for (const who of [asStallVendor, asAdmin]) {
+  it('is the desk’s: an operator or an admin', async () => {
+    for (const who of [asOperator, asAdmin]) {
       const { svc, moves } = service(ORDER_STATUS.PENDING);
       await runWithContext(who, () => svc.confirm('o1'));
       expect(moves).toEqual([
@@ -88,8 +86,8 @@ describe('confirming an order', () => {
     }
   });
 
-  it('is refused to another stall’s vendor, and to the customer', async () => {
-    for (const who of [asOtherVendor, asCustomer]) {
+  it('is refused to the stall’s own vendor, and to the customer', async () => {
+    for (const who of [asStallVendor, asCustomer]) {
       const { svc, moves } = service(ORDER_STATUS.PENDING);
       await expect(runWithContext(who, () => svc.confirm('o1'))).rejects.toBeInstanceOf(
         ForbiddenError,
@@ -100,7 +98,7 @@ describe('confirming an order', () => {
 });
 
 describe('declining an order', () => {
-  it('may be done by the vendor of that stall while the goods are still the stall’s', async () => {
+  it('may be done by the desk for a stall that cannot gather the goods', async () => {
     for (const status of [
       ORDER_STATUS.PENDING,
       ORDER_STATUS.CONFIRMED,
@@ -108,7 +106,7 @@ describe('declining an order', () => {
       ORDER_STATUS.COURIER_ARRIVED_PICKUP,
     ]) {
       const { svc, moves, published } = service(status);
-      await runWithContext(asStallVendor, () => svc.cancel('o1', 'Нет товара'));
+      await runWithContext(asOperator, () => svc.cancel('o1', 'Нет товара'));
       expect(moves[0]?.to).toBe(ORDER_STATUS.CANCELLED);
       expect(published).toContain('order.cancelled');
     }
@@ -117,13 +115,13 @@ describe('declining an order', () => {
   it('is over once the courier has the goods', async () => {
     const { svc, moves } = service(ORDER_STATUS.PICKED_UP);
     await expect(
-      runWithContext(asStallVendor, () => svc.cancel('o1', 'Передумали')),
+      runWithContext(asOperator, () => svc.cancel('o1', 'Передумали')),
     ).rejects.toBeInstanceOf(InvalidStateTransitionError);
     expect(moves).toEqual([]);
   });
 
-  it('is refused to another stall’s vendor and to a stranger', async () => {
-    for (const who of [asOtherVendor, asOtherCustomer]) {
+  it('is refused to the stall’s own vendor and to a stranger', async () => {
+    for (const who of [asStallVendor, asOtherCustomer]) {
       const { svc, moves } = service(ORDER_STATUS.PENDING);
       await expect(runWithContext(who, () => svc.cancel('o1', 'x'))).rejects.toBeInstanceOf(
         ForbiddenError,

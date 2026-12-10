@@ -1,6 +1,6 @@
 /**
- * Торг. A customer names a per-unit price for one product; the stall answers
- * with yes, no, or its own number. Yes makes that number the customer's
+ * Торг. A customer names a per-unit price for one product; the desk answers for
+ * the stall with yes, no, or its own number. Yes makes that number the customer's
  * personal price for a day — the order pricing reads it, nothing else does.
  */
 import { HAGGLE, PERMISSION, type Currency } from '@bazar/constants';
@@ -66,7 +66,7 @@ export class HaggleService extends BaseService {
         price: true,
         currency: true,
         name: true,
-        store: { select: { vendorId: true, name: true } },
+        store: { select: { cityId: true } },
       },
     });
     if (product === null) throw new NotFoundError('Product', input.productId);
@@ -98,25 +98,13 @@ export class HaggleService extends BaseService {
       include: INCLUDE,
     });
 
-    // The stall owner hears about it; the vendor's user id is the notification target.
-    const vendor = await this.prisma.vendor.findUnique({
-      where: { id: product.store.vendorId },
-      select: { userId: true },
+    // The desk answers for the stall: the ask lands on the city's board at once.
+    await this.realtime.emit(room.operator(product.store.cityId), WS_EVENT.OPERATOR_REQUEST, {
+      kind: 'haggle',
+      id: row.id,
+      storeId: row.storeId,
+      cityId: product.store.cityId,
     });
-    if (vendor !== null) {
-      const name = (product.name as Record<string, string>)['ru'] ?? '';
-      await this.queue.enqueue(QUEUE.NOTIFICATIONS, JOB.SEND_NOTIFICATION, {
-        tenantId: row.tenantId,
-        userId: vendor.userId,
-        template: TEMPLATE.PROMO,
-        params: {
-          title: 'Просят скидку',
-          body: `${name}: ${input.askedPrice / 100} вместо ${product.price / 100} сум${input.message ? ` — «${input.message}»` : ''}`,
-        },
-        deepLink: `/stores/${product.storeId}`,
-        idempotencyKey: `notify:haggle:${row.id}`,
-      });
-    }
     return row;
   }
 
@@ -131,7 +119,18 @@ export class HaggleService extends BaseService {
     });
   }
 
-  /** What a stall has on the table. Vendors see their own stalls; the desk any. */
+  /** Every ask still waiting for an answer, across the stalls: the desk's queue, oldest first. */
+  async open(): Promise<HaggleRow[]> {
+    this.assertDesk();
+    return this.prisma.discountRequest.findMany({
+      where: { tenantId: this.tenantId(), status: 'PENDING', expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      include: INCLUDE,
+    });
+  }
+
+  /** What one stall has on the table, answered or not: the desk's view of that stall. */
   async forStore(storeId: string): Promise<HaggleRow[]> {
     await this.assertStoreAccess(storeId);
     return this.prisma.discountRequest.findMany({
@@ -219,15 +218,19 @@ export class HaggleService extends BaseService {
   private async assertStoreAccess(storeId: string): Promise<void> {
     const store = await this.prisma.store.findFirst({
       where: { id: storeId, tenantId: this.tenantId() },
-      select: { vendorId: true, tenantId: true },
+      select: { tenantId: true },
     });
     if (store === null) throw new NotFoundError('Store', storeId);
-    // The desk is whoever may read every order; a token without a vendorId is not that.
-    const staff = this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY);
-    this.authorize(
-      PERMISSION.STORE_WRITE,
-      staff ? undefined : { vendorId: store.vendorId, tenantId: store.tenantId },
-    );
+    // The lookup above is the tenant's: a stall of another tenant is already NotFound.
+    this.assertDesk();
+  }
+
+  /** The desk answers for every stall: it holds store:write, and is whoever may read every order. */
+  private assertDesk(): void {
+    this.authorize(PERMISSION.STORE_WRITE);
+    if (!this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY)) {
+      throw new ForbiddenError('Requests to a stall are answered by the desk');
+    }
   }
 
   private callerCustomerId(): string {

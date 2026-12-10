@@ -14,7 +14,6 @@ export interface ResourceRef {
   userId?: string;
   customerId?: string;
   courierId?: string;
-  vendorId?: string;
 }
 
 /** True when this user is one of the parties on the record. */
@@ -22,8 +21,7 @@ export function owns(user: AuthenticatedUser, resource: ResourceRef): boolean {
   return (
     (resource.userId !== undefined && resource.userId === user.id) ||
     (resource.customerId !== undefined && resource.customerId === user.customerId) ||
-    (resource.courierId !== undefined && resource.courierId === user.courierId) ||
-    (resource.vendorId !== undefined && resource.vendorId === user.vendorId)
+    (resource.courierId !== undefined && resource.courierId === user.courierId)
   );
 }
 

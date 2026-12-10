@@ -519,11 +519,16 @@ export class OrdersService extends BaseService {
     });
   }
 
+  /**
+   * The desk takes the order: it has called the stall (or knows the counter) and the goods will be
+   * there. Or, with the tenant's auto-confirm on, a cash order confirms itself.
+   */
   async confirm(orderId: string, automatic = false): Promise<OrderWithRelations> {
+    if (!automatic) await this.assertDesk(orderId);
     const order = await this.changeStatus(
       orderId,
       ORDER_STATUS.CONFIRMED,
-      automatic ? 'system' : await this.actorFor(orderId),
+      automatic ? 'system' : 'staff',
     );
 
     await this.publish(
@@ -543,16 +548,14 @@ export class OrdersService extends BaseService {
   }
 
   /**
-   * Who is asking to move this order, as the state machine knows them: the desk, or the vendor of
-   * the stall it was placed with. Anybody else — another stall's vendor included — is refused, so
-   * holding `order:update` is never enough on its own.
+   * Orders are run by the desk (operators, admins): confirming, declining and every override. So
+   * holding `order:update` is never enough on its own — the caller must be the desk of this tenant.
    */
-  private async actorFor(orderId: string): Promise<'staff' | 'store'> {
+  private async assertDesk(orderId: string): Promise<void> {
     const order = await this.getOrThrow(orderId);
-    const standing = standingOn(this.currentUser(), order);
-    if (standing.staff) return 'staff';
-    if (standing.store) return 'store';
-    throw new ForbiddenError('Not an order of your stall');
+    if (!standingOn(this.currentUser(), order).staff) {
+      throw new ForbiddenError('Orders are confirmed by the desk');
+    }
   }
 
   /** The operator override behind `PATCH /orders/:id/status`: any legal move, the desk only. */
@@ -666,16 +669,10 @@ export class OrdersService extends BaseService {
     const standing = standingOn(this.currentUser(), order);
 
     // The permission says the role may cancel; the standing says this order is theirs to cancel —
-    // its customer, its stall's vendor, or the desk.
+    // its customer, or the desk (which also declines for a stall that cannot gather the goods).
     this.authorize(PERMISSION.ORDER_CANCEL);
-    const actor: Actor = standing.customer
-      ? 'customer'
-      : standing.staff
-        ? 'staff'
-        : standing.store
-          ? 'store'
-          : 'system';
-    if (actor === 'system') throw new ForbiddenError('Not your order');
+    if (!standing.customer && !standing.staff) throw new ForbiddenError('Not your order');
+    const actor: Actor = standing.customer ? 'customer' : 'staff';
 
     const updated = await this.changeStatus(orderId, ORDER_STATUS.CANCELLED, actor, reason);
 
@@ -687,7 +684,7 @@ export class OrdersService extends BaseService {
         storeId: order.storeId,
         cityId: order.addressCityId,
         reason,
-        cancelledBy: actor === 'customer' ? 'customer' : actor === 'store' ? 'store' : 'staff',
+        cancelledBy: actor === 'customer' ? 'customer' : 'staff',
         // Anything already paid online has to come back.
         refundable: order.paymentStatus === 'CAPTURED' || order.paymentStatus === 'AUTHORIZED',
       }),
@@ -791,8 +788,7 @@ export class OrdersService extends BaseService {
   // ------------------------------------------------------------------ chat
 
   /**
-   * The thread is the customer's, the courier's carrying the order and the desk's. A stall that
-   * only gathers the goods can read the order, not the conversation at the customer's door.
+   * The thread is the customer's, the courier's carrying the order and the desk's.
    */
   private async chatParty(
     orderId: string,
@@ -945,12 +941,11 @@ export class OrdersService extends BaseService {
     return order;
   }
 
-  /** Who may see this order without staff rights: the customer, the courier, the stall's vendor. */
+  /** Who may see this order without staff rights: the customer and the courier carrying it. */
   private partiesOf(order: OrderWithRelations) {
     return {
       tenantId: order.tenantId,
       customerId: order.customerId,
-      vendorId: order.store.vendorId,
       ...(order.courierId !== null ? { courierId: order.courierId } : {}),
     };
   }
@@ -965,14 +960,10 @@ export class OrdersService extends BaseService {
 
     const scoped: OrderListFilters = { ...filters };
     if (!user.permissions.includes(PERMISSION.ORDER_READ_ANY)) {
-      // The seller app asks for its stalls' orders: an account that is also somebody's customer
-      // (the owner ordering for themselves) still sees the stall's orders there. Everyone else —
-      // the customer app included, even with a storeId — gets what their own identity owns.
-      if (filters.as === 'store' && user.vendorId !== undefined) {
-        scoped.vendorId = user.vendorId;
-      } else if (user.customerId !== undefined) scoped.customerId = user.customerId;
+      // Everyone but the desk — the customer app included, even with a storeId — gets what their
+      // own identity owns.
+      if (user.customerId !== undefined) scoped.customerId = user.customerId;
       else if (user.courierId !== undefined) scoped.courierId = user.courierId;
-      else if (user.vendorId !== undefined) scoped.vendorId = user.vendorId;
       else throw new ForbiddenError('No orders visible to this account');
     }
 
@@ -982,7 +973,7 @@ export class OrdersService extends BaseService {
   /** Repeat order: same store, same items, priced fresh at today's rates. */
   async repeat(orderId: string, addressId?: string): Promise<OrderWithRelations> {
     const previous = await this.get(orderId);
-    // The stall that gathered it and the courier that carried it may read the order, not reorder it:
+    // The desk and the courier that carried it may read the order, not reorder it:
     // a repeat is the customer's own basket again, at their own door.
     if (!standingOn(this.currentUser(), previous).customer) {
       throw new ForbiddenError('Only the customer repeats an order');

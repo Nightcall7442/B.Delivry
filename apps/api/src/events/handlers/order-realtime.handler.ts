@@ -1,7 +1,7 @@
 /**
  * Order/Delivery events → websocket rooms.
  */
-import { PAYMENT_STATUS, type PaymentStatus } from '@bazar/constants';
+import { ORDER_STATUS, PAYMENT_STATUS, type PaymentStatus } from '@bazar/constants';
 import { WS_EVENT } from '@bazar/types';
 import { money } from '../../common/dto/index.js';
 import type { RealtimePublisher } from '../../infrastructure/redis/realtime-events.js';
@@ -64,13 +64,17 @@ export function registerOrderRealtimeHandlers(events: EventBus, realtime: Realti
     );
   });
 
+  // A new order waits for the desk to confirm it with the stall: it lands on the board at once,
+  // not at the next poll.
   events.on(ORDER_EVENT.CREATED, async (event) => {
-    const { orderId, number, storeId, itemCount } = event.payload;
-    // The stall needs to start gathering goods before a courier shows up.
-    await realtime.emit(room.store(storeId), WS_EVENT.STORE_NEW_ORDER, {
+    const { orderId, number, cityId } = event.payload;
+    await realtime.emit(room.operator(cityId), WS_EVENT.OPERATOR_ORDER_UPSERT, {
       orderId,
       number,
-      itemCount,
+      status: ORDER_STATUS.PENDING,
+      previousStatus: null,
+      at: event.at.toISOString(),
+      cityId,
     });
   });
 

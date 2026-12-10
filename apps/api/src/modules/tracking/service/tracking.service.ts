@@ -3,10 +3,8 @@
  */
 import {
   DELIVERY_TIMEOUTS,
-  ORDER_STATUS,
   PERMISSION,
   isTerminalOrderStatus,
-  type OrderStatus,
   type VehicleType,
 } from '@bazar/constants';
 import { WS_EVENT } from '@bazar/types';
@@ -15,7 +13,7 @@ import { ForbiddenError, NotFoundError } from '../../../common/errors/domain.err
 import type { RealtimePublisher } from '../../../infrastructure/redis/realtime-events.js';
 import { room } from '../../../websocket/rooms.js';
 import type { DeliveryService } from '../../delivery/service/delivery.service.js';
-import { isStallOnlyView, standingOn } from '../../orders/domain/order-party.js';
+import { standingOn } from '../../orders/domain/order-party.js';
 import type { OrdersService } from '../../orders/service/orders.service.js';
 import { RouteEtaCalculator, type EtaCalculator } from '../domain/eta.calculator.js';
 import type { TrackingRepository } from '../repository/tracking.repository.js';
@@ -103,10 +101,7 @@ export class TrackingService extends BaseService {
   /** The live screen a customer watches while waiting. */
   async trackOrder(orderId: string): Promise<TrackingView> {
     const order = await this.orders.get(orderId);
-    const view = await this.fullView(order, await this.delivery.findByOrder(orderId));
-    // The stall sees the courier come to its counter; where the customer lives, and the road
-    // there, are not its business (and the courier's dot past the counter would give them away).
-    return isStallOnlyView(this.currentUser(), order) ? stallView(view) : view;
+    return this.fullView(order, await this.delivery.findByOrder(orderId));
   }
 
   private async fullView(
@@ -224,9 +219,6 @@ export class TrackingService extends BaseService {
     if (filters.orderId !== undefined) {
       // The orders service refuses an order that is not the caller's (and another tenant's).
       const order = await this.orders.get(filters.orderId);
-      if (isStallOnlyView(user, order)) {
-        throw new ForbiddenError('No trace of this order for the stall');
-      }
       // The carrying courier sees its own trace of the order, not a previous courier's.
       const standing = standingOn(user, order);
       if (!standing.staff && !standing.customer) {
@@ -309,31 +301,6 @@ export function normalizePing(ping: LocationPing, now: Date): LocationPing | nul
       typeof ping.orderId === 'string' && ping.orderId.length > 0 && ping.orderId.length <= 64
         ? ping.orderId
         : undefined,
-  };
-}
-
-/** While the courier is on the way to, or at, the counter: the stall may watch them arrive. */
-const STALL_WATCHES_COURIER: ReadonlySet<OrderStatus> = new Set([
-  ORDER_STATUS.COURIER_ASSIGNED,
-  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
-  ORDER_STATUS.PICKING_UP,
-]);
-
-/**
- * The tracking screen as the stall may see it: the courier and where the goods are collected, but
- * not the customer's door, the road to it, or the clock of the drive there.
- */
-export function stallView(view: TrackingView): TrackingView {
-  const watching = STALL_WATCHES_COURIER.has(view.status);
-  return {
-    ...view,
-    courierPoint: watching ? view.courierPoint : null,
-    courierUpdatedAt: watching ? view.courierUpdatedAt : null,
-    dropoffPoint: null,
-    etaAt: null,
-    etaSeconds: null,
-    distanceMeters: null,
-    routeGeometry: null,
   };
 }
 

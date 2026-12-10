@@ -5,7 +5,7 @@
  * GET /payments narrowed to "own" only when the token happened to carry a customerId, so a vendor
  * token without a customer profile read every payment of the tenant. Whose payment it is now
  * decides who may pay and who may read; provider callbacks (no user) and the desk keep settling
- * for other people.
+ * for other people. A stall's promotion is the desk's to buy: vendors do not work in the system.
  *
  * Real roles and the real can(); the repository, Prisma and the provider are fakes.
  */
@@ -50,11 +50,7 @@ const ctx = (user: AuthenticatedUser | null): RequestContext => ({
   startedAt: new Date(),
 });
 
-const as = (
-  name: string,
-  roles: Role[],
-  ids: { customerId?: string; vendorId?: string; courierId?: string } = {},
-) =>
+const as = (name: string, roles: Role[], ids: { customerId?: string; courierId?: string } = {}) =>
   ctx({
     id: `user-${name}`,
     tenantId: TENANT,
@@ -68,9 +64,8 @@ const as = (
 const asCustomer = as('cust-1', [ROLE.CUSTOMER], { customerId: 'cust-1' });
 const asOtherCustomer = as('cust-2', [ROLE.CUSTOMER], { customerId: 'cust-2' });
 const asCustomerNoId = as('cust-none', [ROLE.CUSTOMER]);
-const asStallVendor = as('vendor-stall', [ROLE.VENDOR], { vendorId: 'vendor-stall' });
-const asOtherVendor = as('vendor-other', [ROLE.VENDOR], { vendorId: 'vendor-other' });
-const asVendorNoId = as('vendor-none', [ROLE.VENDOR]);
+/** The stall's own vendor: the role grants nothing, and no vendor profile rides on a token. */
+const asStallVendor = as('vendor-stall', [ROLE.VENDOR]);
 const asCourier = as('courier-1', [ROLE.COURIER], { courierId: 'courier-1' });
 const asAdmin = as('admin', [ROLE.ADMIN]);
 const asOperator = as('operator', [ROLE.OPERATOR]);
@@ -256,8 +251,8 @@ function world(opts: { status?: string; vendorProfile?: boolean } = {}) {
     },
   };
 
-  // OrdersService.get authorizes `order:read` with the order's parties — its customer, the stall's
-  // vendor, its courier — and staff through `order:read_any`; a callback or job sees every order.
+  // OrdersService.get authorizes `order:read` with the order's parties — its customer, its
+  // courier — and staff through `order:read_any`; a callback or job sees every order.
   const orders = {
     async get(id: string) {
       if (id !== order.id) throw new NotFoundError('Order', id);
@@ -268,7 +263,6 @@ function world(opts: { status?: string; vendorProfile?: boolean } = {}) {
           can(context.user, PERMISSION.ORDER_READ, {
             tenantId: order.tenantId,
             customerId: order.customerId,
-            vendorId: order.store.vendorId,
             courierId: order.courierId,
           });
         if (!allowed) throw new ForbiddenError(`Missing permission: ${PERMISSION.ORDER_READ}`);
@@ -380,8 +374,6 @@ describe('paying for an order', () => {
     ['the vendor of the stall', asStallVendor],
     ['the courier of the order', asCourier],
     ['another customer', asOtherCustomer],
-    ['another stall’s vendor', asOtherVendor],
-    ['a vendor token without a vendorId', asVendorNoId],
     ['a customer token without a customerId', asCustomerNoId],
   ];
 
@@ -587,39 +579,37 @@ describe('a tip', () => {
 describe('a stall promotion', () => {
   const subject = `promo:store-1:${DAY}`;
 
-  it('is bought by the vendor of that stall, who gets a payer profile on the first purchase', async () => {
-    const w = world();
-    const opened = await runWithContext(asStallVendor, () =>
-      w.svc.create({ subject, method: ONLINE }),
-    );
-    expect(opened).toMatchObject({
-      purpose: 'PROMO',
-      customerId: 'cust-user-vendor-stall',
-      amount: PROMOTION.PRICE_MINOR,
-    });
-    expect(w.madeProfiles).toEqual(['user-vendor-stall']);
+  it.each(DESK)(
+    'is bought for the stall by %s, giving its vendor a payer profile on the first purchase',
+    async (_, who) => {
+      const w = world();
+      const opened = await runWithContext(who, () => w.svc.create({ subject, method: ONLINE }));
+      expect(opened).toMatchObject({
+        purpose: 'PROMO',
+        customerId: 'cust-user-vendor-stall',
+        amount: PROMOTION.PRICE_MINOR,
+      });
+      expect(w.madeProfiles).toEqual(['user-vendor-stall']);
 
-    // The next purchase finds the profile instead of making another.
-    const again = world({ vendorProfile: true });
-    await runWithContext(asStallVendor, () => again.svc.create({ subject, method: ONLINE }));
-    expect(again.madeProfiles).toEqual([]);
-  });
+      // The next purchase finds the profile instead of making another.
+      const again = world({ vendorProfile: true });
+      const next = await runWithContext(who, () => again.svc.create({ subject, method: ONLINE }));
+      expect(next).toMatchObject({ purpose: 'PROMO', customerId: 'cust-vendor-stall' });
+      expect(again.madeProfiles).toEqual([]);
+    },
+  );
 
-  it('is paid from the vendor’s own balance', async () => {
+  it.each(DESK)('is not paid by %s out of the vendor’s wallet', async (_, who) => {
     const w = world({ vendorProfile: true });
     w.fund('user-vendor-stall', WALLET);
-    const paid = await runWithContext(asStallVendor, () =>
-      w.svc.create({ subject, method: BALANCE }),
-    );
-    expect(paid.status).toBe('CAPTURED');
-    expect(w.debits()).toEqual([
-      { userId: 'user-vendor-stall', type: 'PAYMENT', amount: -PROMOTION.PRICE_MINOR },
-    ]);
+    await expect(
+      runWithContext(who, () => w.svc.create({ subject, method: BALANCE })),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expectUntouched(w, { 'user-vendor-stall': WALLET });
   });
 
   const STRANGERS: Who[] = [
-    ['another stall’s vendor', asOtherVendor],
-    ['a vendor token without a vendorId', asVendorNoId],
+    ['the vendor of the stall', asStallVendor],
     ['a customer', asCustomer],
     ['a courier', asCourier],
   ];
@@ -636,7 +626,7 @@ describe('a stall promotion', () => {
         expectUntouched(known, { 'user-vendor-stall': WALLET });
         expect(known.madeProfiles).toEqual([]);
 
-        // A vendor who has never bought one has no profile yet: a stranger must not make it.
+        // A vendor who has never had one bought has no profile yet: nobody but the desk makes it.
         const fresh = world();
         await expect(
           runWithContext(who, () => fresh.svc.create({ subject, method })),
@@ -644,21 +634,6 @@ describe('a stall promotion', () => {
         expectUntouched(fresh);
         expect(fresh.madeProfiles).toEqual([]);
       }
-    },
-  );
-
-  it.each(DESK)(
-    'is bought for a vendor by %s only once the vendor has a profile',
-    async (_, who) => {
-      const known = world({ vendorProfile: true });
-      const opened = await runWithContext(who, () => known.svc.create({ subject, method: ONLINE }));
-      expect(opened).toMatchObject({ purpose: 'PROMO', customerId: 'cust-vendor-stall' });
-
-      const fresh = world();
-      await expect(
-        runWithContext(who, () => fresh.svc.create({ subject, method: ONLINE })),
-      ).rejects.toBeInstanceOf(NotFoundError);
-      expect(fresh.madeProfiles).toEqual([]);
     },
   );
 
@@ -694,10 +669,9 @@ describe('reading the list of payments', () => {
     expect(w.listed).toEqual([{ orderId: 'o1', customerId: 'cust-1' }, { customerId: 'cust-1' }]);
   });
 
-  it('is a vendor’s own too, once a purchase has given them a customer profile', async () => {
+  it('is a vendor’s own too when they also shop: as the customer they are, nothing more', async () => {
     const w = world();
-    const vendor = as('vendor-stall', [ROLE.VENDOR], {
-      vendorId: 'vendor-stall',
+    const vendor = as('vendor-stall', [ROLE.VENDOR, ROLE.CUSTOMER], {
       customerId: 'cust-vendor-stall',
     });
     await list(w, vendor, { customerId: 'cust-1' });
@@ -705,7 +679,6 @@ describe('reading the list of payments', () => {
   });
 
   const NOT_THEIRS: Who[] = [
-    ['a vendor token without a customer profile', asVendorNoId],
     ['a stall vendor without a customer profile', asStallVendor],
     ['a customer token without a customerId', asCustomerNoId],
     ['a courier', asCourier],

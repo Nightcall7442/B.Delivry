@@ -128,8 +128,9 @@ export class PaymentsService extends BaseService {
         refundable: true,
       };
     }
-    // A vendor buying a week on top of the home list: the payer is the vendor's
-    // user, given a customer profile on the spot so the wallet and provider paths work.
+    // A week on top of the home list for a stall, bought by the desk on the vendor's behalf: the
+    // payer is the vendor's user, given a customer profile on the spot so the wallet and provider
+    // paths work.
     if (kind === 'promo' && rest.length === 2) {
       const [storeId, period] = rest as [string, string];
       const store = await this.prisma.store.findFirst({
@@ -137,19 +138,15 @@ export class PaymentsService extends BaseService {
         select: { tenantId: true, vendorId: true, vendor: { select: { userId: true } } },
       });
       if (store === null) throw new NotFoundError('Store', storeId);
-      // A lookup makes profiles for nobody but the vendor who is paying: a provider callback or the
-      // desk only finds the one that purchase already created.
+      // Only the desk starting the purchase makes the profile: a provider callback only finds the
+      // one that purchase already created.
       const caller = this.payer();
-      const vendorPays =
-        caller !== null &&
-        caller.vendorId !== undefined &&
-        caller.vendorId === store.vendorId &&
-        caller.id === store.vendor.userId;
-      const customer = vendorPays
+      const deskBuys = caller !== null && isStaff(caller);
+      const customer = deskBuys
         ? await this.prisma.customer.upsert({
-            where: { userId: caller.id },
+            where: { userId: store.vendor.userId },
             update: {},
-            create: { tenantId: store.tenantId, userId: caller.id },
+            create: { tenantId: store.tenantId, userId: store.vendor.userId },
             select: { id: true },
           })
         : await this.prisma.customer.findUnique({
@@ -818,19 +815,19 @@ export class PaymentsService extends BaseService {
   }
 
   /**
-   * Everything `resolvePayable` can name is reachable from POST /payments, and the order's vendor and
-   * courier may read an order — being a party to a thing is not being its payer. The platform itself
-   * (callbacks, jobs) and the desk settle for other people; everyone else pays only their own, and
-   * a missing id on the token is never the desk's.
+   * Everything `resolvePayable` can name is reachable from POST /payments, and the order's courier
+   * may read an order — being a party to a thing is not being its payer. The platform itself
+   * (callbacks, jobs) and the desk settle for other people (a stall's promotion is always the
+   * desk's); everyone else pays only their own, and a missing id on the token is never the desk's.
    */
   private assertPayer(payable: Payable): void {
     if (this.context().system === true) return;
     const user = this.currentUser();
     if (isStaff(user)) return;
     const own =
-      payable.purpose === PAYMENT_PURPOSE.PROMO
-        ? payable.vendorId !== undefined && payable.vendorId === user.vendorId
-        : user.customerId !== undefined && user.customerId === payable.customerId;
+      payable.purpose !== PAYMENT_PURPOSE.PROMO &&
+      user.customerId !== undefined &&
+      user.customerId === payable.customerId;
     if (!own) throw new ForbiddenError('Only the payer can pay for this');
   }
 

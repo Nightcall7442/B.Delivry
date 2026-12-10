@@ -11,7 +11,6 @@ export interface AccessTokenPayload {
   sessionId: string;
   /** Actor ids, so "own resource" checks work without a lookup. */
   courierId?: string;
-  vendorId?: string;
   customerId?: string;
   /** Issued-at / expiry, seconds since epoch (set by the signer). */
   iat?: number;

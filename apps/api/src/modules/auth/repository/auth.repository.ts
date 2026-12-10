@@ -21,7 +21,6 @@ const USER_SELECT = {
   // The status flags ride along because a profile the desk has shut must not reach the token.
   customer: { select: { id: true, blockedAt: true } },
   courier: { select: { id: true, status: true, verifiedAt: true } },
-  vendor: { select: { id: true, status: true } },
 } satisfies Prisma.UserSelect;
 
 type UserRow = Prisma.UserGetPayload<{ select: typeof USER_SELECT }>;
@@ -34,9 +33,9 @@ export class AuthRepository extends BaseRepository {
     });
 
     // Every sign-in (code, password, Telegram, refresh) builds its token from this one place, so a
-    // blocked customer, a suspended or unverified courier and a suspended or rejected vendor are
-    // left without that profile id wherever they come in.
-    const { customerId, courierId, vendorId } = activeProfileIds(row);
+    // blocked customer and a suspended or unverified courier are left without that profile id wherever
+    // they come in.
+    const { customerId, courierId } = activeProfileIds(row);
 
     return {
       id: row.id,
@@ -50,7 +49,6 @@ export class AuthRepository extends BaseRepository {
       roles: row.roles.map((entry) => entry.role as Role),
       customerId,
       courierId,
-      vendorId,
       extraPermissions: extra.map((entry) => entry.permission),
     };
   }

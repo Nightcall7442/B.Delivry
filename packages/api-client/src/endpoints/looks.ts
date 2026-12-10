@@ -11,6 +11,8 @@ export const looksApi = (http: Http) => ({
     http.request<ProductLookDto[]>('GET', '/looks/mine', {
       query: productId === undefined ? {} : { productId },
     }),
+  /** The desk's queue: every photo still waiting, across the stalls, oldest first. */
+  open: () => http.request<ProductLookDto[]>('GET', '/looks/open'),
   forStore: (storeId: string) =>
     http.request<ProductLookDto[]>('GET', '/looks', { query: { storeId } }),
   answer: (id: string, body: AnswerLookDto) =>

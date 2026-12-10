@@ -154,11 +154,6 @@ const CATALOG: Catalog = {
     ru: { title: 'Выплата', body: '{amount} {currency} зачислено на ваш счёт.' },
     en: { title: 'Payout', body: '{amount} {currency} has been credited to your account.' },
   },
-  [TEMPLATE.STORE_NEW_ORDER]: {
-    uz: { title: 'Yangi buyurtma', body: '{orderNumber}: {itemCount} ta mahsulot.' },
-    ru: { title: 'Новый заказ', body: '{orderNumber}: {itemCount} позиций.' },
-    en: { title: 'New order', body: '{orderNumber}: {itemCount} items.' },
-  },
   [TEMPLATE.SUPPORT_REPLY]: {
     uz: { title: 'Qo‘llab-quvvatlash javobi', body: '{ticketNumber} murojaatingizga javob keldi.' },
     ru: { title: 'Ответ поддержки', body: 'По обращению {ticketNumber} получен ответ.' },

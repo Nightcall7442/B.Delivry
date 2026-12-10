@@ -3,7 +3,7 @@
  * read any courier's or any order's GPS trace (where a person went, door to door), and the table has
  * no tenant column, so a desk could read another tenant's traces by id. A trace now follows whose it
  * is: the desk reads its tenant's, a courier its own, an order's only whoever may read that order,
- * and the stall none (the trace ends at the customer's door).
+ * and the stall's vendor none (they are no party to the order).
  *
  * Real roles, real can(), real standingOn(); the orders service and the database are fakes.
  */
@@ -36,23 +36,19 @@ const as = (roles: Role[], ids: Record<string, string> = {}) =>
 const courierA = as([ROLE.COURIER], { courierId: 'courier-a' });
 const courierB = as([ROLE.COURIER], { courierId: 'courier-b' });
 const customer = as([ROLE.CUSTOMER], { customerId: 'cust-1' });
-const stallVendor = as([ROLE.VENDOR], { vendorId: 'vendor-stall' });
+const stallVendor = as([ROLE.VENDOR]);
 /** A vendor who also holds a courier profile, so `delivery:read` does not stop them at the door. */
-const stallVendorWhoCouriers = as([ROLE.VENDOR, ROLE.COURIER], {
-  vendorId: 'vendor-stall',
-  courierId: 'courier-v',
-});
+const stallVendorWhoCouriers = as([ROLE.VENDOR, ROLE.COURIER], { courierId: 'courier-v' });
 const desk = as([ROLE.OPERATOR]);
 const admin = as([ROLE.ADMIN]);
 
-/** Carried by courier-a, placed by cust-1 with the stall of vendor-stall. */
+/** Carried by courier-a, placed by cust-1. */
 const ORDER = {
   id: 'o1',
   tenantId: TENANT,
   status: 'IN_DELIVERY',
   customerId: 'cust-1',
   courierId: 'courier-a',
-  store: { vendorId: 'vendor-stall' },
 };
 
 function build() {
@@ -72,7 +68,6 @@ function build() {
         const allowed = can(user, PERMISSION.ORDER_READ, {
           tenantId: ORDER.tenantId,
           customerId: ORDER.customerId,
-          vendorId: ORDER.store.vendorId,
           courierId: ORDER.courierId,
         });
         if (!allowed) throw new ForbiddenError('Missing permission: order:read');

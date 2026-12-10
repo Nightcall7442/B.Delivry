@@ -74,8 +74,6 @@ export type RoomOwnership = (id: string, user: AuthenticatedUser) => Promise<boo
 export interface RoomGuards {
   /** The customer of the order, the courier carrying it, or the desk of its tenant. */
   ownsOrder: RoomOwnership;
-  /** A vendor's own stall (tenant and vendor both match). */
-  ownsStore: RoomOwnership;
   /** A store of the user's own tenant, for the desk. */
   storeInTenant: RoomOwnership;
   /** A city the user's own tenant operates in, for the desk. */
@@ -98,7 +96,6 @@ export async function canJoinRoom(
   user: AuthenticatedUser,
   room: string,
   ownsOrder: (orderId: string, user: AuthenticatedUser) => Promise<boolean>,
-  ownsStore: (storeId: string, user: AuthenticatedUser) => Promise<boolean>,
 ): Promise<boolean> {
   const parsed = parseRoom(room);
   if (parsed === null) return false;
@@ -113,9 +110,8 @@ export async function canJoinRoom(
     case 'order':
       return ownsOrder(parsed.id, user);
     case 'store':
-      // A stall hears the new orders of its own store only; the desk hears every store.
-      if (can(user, PERMISSION.ORDER_READ_ANY)) return true;
-      return user.vendorId !== undefined && ownsStore(parsed.id, user);
+      // A stall's new orders, haggles and photo requests: the desk runs every stall.
+      return can(user, PERMISSION.ORDER_READ_ANY);
     case 'operator':
       return can(user, PERMISSION.ORDER_READ_ANY);
     default:
@@ -153,6 +149,6 @@ export async function mayJoinRoom(
   room: string,
   guards: RoomGuards,
 ): Promise<boolean> {
-  if (!(await canJoinRoom(user, room, guards.ownsOrder, guards.ownsStore))) return false;
+  if (!(await canJoinRoom(user, room, guards.ownsOrder))) return false;
   return roomInTenant(user, room, guards);
 }

@@ -61,7 +61,6 @@ export class TokenService {
       sessionId,
       ...(user.customerId !== null ? { customerId: user.customerId } : {}),
       ...(user.courierId !== null ? { courierId: user.courierId } : {}),
-      ...(user.vendorId !== null ? { vendorId: user.vendorId } : {}),
     };
 
     return new SignJWT(payload as unknown as JWTPayload)
@@ -127,7 +126,6 @@ export class TokenService {
       locale: DEFAULT_LOCALE,
       ...(payload.customerId !== undefined ? { customerId: payload.customerId } : {}),
       ...(payload.courierId !== undefined ? { courierId: payload.courierId } : {}),
-      ...(payload.vendorId !== undefined ? { vendorId: payload.vendorId } : {}),
     };
   }
 
@@ -221,7 +219,6 @@ export class TokenService {
       phone: user.phone,
       ...(user.customerId !== null ? { customerId: user.customerId } : {}),
       ...(user.courierId !== null ? { courierId: user.courierId } : {}),
-      ...(user.vendorId !== null ? { vendorId: user.vendorId } : {}),
     };
   }
 }

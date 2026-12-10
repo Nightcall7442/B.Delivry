@@ -1,13 +1,15 @@
 /**
- * «Покажите товар»: a customer asks a stall for a live photo of a good, the stall answers with one.
- * Asking twice for one good is one ask; three waiting at once is the most; only the stall's own
- * people answer, once; the customer hears with the photo in the push; and the good shows the photo
- * to anyone while it is fresh, never for a stall the public may not see.
+ * «Покажите товар»: a customer asks a stall for a live photo of a good; the desk gets it from the
+ * stall and answers with it. The ask lands on the city's desk board at once; asking twice for one
+ * good is one ask; three waiting at once is the most; only the desk answers, once — the stall's
+ * vendor does not work in the system; the customer hears with the photo in the push; and the good
+ * shows the photo to anyone while it is fresh, never for a stall the public may not see.
  *
  * Real LooksService over an in-memory Prisma.
  */
 import { effectivePermissions } from '@bazar/auth';
 import { LOOK } from '@bazar/constants';
+import { WS_EVENT } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
@@ -27,18 +29,20 @@ const asCustomer = (customerId: string) =>
       customerId,
     },
   }) as never;
-const asVendor = (vendorId: string) =>
+const as = (role: 'VENDOR' | 'OPERATOR' | 'ADMIN') =>
   ({
     ...base,
     system: undefined,
     user: {
-      id: `user-${vendorId}`,
+      id: `user-${role}`,
       tenantId: 't1',
-      roles: ['VENDOR'],
-      permissions: effectivePermissions(['VENDOR'] as never),
-      vendorId,
+      roles: [role],
+      permissions: effectivePermissions([role] as never),
     },
   }) as never;
+/** The vendor the stall pays out to: holds the role, runs nothing. */
+const asVendor = as('VENDOR');
+const asOperator = as('OPERATOR');
 
 interface Row {
   id: string;
@@ -55,11 +59,11 @@ interface Row {
 
 /** Products: the melon at Dilshod's live stall, the grapes at a stall in review. */
 const PRODUCTS = [
-  { id: 'melon', storeId: 'st1', name: { ru: 'Дыня' }, vendorId: 'v1', live: true },
-  { id: 'grapes', storeId: 'st2', name: { ru: 'Виноград' }, vendorId: 'v2', live: false },
-  { id: 'lamb', storeId: 'st1', name: { ru: 'Баранина' }, vendorId: 'v1', live: true },
-  { id: 'nuts', storeId: 'st1', name: { ru: 'Орехи' }, vendorId: 'v1', live: true },
-  { id: 'rice', storeId: 'st1', name: { ru: 'Рис' }, vendorId: 'v1', live: true },
+  { id: 'melon', storeId: 'st1', name: { ru: 'Дыня' }, cityId: 'tashkent', live: true },
+  { id: 'grapes', storeId: 'st2', name: { ru: 'Виноград' }, cityId: 'tashkent', live: false },
+  { id: 'lamb', storeId: 'st1', name: { ru: 'Баранина' }, cityId: 'tashkent', live: true },
+  { id: 'nuts', storeId: 'st1', name: { ru: 'Орехи' }, cityId: 'tashkent', live: true },
+  { id: 'rice', storeId: 'st1', name: { ru: 'Рис' }, cityId: 'tashkent', live: true },
 ];
 
 const matches = (row: Row, where: Record<string, unknown>): boolean =>
@@ -75,6 +79,8 @@ const matches = (row: Row, where: Record<string, unknown>): boolean =>
 function world() {
   const rows: Row[] = [];
   const sent: Record<string, unknown>[] = [];
+  const emitted: { room: string; event: string; data: Record<string, unknown> }[] = [];
+  const listed: Record<string, unknown>[] = [];
   let next = 0;
   const withProduct = (row: Row) => ({
     ...row,
@@ -86,7 +92,7 @@ function world() {
         const product = PRODUCTS.find((p) => p.id === where['id']);
         // Both reads ask for a public stall: the purchasable window, or the visible one.
         if (product === undefined || !product.live) return null;
-        return { ...product, store: { vendorId: product.vendorId } };
+        return { ...product, store: { cityId: product.cityId } };
       },
     },
     productLook: {
@@ -126,21 +132,17 @@ function world() {
         return { count: hit.length };
       },
       async findMany({ where }: { where: Record<string, unknown> }) {
+        listed.push(where);
         return rows
           .filter((each) => matches(each, where))
           .sort((a, b) => (b.answeredAt?.getTime() ?? 0) - (a.answeredAt?.getTime() ?? 0))
           .map(withProduct);
       },
     },
-    vendor: {
-      async findUnique({ where }: { where: { id: string } }) {
-        return { userId: `user-${where.id}` };
-      },
-    },
     store: {
       async findFirst({ where }: { where: { id: string } }) {
         const product = PRODUCTS.find((p) => p.storeId === where.id);
-        return product ? { vendorId: product.vendorId, tenantId: 't1' } : null;
+        return product ? { tenantId: 't1' } : null;
       },
     },
   };
@@ -151,15 +153,20 @@ function world() {
         sent.push(payload);
       },
     },
+    realtime: {
+      async emit(room: string, event: string, data: Record<string, unknown>) {
+        emitted.push({ room, event, data });
+      },
+    },
     logger,
     events: { async publish() {} },
   } as never);
-  return { service, rows, sent };
+  return { service, rows, sent, emitted, listed };
 }
 
 describe('asking a stall to show a good', () => {
-  it('reaches the stall’s owner, and asking again for the same good is the same ask', async () => {
-    const { service, rows, sent } = world();
+  it('lands on the city’s desk board, and asking again for the same good is the same ask', async () => {
+    const { service, rows, sent, emitted } = world();
     const first = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
     const again = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
     expect(again.id).toBe(first.id);
@@ -168,8 +175,15 @@ describe('asking a stall to show a good', () => {
       LOOK.ASK_TTL_MINUTES * 60_000,
       -3,
     );
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ userId: 'user-v1', deepLink: '/stores/st1' });
+    // No push to the stall's vendor: the desk hears it, once, on the city's board.
+    expect(sent).toHaveLength(0);
+    expect(emitted).toEqual([
+      {
+        room: 'operator:tashkent',
+        event: WS_EVENT.OPERATOR_REQUEST,
+        data: { kind: 'look', id: first.id, storeId: 'st1', cityId: 'tashkent' },
+      },
+    ]);
   });
 
   it('keeps at most three waiting for one customer', async () => {
@@ -194,15 +208,33 @@ describe('asking a stall to show a good', () => {
   });
 });
 
+describe('the desk’s queue of photos', () => {
+  it('lists the asks still waiting in the tenant, for the desk only', async () => {
+    const { service, listed } = world();
+    await runWithContext(asOperator, () => service.open());
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ tenantId: 't1', photoUrl: null });
+
+    for (const who of [asVendor, asCustomer('c1')]) {
+      await expect(runWithContext(who, () => service.open())).rejects.toThrow();
+    }
+    expect(listed).toHaveLength(1);
+  });
+});
+
 describe('the stall’s answer', () => {
-  it('is the stall’s own people’s, once, and the customer gets the photo in the push', async () => {
+  it('is the desk’s, once, and the customer gets the photo in the push', async () => {
     const { service, sent } = world();
     const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
 
+    // The stall's vendor does not answer from a phone any more: the desk does, for the stall.
     await expect(
-      runWithContext(asVendor('v2'), () => service.answer(look.id, 'https://cdn.example/a.jpg')),
+      runWithContext(asVendor, () => service.answer(look.id, 'https://cdn.example/a.jpg')),
     ).rejects.toThrow();
-    const answered = await runWithContext(asVendor('v1'), () =>
+    await expect(
+      runWithContext(asCustomer('c1'), () => service.answer(look.id, 'https://cdn.example/a.jpg')),
+    ).rejects.toThrow();
+    const answered = await runWithContext(asOperator, () =>
       service.answer(look.id, 'https://cdn.example/melon.jpg'),
     );
     expect(answered.photoUrl).toBe('https://cdn.example/melon.jpg');
@@ -211,16 +243,16 @@ describe('the stall’s answer', () => {
       imageUrl: 'https://cdn.example/melon.jpg',
       deepLink: '/product/melon',
     });
-    // A second phone at the stall: the first photo stands.
+    // A second operator on the same ask: the first photo stands.
     await expect(
-      runWithContext(asVendor('v1'), () => service.answer(look.id, 'https://cdn.example/b.jpg')),
+      runWithContext(asOperator, () => service.answer(look.id, 'https://cdn.example/b.jpg')),
     ).rejects.toThrow(/Already answered/);
   });
 
   it('shows on the good for anyone while it is fresh', async () => {
     const { service, rows } = world();
     const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
-    await runWithContext(asVendor('v1'), () =>
+    await runWithContext(asOperator, () =>
       service.answer(look.id, 'https://cdn.example/melon.jpg'),
     );
     const photos = await runWithContext(base, () => service.livePhotos('melon'));

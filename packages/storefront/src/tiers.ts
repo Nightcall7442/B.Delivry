@@ -1,7 +1,7 @@
 /**
  * Quantity prices: «от 10 кг — 16 000 сум/кг» for the café that buys by the sack, «3 шт за 10 000»
  * for the stall that wants the third melon gone. One rule for both, shared by the API (which
- * charges it), the clients (which show it) and Bazar Seller (which sets it): from a tier's
+ * charges it), the clients (which show it) and the desk (which sets it): from a tier's
  * quantity the whole line is priced at the tier's price per unit — the deepest tier reached, and
  * never above the list price (a sale that cut below a tier wins).
  */

@@ -68,16 +68,16 @@ describe('the list queries', () => {
     if (!result.success) expect(result.error.issues[0]?.path).toEqual(['availableOnly']);
   });
 
-  it('stores: mine=false and openNow=false are false, not the vendor’s own stalls', () => {
-    expect(storeListQuerySchema.parse({ mine: 'false', openNow: '0' })).toMatchObject({
-      mine: false,
+  it('stores: anyStatus=false and openNow=false are false, not every stall', () => {
+    expect(storeListQuerySchema.parse({ anyStatus: 'false', openNow: '0' })).toMatchObject({
+      anyStatus: false,
       openNow: false,
     });
-    expect(storeListQuerySchema.parse({ mine: 'true', openNow: '1' })).toMatchObject({
-      mine: true,
+    expect(storeListQuerySchema.parse({ anyStatus: 'true', openNow: '1' })).toMatchObject({
+      anyStatus: true,
       openNow: true,
     });
-    expect(storeListQuerySchema.safeParse({ mine: 'sure' }).success).toBe(false);
+    expect(storeListQuerySchema.safeParse({ anyStatus: 'sure' }).success).toBe(false);
   });
 
   it('orders: activeOnly=false lists the finished ones too', () => {

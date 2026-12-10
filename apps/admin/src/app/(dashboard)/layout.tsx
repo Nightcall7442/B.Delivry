@@ -9,6 +9,7 @@ import { formatUzPhone } from '@bazar/utils/phone';
 
 const NAV = [
   { href: '/orders', label: 'Заказы' },
+  { href: '/requests', label: 'Запросы' },
   { href: '/couriers', label: 'Курьеры' },
   { href: '/stores', label: 'Прилавки' },
   { href: '/vendors', label: 'Продавцы' },
@@ -18,16 +19,11 @@ const NAV = [
   { href: '/brand', label: 'Бренд' },
   { href: '/settings', label: 'Настройки' },
 ];
-/** The vendor cabinet: their orders and their stalls, nothing about couriers. */
-const VENDOR_NAV = [
-  { href: '/stores', label: 'Мои прилавки' },
-  { href: '/orders', label: 'Заказы' },
-];
 
 export default function DashboardLayout({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, ready, isStaff, isVendor, signOut } = useAuth();
+  const { user, ready, isStaff, signOut } = useAuth();
 
   useEffect(() => {
     if (ready && (!user || !isStaff)) router.replace('/login');
@@ -43,7 +39,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
   if (!ready || !user || !isStaff) return null;
 
-  const nav = (isVendor ? VENDOR_NAV : NAV).map((item) => (
+  const nav = NAV.map((item) => (
     <Link
       key={item.href}
       href={item.href}
@@ -95,9 +91,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
         <div className="font-display text-headline font-bold">
           Bazar<span style={{ color: 'var(--ochre)' }}>.</span>
         </div>
-        <div className="font-display mt-1 text-lead italic text-ink-muted">
-          {isVendor ? 'за прилавком' : 'диспетчерская'}
-        </div>
+        <div className="font-display mt-1 text-lead italic text-ink-muted">диспетчерская</div>
         <nav className="mt-7 flex flex-col gap-2">{nav}</nav>
         <div
           className="mt-auto pt-4"

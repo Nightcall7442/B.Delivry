@@ -18,7 +18,6 @@ export interface OrderParties {
   tenantId: string;
   customerId: string;
   courierId: string | null;
-  vendorId: string;
 }
 
 export class SupportRepository extends BaseRepository {
@@ -57,7 +56,6 @@ export class SupportRepository extends BaseRepository {
         tenantId: true,
         customerId: true,
         courierId: true,
-        store: { select: { vendorId: true } },
       },
     });
     if (order === null) return null;
@@ -65,7 +63,6 @@ export class SupportRepository extends BaseRepository {
       tenantId: order.tenantId,
       customerId: order.customerId,
       courierId: order.courierId,
-      vendorId: order.store.vendorId,
     };
   }
 

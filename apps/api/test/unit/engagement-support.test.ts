@@ -28,11 +28,7 @@ const ctx = (user: AuthenticatedUser | null): RequestContext => ({
   startedAt: new Date(),
 });
 
-const as = (
-  name: string,
-  roles: Role[],
-  ids: { customerId?: string; vendorId?: string; courierId?: string } = {},
-) =>
+const as = (name: string, roles: Role[], ids: { customerId?: string; courierId?: string } = {}) =>
   ctx({
     id: `user-${name}`,
     tenantId: TENANT,
@@ -45,8 +41,8 @@ const as = (
 
 const asCustomer = as('cust-1', [ROLE.CUSTOMER], { customerId: 'cust-1' });
 const asOtherCustomer = as('cust-2', [ROLE.CUSTOMER], { customerId: 'cust-2' });
-const asStallVendor = as('vendor-1', [ROLE.VENDOR], { vendorId: 'vendor-1' });
-const asOtherVendor = as('vendor-2', [ROLE.VENDOR], { vendorId: 'vendor-2' });
+/** The vendor the stall pays out to: holds the role, runs nothing — the desk speaks for the stall. */
+const asStallVendor = as('vendor-1', [ROLE.VENDOR]);
 const asCourier = as('courier-1', [ROLE.COURIER], { courierId: 'courier-1' });
 const asOtherCourier = as('courier-2', [ROLE.COURIER], { courierId: 'courier-2' });
 const asOperator = as('operator', [ROLE.OPERATOR]);
@@ -68,14 +64,8 @@ function world() {
   const sent: unknown[] = [];
   const staff = new Set(['user-operator', 'user-admin']);
   const orders = new Map([
-    [
-      'o1',
-      { tenantId: TENANT, customerId: 'cust-1', courierId: 'courier-1', vendorId: 'vendor-1' },
-    ],
-    [
-      'o-unassigned',
-      { tenantId: TENANT, customerId: 'cust-1', courierId: null, vendorId: 'vendor-1' },
-    ],
+    ['o1', { tenantId: TENANT, customerId: 'cust-1', courierId: 'courier-1' }],
+    ['o-unassigned', { tenantId: TENANT, customerId: 'cust-1', courierId: null }],
   ]);
 
   const repository = {
@@ -152,7 +142,6 @@ describe('opening a ticket about an order', () => {
   it.each([
     ['the order’s customer', asCustomer],
     ['its courier', asCourier],
-    ['the stall’s vendor', asStallVendor],
     ['an operator', asOperator],
     ['an admin', asAdmin],
   ] as [string, RequestContext][])('is allowed to %s', async (_, who) => {
@@ -163,7 +152,7 @@ describe('opening a ticket about an order', () => {
 
   it.each([
     ['another customer', asOtherCustomer],
-    ['another stall’s vendor', asOtherVendor],
+    ['the stall’s vendor', asStallVendor],
     ['another courier', asOtherCourier],
   ] as [string, RequestContext][])('is refused to %s, and nothing is stored', async (_, who) => {
     const w = world();
@@ -312,7 +301,6 @@ describe('the support tables', () => {
           tenantId: TENANT,
           customerId: 'c1',
           courierId: null,
-          store: { vendorId: 'v1' },
         }),
       },
       user: { count: record('user.count', opts.staff ?? 1) },
@@ -328,7 +316,7 @@ describe('the support tables', () => {
     const { repository, calls } = recording();
     await expect(
       runWithContext(asCustomer, () => repository.findOrderParties('o1')),
-    ).resolves.toEqual({ tenantId: TENANT, customerId: 'c1', courierId: null, vendorId: 'v1' });
+    ).resolves.toEqual({ tenantId: TENANT, customerId: 'c1', courierId: null });
     expect(calls[0]?.args['where']).toEqual({ id: 'o1', tenantId: TENANT });
   });
 

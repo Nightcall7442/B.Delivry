@@ -1,5 +1,5 @@
 /**
- * «Честная скидка». A seller types the sale price only; the struck-through price is the lowest the
+ * «Честная скидка». The desk types the sale price only (it keeps every stall's shelf); the struck-through price is the lowest the
  * good cost over the last week, read from the price history — so a price raised on Monday to be
  * «cut» on Tuesday shows no discount at all, and there is no «old price» to type: an edit may only
  * end a sale, and a spreadsheet's «old_price» goes through the same honest cut. A price raised to
@@ -42,7 +42,7 @@ const ctx = (user: AuthenticatedUser | null): RequestContext => ({
   startedAt: new Date(),
 });
 
-const as = (name: string, roles: Role[], ids: { vendorId?: string } = {}) =>
+const as = (name: string, roles: Role[]) =>
   ctx({
     id: `user-${name}`,
     tenantId: TENANT,
@@ -50,11 +50,11 @@ const as = (name: string, roles: Role[], ids: { vendorId?: string } = {}) =>
     permissions: effectivePermissions(roles),
     sessionId: 's1',
     locale: 'ru',
-    ...ids,
   });
 
-const owner = as('vendor-1', [ROLE.VENDOR], { vendorId: 'vendor-1' });
-const stranger = as('vendor-2', [ROLE.VENDOR], { vendorId: 'vendor-2' });
+/** The desk keeps every stall's shelf; the stall's own vendor runs nothing. */
+const desk = as('operator-1', [ROLE.OPERATOR]);
+const vendor = as('vendor-1', [ROLE.VENDOR]);
 
 const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
@@ -148,10 +148,10 @@ describe('starting a sale', () => {
       [1, 30_000_00],
     ]);
     await expect(
-      runWithContext(owner, () => service.startSale('p1', som(25_000))),
+      runWithContext(desk, () => service.startSale('p1', som(25_000))),
     ).rejects.toBeInstanceOf(ConflictError);
     // A real cut below the week's lowest is a sale, struck through at that lowest.
-    await runWithContext(owner, () => service.startSale('p1', som(18_000)));
+    await runWithContext(desk, () => service.startSale('p1', som(18_000)));
     expect(product).toMatchObject({ price: 18_000_00, oldPrice: 20_000_00 });
   });
 
@@ -160,20 +160,20 @@ describe('starting a sale', () => {
       [SALE.REFERENCE_DAYS + 5, 15_000_00],
       [SALE.REFERENCE_DAYS + 1, 25_000_00],
     ]);
-    await runWithContext(owner, () => service.startSale('p1', som(22_000)));
+    await runWithContext(desk, () => service.startSale('p1', som(22_000)));
     expect(product).toMatchObject({ price: 22_000_00, oldPrice: 25_000_00 });
   });
 
   it('measures every cut anew: a deeper one is struck through at the price it cut', async () => {
     const { service, product, published } = world({ price: 20_000_00 }, [[3, 20_000_00]]);
-    await runWithContext(owner, () => service.startSale('p1', som(16_000)));
+    await runWithContext(desk, () => service.startSale('p1', som(16_000)));
     expect(product).toMatchObject({ price: 16_000_00, oldPrice: 20_000_00 });
-    await runWithContext(owner, () => service.startSale('p1', som(14_000)));
+    await runWithContext(desk, () => service.startSale('p1', som(14_000)));
     // 16 000 was charged this week: that is the honest «было».
     expect(product).toMatchObject({ price: 14_000_00, oldPrice: 16_000_00 });
     // Climbing back through a «sale» is no cut at all.
     await expect(
-      runWithContext(owner, () => service.startSale('p1', som(17_000))),
+      runWithContext(desk, () => service.startSale('p1', som(17_000))),
     ).rejects.toBeInstanceOf(ConflictError);
     expect(published.map((e) => e.payload)).toEqual([
       expect.objectContaining({ price: 16_000_00, oldPrice: 20_000_00 }),
@@ -188,24 +188,24 @@ describe('starting a sale', () => {
       [30, 15_000_00],
     ]);
     await expect(
-      runWithContext(owner, () => service.startSale('p1', som(16_000))),
+      runWithContext(desk, () => service.startSale('p1', som(16_000))),
     ).rejects.toBeInstanceOf(ConflictError);
   });
 
-  it('is the stall owner’s alone', async () => {
+  it('is the desk’s alone: the stall’s own vendor is refused', async () => {
     const { service, product } = world({}, [[3, 20_000_00]]);
     await expect(
-      runWithContext(stranger, () => service.startSale('p1', som(15_000))),
+      runWithContext(vendor, () => service.startSale('p1', som(15_000))),
     ).rejects.toBeInstanceOf(ForbiddenError);
     expect(product.oldPrice).toBeNull();
   });
 
   it('ends: the struck-through price is the price again', async () => {
     const { service, product } = world({ price: 15_000_00, oldPrice: 20_000_00 }, []);
-    await runWithContext(owner, () => service.endSale('p1'));
+    await runWithContext(desk, () => service.endSale('p1'));
     expect(product).toMatchObject({ price: 20_000_00, oldPrice: null });
     // Ending what is not on sale changes nothing.
-    await runWithContext(owner, () => service.endSale('p1'));
+    await runWithContext(desk, () => service.endSale('p1'));
     expect(product).toMatchObject({ price: 20_000_00, oldPrice: null });
   });
 });
@@ -228,7 +228,7 @@ describe('an old price through the ordinary edit', () => {
 
   it('ends a sale when asked', async () => {
     const { service, product } = world({ price: 15_000_00, oldPrice: 20_000_00 }, []);
-    await runWithContext(owner, () => service.update('p1', { oldPrice: null }));
+    await runWithContext(desk, () => service.update('p1', { oldPrice: null }));
     expect(product.oldPrice).toBeNull();
   });
 
@@ -237,15 +237,15 @@ describe('an old price through the ordinary edit', () => {
     // and kept the sweep from ever ending the sale. Either way the struck price goes.
     for (const price of [12_000, 18_000, 21_000]) {
       const { service, product } = world({ price: 15_000_00, oldPrice: 20_000_00 }, []);
-      await runWithContext(owner, () => service.update('p1', { price: som(price) }));
+      await runWithContext(desk, () => service.update('p1', { price: som(price) }));
       expect(product).toMatchObject({ price: price * 100, oldPrice: null });
     }
   });
 
   it('stays when an edit leaves the price alone', async () => {
     const { service, product } = world({ price: 15_000_00, oldPrice: 20_000_00 }, []);
-    await runWithContext(owner, () => service.update('p1', { price: som(15_000) }));
-    await runWithContext(owner, () => service.update('p1', { available: true } as never));
+    await runWithContext(desk, () => service.update('p1', { price: som(15_000) }));
+    await runWithContext(desk, () => service.update('p1', { available: true } as never));
     expect(product).toMatchObject({ price: 15_000_00, oldPrice: 20_000_00 });
   });
 });
@@ -256,13 +256,13 @@ describe('a spreadsheet’s old_price', () => {
 
   it('goes through the honest cut: struck through at the week’s lowest, not at the column', async () => {
     const { service, product } = world({ price: 20_000_00 }, [[3, 20_000_00]]);
-    await runWithContext(owner, () => service.importCsv('s1', csv(15_000, 99_000)));
+    await runWithContext(desk, () => service.importCsv('s1', csv(15_000, 99_000)));
     expect(product).toMatchObject({ price: 15_000_00, oldPrice: 20_000_00 });
   });
 
   it('is no sale when the row is no cut: the row’s price, nothing struck through', async () => {
     const { service, product } = world({ price: 20_000_00 }, [[3, 20_000_00]]);
-    await runWithContext(owner, () => service.importCsv('s1', csv(25_000, 99_000)));
+    await runWithContext(desk, () => service.importCsv('s1', csv(25_000, 99_000)));
     expect(product).toMatchObject({ price: 25_000_00, oldPrice: null });
   });
 });

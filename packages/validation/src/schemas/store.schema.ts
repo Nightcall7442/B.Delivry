@@ -75,8 +75,8 @@ export const storeListQuerySchema = z.object({
   lng: z.coerce.number().min(-180).max(180).optional(),
   radiusMeters: z.coerce.number().int().min(100).max(50_000).optional(),
   openNow: queryBoolean.optional(),
-  /** Vendor cabinet: only the caller's own stalls, whatever their status. */
-  mine: queryBoolean.optional(),
+  /** The desk: every stall, whatever its status (in review, closed, suspended). Staff only. */
+  anyStatus: queryBoolean.optional(),
 });
 
 export type CreateStoreInput = z.infer<typeof createStoreSchema>;

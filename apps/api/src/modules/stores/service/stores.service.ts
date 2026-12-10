@@ -11,7 +11,6 @@ import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import {
-  ConflictError,
   ForbiddenError,
   NotFoundError,
   StoreClosedError,
@@ -40,39 +39,21 @@ export class StoresService extends BaseService {
     this.queue = deps.queue;
   }
 
-  /** The desk (operators, admins) is whoever may read every order; a token without a vendorId is not that. */
+  /** The desk (operators, admins) is whoever may read every order. */
   private isStaff(): boolean {
     if (this.context().system === true) return true;
     return this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY);
   }
 
-  /** A vendor only for their own stall; the desk (which owns no stall) for any. */
-  private authorizeStore(store: StoreWithSchedule): void {
-    this.authorize(
-      PERMISSION.STORE_WRITE,
-      this.isStaff() ? undefined : { vendorId: store.vendorId, tenantId: store.tenantId },
-    );
-  }
-
-  /**
-   * The owner edits their stall, not their standing: approval (status) and the chain the stall
-   * belongs to are the desk's, or a stall could approve itself, lift a suspension or call itself
-   * Makro. All an owner has for their standing is opening and closing a live stall; the badges on
-   * their own counter are theirs to declare. Sending back what is already there (the cabinet posts
-   * the whole card) is not a change.
-   */
-  private assertOwnerMayEdit(store: StoreWithSchedule, input: Record<string, unknown>): void {
-    const refuse = (field: string): never => {
-      throw new ForbiddenError(`Only staff may change ${field}`, {
-        meta: { storeId: store.id, field },
-      });
-    };
-    const live = (status: unknown) => status === 'ACTIVE' || status === 'CLOSED';
-
-    if (input.status !== undefined && input.status !== store.status) {
-      if (!live(store.status) || !live(input.status)) refuse('status');
+  /** Stalls are run by the desk: their card, hours, shelf and reports are its to change. */
+  private authorizeStore(store: { tenantId: string }): void {
+    // No resource for can(): there is no store:write_any, and the desk owns no stall. Whose tenant
+    // the stall is, is checked here instead.
+    this.authorize(PERMISSION.STORE_WRITE);
+    if (!this.isStaff()) throw new ForbiddenError('Stalls are run by the desk');
+    if (this.context().system !== true && store.tenantId !== this.tenantId()) {
+      throw new ForbiddenError('A stall of another tenant');
     }
-    if (input.chainSlug !== undefined && input.chainSlug !== store.chainSlug) refuse('chainSlug');
   }
 
   /**
@@ -163,18 +144,14 @@ export class StoresService extends BaseService {
 
   /**
    * The stall as one viewer may see it: a stall in review, suspended or a draft is NotFound to
-   * everyone but the desk and its own vendor, so its id cannot even be confirmed.
+   * everyone but the desk, so its id cannot even be confirmed.
    */
   async getVisible(id: string): Promise<StoreWithSchedule> {
     const store = await this.get(id);
     const viewer = currentViewer();
     if (!canSeeStore(store, viewer)) throw new NotFoundError('Store', id);
-    // A suspended vendor's stalls are shut to the public, but still theirs and the desk's to see.
-    if (
-      !viewer.staff &&
-      viewer.vendorId !== store.vendorId &&
-      (await this.repository.vendorIsShut(store.vendorId))
-    ) {
+    // A suspended vendor's stalls are shut to the public, but still the desk's to see.
+    if (!viewer.staff && (await this.repository.vendorIsShut(store.vendorId))) {
       throw new NotFoundError('Store', id);
     }
     return store;
@@ -225,7 +202,7 @@ export class StoresService extends BaseService {
     };
   }
 
-  /** Delivered orders of one store in a window, as CSV — the vendor's own store or the desk's any. */
+  /** Delivered orders of one store in a window, as CSV — for the desk to send the vendor. */
   async report(storeId: string, from?: string, to?: string): Promise<string> {
     const store = await this.get(storeId);
     this.authorizeStore(store);
@@ -280,17 +257,10 @@ export class StoresService extends BaseService {
   }
 
   async list(input: StoreListFilters): Promise<PaginatedResult<StoreWithSchedule>> {
-    let filters = input;
-    if (input.mine === true) {
-      const vendorId = this.currentUser().vendorId;
-      if (vendorId === undefined) throw new ForbiddenError('Vendor profile required');
-      filters = { ...input, vendorId };
-    } else if (input.vendorId !== undefined) {
-      // Whose stalls these are is the desk's to ask; a vendor's own are `mine`.
-      const viewer = currentViewer();
-      if (!viewer.staff && viewer.vendorId !== input.vendorId) {
-        throw new ForbiddenError('Only staff may list the stalls of a vendor');
-      }
+    const filters = input;
+    // Stalls in any status, and whose stalls these are, are the desk's to ask.
+    if ((input.anyStatus === true || input.vendorId !== undefined) && !currentViewer().staff) {
+      throw new ForbiddenError('Only staff may list every stall or the stalls of a vendor');
     }
     if (filters.lat !== undefined && filters.lng !== undefined) {
       const radius = filters.radiusMeters ?? SEARCH_RADIUS.STORE_DEFAULT_METERS;
@@ -329,7 +299,8 @@ export class StoresService extends BaseService {
     preparationMinutes?: number;
     schedule?: ScheduleEntry[];
   }): Promise<StoreWithSchedule> {
-    this.authorize(PERMISSION.STORE_WRITE, { vendorId: input.vendorId });
+    // A new stall is opened by the desk for the vendor it will pay out to.
+    this.authorizeStore({ tenantId: this.tenantId() });
 
     // Slug is generated once, from whichever name the seller gave first, and
     // never regenerated: links to a store must not break when it is renamed.
@@ -379,7 +350,6 @@ export class StoresService extends BaseService {
   async update(id: string, input: Record<string, unknown>): Promise<StoreWithSchedule> {
     const store = await this.get(id);
     this.authorizeStore(store);
-    if (!this.isStaff()) this.assertOwnerMayEdit(store, input);
 
     const data: Prisma.StoreUpdateInput = {
       ...(input.name !== undefined ? { name: input.name as Prisma.InputJsonValue } : {}),
@@ -430,13 +400,7 @@ export class StoresService extends BaseService {
       data.lng = point.lng;
     }
 
-    // An owner's change of status is checked against the status read above; the write must not land
-    // after the desk has changed it (a suspension would be lifted by an edit that raced it).
-    const updated =
-      !this.isStaff() && input.status !== undefined
-        ? await this.repository.updateWhileIn(id, store.status, data)
-        : await this.repository.update(id, data);
-    if (updated === null) throw new ConflictError('The stall changed meanwhile, refresh and retry');
+    const updated = await this.repository.update(id, data);
 
     if (Array.isArray(input.schedule)) {
       await this.repository.replaceSchedule(id, input.schedule as ScheduleEntry[]);
@@ -448,14 +412,14 @@ export class StoresService extends BaseService {
 
   async setSchedule(id: string, schedule: ScheduleEntry[]): Promise<StoreWithSchedule> {
     const store = await this.get(id);
-    this.authorize(PERMISSION.STORE_WRITE, { vendorId: store.vendorId });
+    this.authorizeStore(store);
     await this.repository.replaceSchedule(id, schedule);
     return this.get(id);
   }
 
   async remove(id: string): Promise<void> {
     const store = await this.get(id);
-    this.authorize(PERMISSION.STORE_WRITE, { vendorId: store.vendorId });
+    this.authorizeStore(store);
     // Soft delete: past orders still reference this store.
     await this.repository.softDelete(id);
   }

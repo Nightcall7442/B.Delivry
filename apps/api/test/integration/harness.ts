@@ -2,7 +2,7 @@
  * The API on a real database, driven the way the apps drive it.
  *
  * The app is built in process (no port): the actors use @bazar/api-client — the same calls the
- * customer app, Bazar Seller and the courier app make — with a `fetch` that hands each request to
+ * customer app, the desk and the courier app make — with a `fetch` that hands each request to
  * Fastify's `inject`. Redis is left out (its in-memory twins run the queue and the cache), so the
  * courier search and the money handlers run in this process, as they do in a Redis-less dev API.
  *
@@ -185,7 +185,11 @@ export interface World {
   slug: string;
   cityId: string;
   storeId: string;
+  /** The vendor the stall pays out to: has an account, runs nothing. */
+  vendorId: string;
   vendorPhone: string;
+  /** The desk: confirms and declines the orders, reads the payouts. */
+  operatorPhone: string;
   courierPhone: string;
   customerPhone: string;
   /** Another customer of the same bazaar, with no business in this one's orders. */
@@ -201,7 +205,7 @@ const phoneFor = (seed: number) => `+99890${String(seed).padStart(7, '0')}`;
 
 /**
  * One bazaar of our own: a city with a zone and a tariff, a vendor with an open stall and two goods,
- * a verified courier. The customer has no account yet — they sign up by signing in.
+ * an operator at the desk, a verified courier. The customer has no account yet — they sign up by signing in.
  */
 export async function seedWorld(prisma: PrismaClient): Promise<World> {
   const run = randomUUID().slice(0, 8);
@@ -262,6 +266,19 @@ export async function seedWorld(prisma: PrismaClient): Promise<World> {
   const courierPhone = phoneFor(seed + 1);
   const customerPhone = phoneFor(seed + 2);
   const strangerPhone = phoneFor(seed + 3);
+  const operatorPhone = phoneFor(seed + 4);
+
+  await prisma.user.create({
+    data: {
+      tenantId,
+      phone: operatorPhone,
+      firstName: 'Дилноза',
+      locale: 'ru',
+      status: 'ACTIVE',
+      phoneVerifiedAt: new Date(),
+      roles: { create: { role: 'OPERATOR' } },
+    },
+  });
 
   const vendorUser = await prisma.user.create({
     data: {
@@ -365,7 +382,9 @@ export async function seedWorld(prisma: PrismaClient): Promise<World> {
     slug,
     cityId: city.id,
     storeId: store.id,
+    vendorId: vendor.id,
     vendorPhone,
+    operatorPhone,
     courierPhone,
     customerPhone,
     strangerPhone,

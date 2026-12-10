@@ -20,7 +20,7 @@ const API = process.env.API_URL ?? 'http://localhost:4000/api/v1';
 const WS = process.env.WS_URL ?? 'ws://localhost:4000/ws';
 const LOG = process.env.API_LOG ?? '.local/api3.log';
 const CUSTOMER = process.argv[2] ?? '+998710000000';
-const PHONES = { vendor: '+998710000001', courier: '+998710000002', admin: '+998710000000' };
+const PHONES = { courier: '+998710000002', admin: '+998710000000' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function call(token, method, path, body) {
@@ -52,10 +52,9 @@ async function login(phone) {
 }
 
 const customer = await login(CUSTOMER);
-const vendor = await login(PHONES.vendor);
 const courier = await login(PHONES.courier);
 const admin = CUSTOMER === PHONES.admin ? customer : await login(PHONES.admin);
-console.log('logged in: customer', CUSTOMER, '+ vendor, courier, admin');
+console.log('logged in: customer', CUSTOMER, '+ courier, admin');
 
 // ---------------------------------------------------------------- address
 let addresses = await call(customer, 'GET', '/customers/me/addresses');
@@ -136,7 +135,8 @@ async function placeOrder(store, count, until) {
   events.length = 0;
   sendLocation(near.lat, near.lng);
   await sleep(300);
-  await call(vendor, 'POST', `/orders/${order.id}/confirm`);
+  // The desk confirms for the stall: vendors do not work in the system.
+  await call(admin, 'POST', `/orders/${order.id}/confirm`);
   let offer = null;
   for (let i = 0; i < 60 && !offer; i++) {
     await sleep(250);

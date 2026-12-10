@@ -1,7 +1,7 @@
 /**
  * «Нет у продавца» does not fail the order. When the courier reports a line short or not at all,
  * the bill goes down (orders-delivery-courier-orders covers who may and by how much); here is what
- * follows. The customer and the stall hear what was not there. Money already taken above the new
+ * follows. The customer hears what was not there (the desk sees it on the order). Money already taken above the new
  * total goes back to the balance — the gateways cannot return part of a payment — and only once:
  * the bill is read fresh and the claim is a compare-and-set, so two corrections at the same moment
  * (a double tap) do not both pay. A cancelled order returns what is still held, not the bill: a
@@ -229,13 +229,12 @@ function guarantee() {
         jobs.push(payload);
       },
     },
-    vendorUserOf: async () => 'user-stall',
   } as never);
   return { events, jobs, calls };
 }
 
-describe('the customer and the stall, when something was not there', () => {
-  it('both hear what was not there and the new total; the money is the payment’s to tell', async () => {
+describe('the customer, when something was not there', () => {
+  it('hears what was not there and the new total; the money is the payment’s to tell', async () => {
     const { events, jobs, calls } = guarantee();
     await events.publish(
       repriced([
@@ -251,7 +250,6 @@ describe('the customer and the stall, when something was not there', () => {
     };
     expect(jobs).toEqual([
       expect.objectContaining({ template: 'order.items_missing', userId: 'cust-1', params }),
-      expect.objectContaining({ template: 'order.items_missing', userId: 'user-stall', params }),
     ]);
     expect(calls).toEqual(['overpayment:o1']);
   });

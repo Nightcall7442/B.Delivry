@@ -1,7 +1,7 @@
 /**
  * Who may say what about an order, a stall or a courier. Only the customer of a delivered order
- * reviews it, once per thing; the reviewed courier or the stall's own vendor answers, once; the
- * desk moderates. The gaps that were left: two taps on "send" both passed the exists() check and
+ * reviews it, once per thing; the reviewed courier answers, once, and the desk answers for a stall
+ * (the stall's vendor does not work in the system); the desk moderates. The gaps that were left: two taps on "send" both passed the exists() check and
  * the second hit the unique key as a 500, two replies could race and the later one overwrote the
  * first, and the writes by bare id did not carry the tenant.
  *
@@ -34,11 +34,7 @@ const ctx = (user: AuthenticatedUser | null): RequestContext => ({
   startedAt: new Date(),
 });
 
-const as = (
-  name: string,
-  roles: Role[],
-  ids: { customerId?: string; vendorId?: string; courierId?: string } = {},
-) =>
+const as = (name: string, roles: Role[], ids: { customerId?: string; courierId?: string } = {}) =>
   ctx({
     id: `user-${name}`,
     tenantId: TENANT,
@@ -52,9 +48,8 @@ const as = (
 const asCustomer = as('cust-1', [ROLE.CUSTOMER], { customerId: 'cust-1' });
 const asOtherCustomer = as('cust-2', [ROLE.CUSTOMER], { customerId: 'cust-2' });
 const asCustomerNoProfile = as('cust-none', [ROLE.CUSTOMER]);
-const asStallVendor = as('vendor-1', [ROLE.VENDOR], { vendorId: 'vendor-1' });
-const asOtherVendor = as('vendor-2', [ROLE.VENDOR], { vendorId: 'vendor-2' });
-const asVendorNoProfile = as('vendor-none', [ROLE.VENDOR]);
+/** The vendor the stall pays out to: holds the role, runs nothing. */
+const asStallVendor = as('vendor-1', [ROLE.VENDOR]);
 const asCourier = as('courier-1', [ROLE.COURIER], { courierId: 'courier-1' });
 const asOtherCourier = as('courier-2', [ROLE.COURIER], { courierId: 'courier-2' });
 const asOperator = as('operator', [ROLE.OPERATOR]);
@@ -135,8 +130,7 @@ function world(orderStatus = 'DELIVERED') {
   };
   const stores = {
     async get(id: string) {
-      if (id === 'store-1') return { id, vendorId: 'vendor-1' };
-      if (id === 'store-2') return { id, vendorId: 'vendor-2' };
+      if (id === 'store-1' || id === 'store-2') return { id };
       throw new NotFoundError('Store', id);
     },
     async refreshRating(id: string) {
@@ -228,17 +222,16 @@ describe('answering a review', () => {
     return { store, courier };
   };
 
-  it('is the stall’s own vendor’s for a review of the stall, the courier’s for a review of them', async () => {
+  it('is the desk’s for a review of the stall, the courier’s for a review of them', async () => {
     const w = world();
     const { store, courier } = await seed(w);
-    await runWithContext(asStallVendor, () => w.svc.reply(store.id, 'Thank you'));
+    await runWithContext(asOperator, () => w.svc.reply(store.id, 'Thank you'));
     await runWithContext(asCourier, () => w.svc.reply(courier.id, 'Thanks!'));
     expect(w.reviews.map((r) => r.reply)).toEqual(['Thank you', 'Thanks!']);
   });
 
   it.each([
-    ['another stall’s vendor', asOtherVendor],
-    ['a vendor token without a vendor profile', asVendorNoProfile],
+    ['the stall’s vendor', asStallVendor],
     ['another courier', asOtherCourier],
     ['a customer', asOtherCustomer],
     ['the customer who wrote it', asCustomer],
@@ -264,14 +257,14 @@ describe('answering a review', () => {
     const w = world();
     const { store } = await seed(w);
     const results = await Promise.allSettled([
-      runWithContext(asStallVendor, () => w.svc.reply(store.id, 'first')),
+      runWithContext(asOperator, () => w.svc.reply(store.id, 'first')),
       runWithContext(asOperator, () => w.svc.reply(store.id, 'second')),
     ]);
     expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     const winner = results.find((r) => r.status === 'fulfilled') as PromiseFulfilledResult<Review>;
     expect(w.reviews[0]?.reply).toBe(winner.value.reply);
     await expect(
-      runWithContext(asStallVendor, () => w.svc.reply(store.id, 'third')),
+      runWithContext(asOperator, () => w.svc.reply(store.id, 'third')),
     ).rejects.toBeInstanceOf(ConflictError);
   });
 });
@@ -357,12 +350,12 @@ describe('the reviews table', () => {
 
   it('writes a reply only where there is none yet, inside the tenant', async () => {
     const { repository, calls } = recording();
-    await runWithContext(asStallVendor, () => repository.reply('r1', 'thanks'));
+    await runWithContext(asOperator, () => repository.reply('r1', 'thanks'));
     expect(calls[0]?.args['where']).toEqual({ id: 'r1', reply: null, tenantId: TENANT });
 
     const taken = recording({ replied: true });
     await expect(
-      runWithContext(asStallVendor, () => taken.repository.reply('r1', 'thanks')),
+      runWithContext(asOperator, () => taken.repository.reply('r1', 'thanks')),
     ).resolves.toBeNull();
   });
 

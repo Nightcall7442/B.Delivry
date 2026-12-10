@@ -734,7 +734,7 @@ export const uz: Catalogue = {
   'menu.seller': 'Sotuvchi boʻlish',
   'seller.title': 'Sotuvchi boʻlish',
   'seller.intro':
-    'Bozordagi rasta yoki uy yonidagi doʻkon — Bazar orqali soting: yaqindagi xaridorlar peshtaxtangizni koʻradi, kuryer buyurtmani oʻzi olib ketadi.',
+    'Bozordagi rasta yoki uy yonidagi doʻkon — Bazar orqali soting: yaqindagi xaridorlar peshtaxtangizni koʻradi, buyurtmalarni dispetcherimiz yuritadi, kuryer ularni oʻzi olib ketadi.',
   'seller.perkCounter': 'Ilovada peshtaxta',
   'seller.perkCourier': 'Kuryer oʻzi oladi',
   'seller.perkPayout': 'Buyurtmalar uchun toʻlov',
@@ -746,7 +746,7 @@ export const uz: Catalogue = {
   'seller.apply': 'Arizani yuborish',
   'seller.pending': 'Ariza bizda — qoʻngʻiroq qilamiz, joy va komissiya haqida kelishamiz.',
   'seller.approved':
-    'Siz sotuvchisiz: Bazar Seller ilovasini oching, shu raqam bilan kiring va peshtaxta oching.',
+    'Siz Bazar sotuvchisisiz: peshtaxtani operatorimiz ochadi — qoʻngʻiroq qilib, mahsulot va narxlarni aniqlaymiz. Buyurtmalar va xaridorlar savollari bilan ham biz shugʻullanamiz.',
   'seller.declined': 'Hozircha boʻlmadi — qoʻllab-quvvatlashga yozing, hal qilamiz.',
   // ---------------------------------------------------------------- «Индекс базара»
   'menu.prices': 'Bozor narxlari',

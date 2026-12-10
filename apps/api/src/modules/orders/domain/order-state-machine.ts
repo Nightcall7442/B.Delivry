@@ -5,7 +5,6 @@ import {
   ACTIVE_ORDER_STATUSES,
   COURIER_DRIVEN_STATUSES,
   CUSTOMER_CANCELLABLE_STATUSES,
-  STORE_CANCELLABLE_STATUSES,
   ORDER_STATUS,
   ORDER_STATUS_TRANSITIONS,
   TERMINAL_ORDER_STATUSES,
@@ -38,7 +37,7 @@ export const isActive = (status: OrderStatus): boolean => ACTIVE_ORDER_STATUSES.
  * physically possible; this says who may ask for it, which is a different
  * question: a customer cannot mark their own order DELIVERED.
  */
-export type Actor = 'customer' | 'courier' | 'store' | 'staff' | 'system';
+export type Actor = 'customer' | 'courier' | 'staff' | 'system';
 
 export function canActorTransition(actor: Actor, from: OrderStatus, to: OrderStatus): boolean {
   if (!canTransition(from, to)) return false;
@@ -46,7 +45,8 @@ export function canActorTransition(actor: Actor, from: OrderStatus, to: OrderSta
   switch (actor) {
     case 'staff':
     case 'system':
-      // Operators are the escape hatch when something goes wrong on the street.
+      // The desk runs the order: it confirms it, declines it for a stall that cannot gather the
+      // goods, and is the escape hatch when something goes wrong on the street.
       return true;
     case 'customer':
       return to === ORDER_STATUS.CANCELLED && CUSTOMER_CANCELLABLE_STATUSES.includes(from);
@@ -58,14 +58,6 @@ export function canActorTransition(actor: Actor, from: OrderStatus, to: OrderSta
         COURIER_DRIVEN_STATUSES.includes(to) ||
         to === ORDER_STATUS.DELIVERED ||
         to === ORDER_STATUS.FAILED
-      );
-    case 'store':
-      // The stall confirms it can gather the goods, or reports it cannot — declining the order
-      // while the goods are still the stall's.
-      return (
-        to === ORDER_STATUS.CONFIRMED ||
-        to === ORDER_STATUS.FAILED ||
-        (to === ORDER_STATUS.CANCELLED && STORE_CANCELLABLE_STATUSES.includes(from))
       );
     default:
       return false;

@@ -2,7 +2,7 @@
 
 ## Actors
 
-Customer · Courier · Vendor/Store · Operator · Admin · Super Admin (future: corporate clients, restaurants, dark stores, logistics partners).
+Customer · Courier · Operator · Admin · Super Admin (future: corporate clients, restaurants, dark stores, logistics partners). Vendors own the stalls and are paid out to, but do not work in the system: the desk (operators, admins) confirms and declines orders, keeps every stall's prices and stock, and answers customers' requests for the stall.
 
 ## Runtime components
 

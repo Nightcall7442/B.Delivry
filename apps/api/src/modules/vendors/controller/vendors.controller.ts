@@ -12,19 +12,8 @@ export class VendorsController extends BaseController {
     super();
   }
 
-  me = async (_request: FastifyRequest, reply: FastifyReply) =>
-    this.ok(reply, await this.service.me());
-
   myApplication = async (_request: FastifyRequest, reply: FastifyReply) =>
     this.ok(reply, await this.service.myApplication());
-
-  myPayout = async (request: FastifyRequest, reply: FastifyReply) => {
-    const { since } = query<{ since?: string }>(request);
-    return this.ok(
-      reply,
-      await this.service.myPayout(since === undefined ? undefined : new Date(since)),
-    );
-  };
 
   list = async (request: FastifyRequest, reply: FastifyReply) =>
     this.paginated(reply, await this.service.list(query<VendorListFilters>(request)));

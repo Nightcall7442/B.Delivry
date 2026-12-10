@@ -33,6 +33,8 @@ export function looksRoutes(controller: LooksController) {
       { preHandler: [requireAuth, requireCustomer, validate({ query: mineQuery })] },
       controller.mine,
     );
+    // The desk's queue: every photo still waiting, across the stalls.
+    app.get('/open', { preHandler: requireAuth }, controller.open);
     app.get(
       '/',
       { preHandler: [requireAuth, validate({ query: storeQuery })] },
