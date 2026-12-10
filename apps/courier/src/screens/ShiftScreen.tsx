@@ -39,6 +39,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Paper, capital, sceneFont } from '@/components/scene';
+import { StallLooks } from '@/components/StallLooks';
 import { WeighingSheet } from '@/components/WeighingSheet';
 import { useShift } from '@/features/shift';
 
@@ -328,6 +329,8 @@ function ActiveCard({
       </View>
       {toPickup ? <PickupNotes orderId={delivery.orderId} /> : null}
       {toPickup ? siblings.map((row) => <PickupNotes key={row.id} orderId={row.orderId} />) : null}
+      {/* At the counter: customers' «Покажите товар» for this stall, one shot each. */}
+      {delivery.status === 'AT_PICKUP' ? <StallLooks /> : null}
 
       <Pressable onPress={() => setChat((v) => !v)} style={{ marginTop: 8 }} hitSlop={6}>
         <RNText style={s.link}>{chat ? 'Скрыть чат' : 'Чат с клиентом'}</RNText>

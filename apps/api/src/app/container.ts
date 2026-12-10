@@ -370,7 +370,14 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     stores,
   });
   const haggle = new HaggleService({ ...deps, prisma, queue, realtime });
-  const looks = new LooksService({ ...deps, prisma, queue, realtime });
+  const looks = new LooksService({
+    ...deps,
+    prisma,
+    queue,
+    realtime,
+    // The automation service is built a few lines down; asked only once a request runs.
+    sensors: () => automation.sensors(),
+  });
   const regulars = new RegularsService({ ...deps, prisma });
   const automation = new AutomationService({
     ...deps,
@@ -553,6 +560,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     delivery,
     favorites,
     autopilot: { automation, orders, logger },
+    sensors: { automation, products, looks, queue, realtime, logger },
   });
 
   const container: Container = {

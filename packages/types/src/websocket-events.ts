@@ -4,7 +4,7 @@
 import type { HaggleDto } from './haggle.js';
 import type { ChatMessageDto } from './order.js';
 import type { OrderStatus, PaymentStatus } from '@bazar/constants';
-import type { Id, LatLngDto } from './common.js';
+import type { Id, IsoDateTime, LatLngDto } from './common.js';
 import type { DeliveryOfferDto } from './delivery.js';
 import type { NotificationDto } from './notification.js';
 
@@ -31,6 +31,8 @@ export const WS_EVENT = {
   OPERATOR_REQUEST: 'operator.request',
   /** An order waited for the desk past its deadline: everyone on the board should see it. */
   OPERATOR_ATTENTION: 'operator.attention',
+  /** A customer asked for a photo of a good at the stall this courier is buying at. */
+  COURIER_LOOK_REQUEST: 'courier.look_request',
 } as const;
 
 export type WsEventName = (typeof WS_EVENT)[keyof typeof WS_EVENT];
@@ -77,13 +79,24 @@ export interface ServerEvents {
     cityId: Id;
   };
   [WS_EVENT.OPERATOR_REQUEST]: { kind: 'haggle' | 'look'; id: Id; storeId: Id; cityId: Id };
-  [WS_EVENT.OPERATOR_ATTENTION]: {
-    kind: 'order.overdue';
-    orderId: Id;
-    number: string;
-    cityId: Id;
-    waitedMinutes: number;
-  };
+  [WS_EVENT.OPERATOR_ATTENTION]:
+    | {
+        kind: 'order.overdue';
+        orderId: Id;
+        number: string;
+        cityId: Id;
+        waitedMinutes: number;
+      }
+    | {
+        /** A courier found a good missing: it is off sale until `until`. */
+        kind: 'product.hidden';
+        productId: Id;
+        storeId: Id;
+        cityId: Id;
+        name: string;
+        until: IsoDateTime;
+      };
+  [WS_EVENT.COURIER_LOOK_REQUEST]: { lookId: Id; storeId: Id };
 }
 
 export interface WsMessage<K extends WsEventName = WsEventName> {

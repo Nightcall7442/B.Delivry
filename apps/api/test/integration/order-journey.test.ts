@@ -151,10 +151,34 @@ describe.skipIf('skip' in db)(
         ORDER_STATUS.COURIER_ARRIVED_PICKUP,
       );
 
-      // At the counter: the meat weighs 1,4 kg, not 1,5 — the bill follows the scale.
+      // ------------------------------------------------------------------ «Покажите товар»
+      // A customer wants to see the meat; the courier buying at that counter sees the ask too.
+      const ask = await customer.looks.ask(world.meat.id);
+      expect(ask.status).toBe('WAITING');
+      expect((await courier.looks.atStall()).map((row) => row.id)).toContain(ask.id);
+
+      // At the counter: the meat weighs 1,4 kg, not 1,5 — the bill follows the scale, and the
+      // scale photo is the answer to the ask: no operator had to chase the stall for it.
+      const scalePhoto = 'https://cdn.example.test/weighing/meat.jpg';
       await courier.orders.actualQuantities(placed.id, [
-        { orderItemId: lineOf(placed, world.meat.id).id, actualQuantity: 1.4 },
+        {
+          orderItemId: lineOf(placed, world.meat.id).id,
+          actualQuantity: 1.4,
+          photoUrl: scalePhoto,
+        },
       ]);
+      await waitFor('the scale photo to answer the ask', async () => {
+        const mine = await customer.looks.mine(world.meat.id);
+        return mine.find((row) => row.id === ask.id && row.status === 'ANSWERED');
+      }).then((answered) =>
+        expect(answered).toMatchObject({ photoUrl: scalePhoto, source: 'scale' }),
+      );
+      // Asking again minutes later is answered on the spot from the same scale.
+      expect(await customer.looks.ask(world.meat.id)).toMatchObject({
+        status: 'ANSWERED',
+        source: 'scale',
+        photoUrl: scalePhoto,
+      });
       const weighed = await customer.orders.get(placed.id);
       expect(weighed.totals.subtotal.amount).toBe(52_000_00);
       expect(weighed.totals.total.amount).toBeLessThan(placed.totals.total.amount);
@@ -277,6 +301,15 @@ describe.skipIf('skip' in db)(
       const repriced = await customer.orders.get(placed.id);
       expect(repriced.totals.subtotal.amount).toBe(30_000_00);
       expect(lineOf(repriced, world.bread.id).actualQuantity).toBe(0);
+      // The courier's word is enough: the stall ran out, so the next customer is not sold bread.
+      // It comes back by itself in a few hours; the desk, having called the stall, puts it back now.
+      await waitFor('the bread to come off sale', async () => {
+        const bread = await desk.catalog.product(world.bread.id);
+        return bread.available ? undefined : bread;
+      }).then((bread) => expect(bread.hiddenUntil).not.toBeNull());
+      await desk.catalog.setAvailability(world.bread.id, true);
+      const back = await desk.catalog.product(world.bread.id);
+      expect(back).toMatchObject({ available: true, hiddenUntil: null });
 
       await handOver(trip);
       const delivered = await customer.orders.get(placed.id);

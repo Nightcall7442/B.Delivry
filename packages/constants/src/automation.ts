@@ -76,3 +76,20 @@ export const PAY_LATER_METHODS: readonly PaymentMethod[] = [
   PAYMENT_METHOD.CASH,
   PAYMENT_METHOD.INVOICE,
 ];
+
+/**
+ * Who answered a «Покажите товар»: the desk (an operator uploaded it), the scale (a courier's photo
+ * of the same good on the scale, minutes old), or a courier standing at the stall right now.
+ */
+export const LOOK_SOURCE = {
+  DESK: 'desk',
+  SCALE: 'scale',
+  COURIER: 'courier',
+} as const;
+export type LookSource = (typeof LOOK_SOURCE)[keyof typeof LOOK_SOURCE];
+
+/** The bounds of the courier-as-sensor settings the desk may set. */
+export const SENSORS = {
+  HIDE_HOURS_MAX: 24,
+  SCALE_PHOTO_MINUTES_MAX: 240,
+} as const;

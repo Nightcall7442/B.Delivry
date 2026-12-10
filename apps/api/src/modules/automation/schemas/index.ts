@@ -2,10 +2,19 @@
  * Automation request schemas. The policy schema doubles as the reader of the stored JSON: a row
  * written before a rule existed comes back with that rule's default, never as a broken policy.
  */
-import { AUTOMATION, AUTOMATION_MODE, PAYMENT_METHOD, REVIEW_FALLBACK } from '@bazar/constants';
+import {
+  AUTOMATION,
+  AUTOMATION_MODE,
+  PAYMENT_METHOD,
+  REVIEW_FALLBACK,
+  SENSORS,
+} from '@bazar/constants';
 import { idSchema } from '@bazar/validation';
 import { z } from 'zod';
-import { DEFAULT_ORDER_CONFIRM_POLICY as D } from '../domain/order-policy.js';
+import {
+  DEFAULT_ORDER_CONFIRM_POLICY as D,
+  DEFAULT_SENSORS_POLICY as S,
+} from '../domain/order-policy.js';
 
 const values = <T extends Record<string, string>>(object: T) =>
   Object.values(object) as [T[keyof T], ...T[keyof T][]];
@@ -31,7 +40,33 @@ export const orderConfirmPolicySchema = z.object({
   fallback: z.enum(values(REVIEW_FALLBACK)).default(D.fallback),
 });
 
-export const updatePolicySchema = z.object({ orderConfirm: orderConfirmPolicySchema });
+export const sensorsPolicySchema = z.object({
+  hideMissingHours: z
+    .number()
+    .int()
+    .min(1)
+    .max(SENSORS.HIDE_HOURS_MAX)
+    .nullable()
+    .default(S.hideMissingHours),
+  scalePhotoMinutes: z
+    .number()
+    .int()
+    .min(5)
+    .max(SENSORS.SCALE_PHOTO_MINUTES_MAX)
+    .nullable()
+    .default(S.scalePhotoMinutes),
+  courierLooks: z.boolean().default(S.courierLooks),
+});
+
+/** Either part may come alone: what is not sent is kept as it is. */
+export const updatePolicySchema = z
+  .object({
+    orderConfirm: orderConfirmPolicySchema.optional(),
+    sensors: sensorsPolicySchema.optional(),
+  })
+  .refine((body) => body.orderConfirm !== undefined || body.sensors !== undefined, {
+    message: 'Nothing to change',
+  });
 export type UpdatePolicyBody = z.infer<typeof updatePolicySchema>;
 
 export const statsQuery = z.object({

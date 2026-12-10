@@ -29,6 +29,7 @@ export const JOB = {
   EXPIRE_CASHBACK: 'expire-cashback',
   END_STALE_SALES: 'end-stale-sales',
   ORDER_REVIEW_DEADLINE: 'order-review-deadline',
+  RESTORE_HIDDEN_PRODUCT: 'restore-hidden-product',
 } as const;
 
 export type JobName = (typeof JOB)[keyof typeof JOB];
@@ -60,6 +61,12 @@ export interface OrderReviewDeadlineJob extends TenantJob {
   orderId: string;
   /** The deadline itself: an early run (an inline queue in dev) checks it and does nothing. */
   dueAt: string;
+}
+
+/** A good taken off sale on a courier's report goes back on sale at `until`. */
+export interface RestoreHiddenProductJob extends TenantJob {
+  productId: string;
+  until: string;
 }
 
 export interface UpdateEtaJob extends TenantJob {
@@ -125,6 +132,7 @@ export interface JobPayloads {
   'expire-cashback': ExpireCashbackJob;
   'end-stale-sales': EndStaleSalesJob;
   'order-review-deadline': OrderReviewDeadlineJob;
+  'restore-hidden-product': RestoreHiddenProductJob;
 }
 
 /** Which queue each job runs on. */
@@ -142,4 +150,5 @@ export const JOB_QUEUE: Record<JobName, QueueName> = {
   'end-stale-sales': QUEUE.MAINTENANCE,
   // Order flow, like the courier search: not behind the nightly sweeps on the maintenance queue.
   'order-review-deadline': QUEUE.DELIVERY,
+  'restore-hidden-product': QUEUE.MAINTENANCE,
 };

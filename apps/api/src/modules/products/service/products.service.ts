@@ -370,6 +370,34 @@ export class ProductsService extends BaseService {
   }
 
   /**
+   * A courier at the stall found this good missing: it comes off sale so the next customers are not
+   * sold what the stall does not have, and goes back by itself at `until` (`restoreHidden`). Only
+   * the platform does this — on the courier's report, never on a request.
+   */
+  async hideAsMissing(
+    id: string,
+    until: Date,
+  ): Promise<{ storeId: string; name: Record<string, string> } | null> {
+    if (this.context().system !== true) throw new ForbiddenError('Only the platform hides so');
+    const product = await this.repository.findById(id);
+    if (product === null || !(await this.repository.hideUntil(id, until))) return null;
+    await this.invalidate(product.storeId);
+    return { storeId: product.storeId, name: product.name as Record<string, string> };
+  }
+
+  /**
+   * The report's time is up: back on sale. Not announced as «снова в наличии» — nobody saw it
+   * come back; the hours were a guess that the stall restocks, and favourites deserve more than that.
+   */
+  async restoreHidden(id: string, now: Date = new Date()): Promise<boolean> {
+    if (this.context().system !== true) throw new ForbiddenError('Only the platform restores so');
+    const product = await this.repository.findById(id);
+    if (product === null || !(await this.repository.restoreIfDue(id, now))) return false;
+    await this.invalidate(product.storeId);
+    return true;
+  }
+
+  /**
    * «Снова в наличии»: a good that could not be bought and now can is news to whoever saved it
    * (the favorites handler tells them, once a day at most). Only the turn from «no» to «yes» —
    * an edit of a good that was on the counter all along says nothing.

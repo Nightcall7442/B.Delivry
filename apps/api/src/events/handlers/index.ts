@@ -8,6 +8,7 @@ import type { DeliveryService } from '../../modules/delivery/service/delivery.se
 import type { EventBus } from '../event-bus.js';
 import { registerAuditHandlers } from './audit.handler.js';
 import { registerAutomationHandlers, type AutomationHandlerDeps } from './automation.handler.js';
+import { registerSensorHandlers, type SensorHandlerDeps } from './sensors.handler.js';
 import { registerCourierSearchHandlers } from './order-courier-search.handler.js';
 import { registerFavoritesSaleHandlers, type FavoritesSaleDeps } from './favorites-sale.handler.js';
 import {
@@ -34,6 +35,7 @@ export interface EventHandlerDeps {
   delivery: DeliveryService;
   favorites: FavoritesSaleDeps['favorites'];
   autopilot: AutomationHandlerDeps;
+  sensors: SensorHandlerDeps;
 }
 
 /**
@@ -56,4 +58,5 @@ export function registerEventHandlers(deps: EventHandlerDeps): void {
   registerCustomerPerksHandlers(deps.events, deps.perks);
   registerFavoritesSaleHandlers(deps.events, { favorites: deps.favorites, queue: deps.queue });
   registerAutomationHandlers(deps.events, deps.autopilot);
+  registerSensorHandlers(deps.events, deps.sensors);
 }

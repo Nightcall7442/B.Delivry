@@ -30,6 +30,7 @@ const as = (roles: string[]) =>
 
 interface World {
   policy?: Partial<OrderConfirmPolicy>;
+  sensors?: Record<string, unknown>;
   order?: Partial<OrderSnapshot>;
   delivered?: number;
   legacy?: boolean;
@@ -58,11 +59,15 @@ function setup(world: World = {}) {
     async policy() {
       return world.policy === undefined
         ? null
-        : { orderConfirm: world.policy, version: 3, updatedAt: NOW };
+        : { orderConfirm: world.policy, sensors: world.sensors ?? {}, version: 3, updatedAt: NOW };
     },
-    async savePolicy(orderConfirm: unknown) {
-      saved.push(orderConfirm);
-      world.policy = orderConfirm as OrderConfirmPolicy;
+    async savePolicy(policy: {
+      orderConfirm: OrderConfirmPolicy;
+      sensors: Record<string, unknown>;
+    }) {
+      saved.push(policy);
+      world.policy = policy.orderConfirm;
+      world.sensors = policy.sensors;
     },
     async order() {
       return order;
@@ -257,7 +262,10 @@ describe('the policy', () => {
       'shadow',
     );
     await expect(
-      run(() => service.updatePolicy({ mode: 'live' } as OrderConfirmPolicy), as(['OPERATOR'])),
+      run(
+        () => service.updatePolicy({ orderConfirm: { mode: 'live' } as OrderConfirmPolicy }),
+        as(['OPERATOR']),
+      ),
     ).rejects.toBeInstanceOf(ForbiddenError);
     await expect(run(() => service.getPolicy(), as(['CUSTOMER']))).rejects.toBeInstanceOf(
       ForbiddenError,
@@ -268,10 +276,32 @@ describe('the policy', () => {
   it('is saved whole, with defaults filled, and read back fresh', async () => {
     const { service, run, saved } = setup();
     const after = await run(
-      () => service.updatePolicy({ mode: 'live', maxTotal: null } as OrderConfirmPolicy),
+      () =>
+        service.updatePolicy({
+          orderConfirm: { mode: 'live', maxTotal: null } as OrderConfirmPolicy,
+        }),
       as(['ADMIN']),
     );
-    expect(saved[0]).toMatchObject({ mode: 'live', maxTotal: null, reviewMinutes: 5 });
+    expect(saved[0]).toMatchObject({
+      orderConfirm: { mode: 'live', maxTotal: null, reviewMinutes: 5 },
+      sensors: { hideMissingHours: 3, scalePhotoMinutes: 90, courierLooks: true },
+    });
     expect(after.orderConfirm).toMatchObject({ mode: 'live', maxTotal: null });
+  });
+
+  it('changes one part and keeps the other as it was', async () => {
+    const { service, run, saved } = setup({ policy: { mode: 'live', maxItems: 12 } });
+    const after = await run(
+      () =>
+        service.updatePolicy({
+          sensors: { hideMissingHours: null, scalePhotoMinutes: 30, courierLooks: false },
+        }),
+      as(['ADMIN']),
+    );
+    expect(saved[0]).toMatchObject({
+      orderConfirm: { mode: 'live', maxItems: 12 },
+      sensors: { hideMissingHours: null, scalePhotoMinutes: 30, courierLooks: false },
+    });
+    expect(await run(() => service.sensors())).toEqual(after.sensors);
   });
 });

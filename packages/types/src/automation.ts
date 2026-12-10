@@ -7,6 +7,7 @@ import type {
   DecisionReason,
   DecisionVerdict,
   HumanVerdict,
+  LookSource,
   PaymentMethod,
   ReviewFallback,
 } from '@bazar/constants';
@@ -29,8 +30,22 @@ export interface OrderConfirmPolicy {
   fallback: ReviewFallback;
 }
 
+/**
+ * The courier as the desk's eyes at the bazaar: what they report while buying changes the shelf and
+ * answers customers by itself.
+ */
+export interface SensorsPolicy {
+  /** A good the courier found missing is taken off sale for this many hours; null — never. */
+  hideMissingHours: number | null;
+  /** A courier's scale photo this fresh answers «Покажите товар» for the same good; null — never. */
+  scalePhotoMinutes: number | null;
+  /** Couriers at the stall see the waiting «Покажите товар» and may answer them. */
+  courierLooks: boolean;
+}
+
 export interface AutomationPolicyDto {
   orderConfirm: OrderConfirmPolicy;
+  sensors: SensorsPolicy;
   /** Grows on every change; each decision names the version it was made under. */
   version: number;
   updatedAt: IsoDateTime | null;
@@ -79,4 +94,14 @@ export interface AutomationStatsDto {
   topReasons: { code: DecisionReason; count: number }[];
   /** Enough checked verdicts and enough agreement to switch to live. */
   readyForLive: boolean;
+  sensors: SensorsStatsDto;
+}
+
+export interface SensorsStatsDto {
+  /** «Покажите товар» answered in the window, by who answered. */
+  looksAnswered: Record<LookSource, number>;
+  /** Asks that ran out unanswered in the window. */
+  looksLapsed: number;
+  /** Goods off sale right now on a courier's report, coming back by themselves. */
+  hiddenNow: number;
 }

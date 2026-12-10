@@ -4,15 +4,16 @@ import type {
   AutomationPolicyDto,
   AutomationStatsDto,
   OrderConfirmPolicy,
+  SensorsPolicy,
 } from '@bazar/types';
 
 import type { Http } from '../client.js';
 
 export const automationApi = (http: Http) => ({
   policy: () => http.request<AutomationPolicyDto>('GET', '/automation/policy'),
-  /** The whole policy each time: a save is a new version the decisions name. */
-  updatePolicy: (orderConfirm: OrderConfirmPolicy) =>
-    http.request<AutomationPolicyDto>('PUT', '/automation/policy', { body: { orderConfirm } }),
+  /** Either part, whole; what is not sent is kept. Each save is a new version. */
+  updatePolicy: (body: { orderConfirm?: OrderConfirmPolicy; sensors?: SensorsPolicy }) =>
+    http.request<AutomationPolicyDto>('PUT', '/automation/policy', { body }),
   /** Agreement with the desk over the last `days`. */
   stats: (days = 7) =>
     http.request<AutomationStatsDto>('GET', '/automation/stats', { query: { days } }),

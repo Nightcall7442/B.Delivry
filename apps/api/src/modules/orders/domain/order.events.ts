@@ -65,7 +65,15 @@ export interface OrderEventPayloads {
     previousTotal: number;
     total: number;
     currency: string;
-    missing: { orderItemId: string; name: Record<string, string>; quantity: number }[];
+    missing: {
+      orderItemId: string;
+      /** The good, when it still exists: what the stall ran out of. */
+      productId: string | null;
+      name: Record<string, string>;
+      quantity: number;
+    }[];
+    /** Scale photos taken in this report, of goods bought (some left on the line). */
+    photos: { productId: string; url: string }[];
   };
   'order.message': OrderRef & {
     courierId: string | null;

@@ -43,6 +43,18 @@ const as = (role: 'VENDOR' | 'OPERATOR' | 'ADMIN') =>
 /** The vendor the stall pays out to: holds the role, runs nothing. */
 const asVendor = as('VENDOR');
 const asOperator = as('OPERATOR');
+const asCourier = (courierId: string) =>
+  ({
+    ...base,
+    system: undefined,
+    user: {
+      id: `user-${courierId}`,
+      tenantId: 't1',
+      roles: ['COURIER'],
+      permissions: effectivePermissions(['COURIER'] as never),
+      courierId,
+    },
+  }) as never;
 
 interface Row {
   id: string;
@@ -52,6 +64,7 @@ interface Row {
   productId: string;
   photoUrl: string | null;
   answeredAt: Date | null;
+  source?: string | null;
   expiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -73,10 +86,25 @@ const matches = (row: Row, where: Record<string, unknown>): boolean =>
     if (want instanceof Object && 'gt' in (want as object)) {
       return have instanceof Date && have > (want as { gt: Date }).gt;
     }
+    if (want instanceof Object && 'in' in (want as object)) {
+      return (want as { in: unknown[] }).in.includes(have);
+    }
     return have === want;
   });
 
-function world() {
+interface Setup {
+  sensors?: {
+    hideMissingHours: number | null;
+    scalePhotoMinutes: number | null;
+    courierLooks: boolean;
+  };
+  /** Couriers buying at a stall right now. */
+  atStall?: { courierId: string; storeId: string }[];
+  /** The newest scale photo of a good, and when it was taken. */
+  scale?: { productId: string; url: string; weighedAt: Date };
+}
+
+function world(setup: Setup = {}) {
   const rows: Row[] = [];
   const sent: Record<string, unknown>[] = [];
   const emitted: { room: string; event: string; data: Record<string, unknown> }[] = [];
@@ -110,10 +138,10 @@ function world() {
       }) {
         const now = new Date();
         const row: Row = {
-          ...data,
-          id: `look-${++next}`,
           photoUrl: null,
           answeredAt: null,
+          ...data,
+          id: `look-${++next}`,
           createdAt: now,
           updatedAt: now,
         };
@@ -139,6 +167,25 @@ function world() {
           .map(withProduct);
       },
     },
+    order: {
+      async findMany({ where }: { where: { storeId?: string; courierId?: string | object } }) {
+        return (setup.atStall ?? []).filter(
+          (order) =>
+            (where.storeId === undefined || order.storeId === where.storeId) &&
+            (typeof where.courierId !== 'string' || order.courierId === where.courierId),
+        );
+      },
+    },
+    orderItem: {
+      async findFirst({ where }: { where: { productId: string; weighedAt: { gte: Date } } }) {
+        const scale = setup.scale;
+        return scale !== undefined &&
+          scale.productId === where.productId &&
+          scale.weighedAt >= where.weighedAt.gte
+          ? { weighingPhotoUrl: scale.url, weighedAt: scale.weighedAt }
+          : null;
+      },
+    },
     store: {
       async findFirst({ where }: { where: { id: string } }) {
         const product = PRODUCTS.find((p) => p.storeId === where.id);
@@ -160,6 +207,8 @@ function world() {
     },
     logger,
     events: { async publish() {} },
+    sensors: async () =>
+      setup.sensors ?? { hideMissingHours: 3, scalePhotoMinutes: 90, courierLooks: true },
   } as never);
   return { service, rows, sent, emitted, listed };
 }
@@ -265,5 +314,103 @@ describe('the stall’s answer', () => {
     await expect(runWithContext(base, () => service.livePhotos('grapes'))).rejects.toThrow(
       /not found/i,
     );
+  });
+});
+
+describe('answers that need no desk', () => {
+  const melonOnScale = (minutesAgo: number) => ({
+    productId: 'melon',
+    url: 'https://cdn.example/scale.jpg',
+    weighedAt: new Date(Date.now() - minutesAgo * 60_000),
+  });
+
+  it('a courier weighed the good minutes ago: the ask is answered on the spot, with when it was shot', async () => {
+    const scale = melonOnScale(20);
+    const { service, emitted, sent } = world({ scale });
+    const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
+    expect(look).toMatchObject({
+      photoUrl: scale.url,
+      answeredAt: scale.weighedAt,
+      source: 'scale',
+    });
+    // Nobody had to be asked, and the customer is looking at the answer already: no push.
+    expect(emitted).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it('an old scale photo, or the tenant’s no, leaves the ask to people', async () => {
+    const stale = world({ scale: melonOnScale(200) });
+    expect(
+      (await runWithContext(asCustomer('c1'), () => stale.service.ask('melon'))).photoUrl,
+    ).toBeNull();
+    const off = world({
+      scale: melonOnScale(1),
+      sensors: { hideMissingHours: 3, scalePhotoMinutes: null, courierLooks: true },
+    });
+    expect(
+      (await runWithContext(asCustomer('c1'), () => off.service.ask('melon'))).photoUrl,
+    ).toBeNull();
+  });
+
+  it('a photo on the scale answers every ask still waiting for the good', async () => {
+    const { service, rows, sent } = world();
+    await runWithContext(asCustomer('c1'), () => service.ask('melon'));
+    await runWithContext(asCustomer('c2'), () => service.ask('melon'));
+    await runWithContext(asCustomer('c3'), () => service.ask('lamb'));
+    expect(
+      await runWithContext(base, () =>
+        service.answerFromScale('melon', 'https://cdn.example/s.jpg'),
+      ),
+    ).toBe(2);
+    expect(rows.map((row) => [row.productId, row.source ?? null])).toEqual([
+      ['melon', 'scale'],
+      ['melon', 'scale'],
+      ['lamb', null],
+    ]);
+    expect(sent.map((job) => (job['params'] as { title: string }).title)).toEqual([
+      'Курьер показал товар',
+      'Курьер показал товар',
+    ]);
+    // Only the platform answers on a weighing report.
+    await expect(
+      runWithContext(asOperator, () => service.answerFromScale('melon', 'https://x/y.jpg')),
+    ).rejects.toThrow();
+  });
+
+  it('the courier buying at that stall sees the ask, and may answer it', async () => {
+    const atStall = [
+      { courierId: 'k-here', storeId: 'st1' },
+      { courierId: 'k-elsewhere', storeId: 'st9' },
+    ];
+    const { service, emitted } = world({ atStall });
+    const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
+    expect(emitted.map((each) => each.room)).toEqual(['operator:tashkent', 'courier:k-here']);
+    expect(emitted[1]).toMatchObject({
+      event: WS_EVENT.COURIER_LOOK_REQUEST,
+      data: { lookId: look.id, storeId: 'st1' },
+    });
+
+    expect(await runWithContext(asCourier('k-here'), () => service.atStall())).toHaveLength(1);
+    expect(await runWithContext(asCourier('k-elsewhere'), () => service.atStall())).toEqual([]);
+    await expect(
+      runWithContext(asCourier('k-elsewhere'), () => service.answer(look.id, 'https://x/a.jpg')),
+    ).rejects.toThrow(/buying at this stall/);
+    const answered = await runWithContext(asCourier('k-here'), () =>
+      service.answer(look.id, 'https://x/b.jpg'),
+    );
+    expect(answered).toMatchObject({ photoUrl: 'https://x/b.jpg', source: 'courier' });
+  });
+
+  it('keeps couriers out when the tenant keeps the photos with the desk', async () => {
+    const { service, emitted } = world({
+      atStall: [{ courierId: 'k-here', storeId: 'st1' }],
+      sensors: { hideMissingHours: 3, scalePhotoMinutes: 90, courierLooks: false },
+    });
+    const look = await runWithContext(asCustomer('c1'), () => service.ask('melon'));
+    expect(emitted.map((each) => each.room)).toEqual(['operator:tashkent']);
+    expect(await runWithContext(asCourier('k-here'), () => service.atStall())).toEqual([]);
+    await expect(
+      runWithContext(asCourier('k-here'), () => service.answer(look.id, 'https://x/b.jpg')),
+    ).rejects.toThrow();
   });
 });

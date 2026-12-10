@@ -878,6 +878,7 @@ const PRODUCTS: ProductDto[] = PRODUCT_SEEDS.map(
     id,
     tenantId: TENANT,
     arrivedAt: null,
+    hiddenUntil: null,
     tags: [],
     ...stamps,
     storeId,

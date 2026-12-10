@@ -16,7 +16,7 @@ export class AutomationController extends BaseController {
     this.ok(reply, await this.service.getPolicy());
 
   updatePolicy = async (request: FastifyRequest, reply: FastifyReply) =>
-    this.ok(reply, await this.service.updatePolicy(body<UpdatePolicyBody>(request).orderConfirm));
+    this.ok(reply, await this.service.updatePolicy(body<UpdatePolicyBody>(request)));
 
   stats = async (request: FastifyRequest, reply: FastifyReply) =>
     this.ok(reply, await this.service.stats(query<{ days: number }>(request).days));

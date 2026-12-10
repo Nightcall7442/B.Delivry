@@ -36,7 +36,10 @@ const median = (values: number[]): number | null => {
     : Math.round((sorted[middle - 1]! + sorted[middle]!) / 2);
 };
 
-export function agreementStats(pairs: readonly DecisionPair[], since: Date): AutomationStatsDto {
+export function agreementStats(
+  pairs: readonly DecisionPair[],
+  since: Date,
+): Omit<AutomationStatsDto, 'sensors'> {
   const verdicts: Record<DecisionVerdict, number> = {
     [DECISION_VERDICT.CONFIRM]: 0,
     [DECISION_VERDICT.REVIEW]: 0,

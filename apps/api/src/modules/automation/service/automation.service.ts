@@ -19,6 +19,7 @@ import {
   ORDER_STATUS,
   REVIEW_FALLBACK,
   type HumanVerdict,
+  type LookSource,
   type PaymentMethod,
   type PaymentStatus,
 } from '@bazar/constants';
@@ -29,6 +30,7 @@ import {
   type AutomationStatsDto,
   type DecisionReasonDto,
   type OrderConfirmPolicy,
+  type SensorsPolicy,
 } from '@bazar/types';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import { cached, type CacheStore } from '../../../infrastructure/redis/cache.js';
@@ -47,7 +49,7 @@ import type {
   DecisionRow,
   OrderSnapshot,
 } from '../repository/automation.repository.js';
-import { orderConfirmPolicySchema } from '../schemas/index.js';
+import { orderConfirmPolicySchema, sensorsPolicySchema } from '../schemas/index.js';
 
 const POLICY_TTL_SECONDS = 300;
 const POLICY_TAG = 'automation-policy';
@@ -97,6 +99,7 @@ export class AutomationService extends BaseService {
         return {
           // Defaults fill whatever the stored JSON lacks; a rule added later needs no migration.
           orderConfirm: orderConfirmPolicySchema.parse(row?.orderConfirm ?? {}),
+          sensors: sensorsPolicySchema.parse(row?.sensors ?? {}),
           version: row?.version ?? 0,
           updatedAt: row?.updatedAt.toISOString() ?? null,
         };
@@ -111,17 +114,33 @@ export class AutomationService extends BaseService {
     return this.policy();
   }
 
-  async updatePolicy(orderConfirm: OrderConfirmPolicy): Promise<AutomationPolicyDto> {
+  /** Either part alone; the other is kept as it is. */
+  async updatePolicy(input: {
+    orderConfirm?: OrderConfirmPolicy | undefined;
+    sensors?: SensorsPolicy | undefined;
+  }): Promise<AutomationPolicyDto> {
     this.authorize(PERMISSION.SETTINGS_WRITE);
     const before = await this.policy();
-    const valid = orderConfirmPolicySchema.parse(orderConfirm);
+    const valid = {
+      orderConfirm: orderConfirmPolicySchema.parse(input.orderConfirm ?? before.orderConfirm),
+      sensors: sensorsPolicySchema.parse(input.sensors ?? before.sensors),
+    };
     await this.repository.savePolicy(valid, this.context().user?.id ?? null);
     await this.cache.invalidateByTag(POLICY_TAG);
     this.logger.warn(
-      { before: before.orderConfirm, after: valid, actorId: this.context().user?.id ?? null },
+      {
+        before: { orderConfirm: before.orderConfirm, sensors: before.sensors },
+        after: valid,
+        actorId: this.context().user?.id ?? null,
+      },
       'automation policy changed',
     );
     return this.policy();
+  }
+
+  /** The courier-as-sensor settings, for the handlers and services that act on a report. */
+  async sensors(): Promise<SensorsPolicy> {
+    return (await this.policy()).sensors;
   }
 
   // ------------------------------------------------------------------ deciding
@@ -273,7 +292,17 @@ export class AutomationService extends BaseService {
       humanVerdict: row.humanVerdict as DecisionPair['humanVerdict'],
       humanAt: row.humanAt,
     }));
-    return agreementStats(pairs, since);
+    const counts = await this.repository.sensorCounts(since, this.now());
+    const looksAnswered: Record<LookSource, number> = { desk: 0, scale: 0, courier: 0 };
+    for (const row of counts.answered) {
+      if (row.source !== null && row.source in looksAnswered) {
+        looksAnswered[row.source as LookSource] += row.count;
+      }
+    }
+    return {
+      ...agreementStats(pairs, since),
+      sensors: { looksAnswered, looksLapsed: counts.lapsed, hiddenNow: counts.hiddenNow },
+    };
   }
 }
 

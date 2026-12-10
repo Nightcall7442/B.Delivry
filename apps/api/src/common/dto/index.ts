@@ -175,6 +175,8 @@ export function toProductDto(
     images: [...row.images].sort((a, b) => a.sortOrder - b.sortOrder).map(toImageDto),
     available: row.available,
     stock: decimal(row.stock),
+    // Absent on a row cached before the column existed: read as «not hidden», never as a crash.
+    hiddenUntil: row.hiddenUntil ? new Date(row.hiddenUntil).toISOString() : null,
     rating: row.rating,
     reviewCount: row.reviewCount,
   };
@@ -616,6 +618,7 @@ export function toLookDto(row: LookRow, now: Date = new Date()): ProductLookDto 
     status: row.photoUrl !== null ? 'ANSWERED' : row.expiresAt > now ? 'WAITING' : 'LAPSED',
     photoUrl: row.photoUrl,
     answeredAt: row.answeredAt === null ? null : iso(row.answeredAt),
+    source: row.source as ProductLookDto['source'],
     expiresAt: iso(row.expiresAt),
   };
 }

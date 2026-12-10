@@ -784,8 +784,22 @@ export class OrdersService extends BaseService {
       const now = actual.actualQuantity;
       const short = now === 0 || (!WEIGHTED_UNITS.includes(item.unit) && now < before);
       return short && now < before
-        ? [{ orderItemId: item.id, name: item.name as Record<string, string>, quantity: now }]
+        ? [
+            {
+              orderItemId: item.id,
+              productId: item.productId,
+              name: item.name as Record<string, string>,
+              quantity: now,
+            },
+          ]
         : [];
+    });
+    // Fresh photos of goods on the scale: the courier's eyes, which may answer «Покажите товар».
+    const photos = actuals.flatMap((actual) => {
+      const productId = lines.get(actual.orderItemId)?.productId ?? null;
+      return actual.photoUrl === undefined || productId === null || actual.actualQuantity === 0
+        ? []
+        : [{ productId, url: actual.photoUrl }];
     });
 
     const { previousTotal, total } = await runInTransaction(this.prisma, (tx) =>
@@ -806,6 +820,7 @@ export class OrdersService extends BaseService {
         total,
         currency: order.currency,
         missing,
+        photos,
       }),
     );
 

@@ -2,7 +2,7 @@
  * product types / DTOs.
  */
 import type { ProductUnit, StoreTag } from '@bazar/constants';
-import type { Id, ImageDto, MoneyDto, TenantEntity, Translated } from './common.js';
+import type { Id, ImageDto, IsoDateTime, MoneyDto, TenantEntity, Translated } from './common.js';
 
 /**
  * A quantity price: from `minQuantity` (in the product's unit) the whole line is priced at `price`
@@ -34,6 +34,8 @@ export interface ProductDto extends TenantEntity {
   available: boolean;
   /** null = the seller does not track stock (typical for a bazaar stall). */
   stock: number | null;
+  /** Off sale on a courier's report that the stall ran out; back on sale by itself at this time. */
+  hiddenUntil: IsoDateTime | null;
   rating: number;
   reviewCount: number;
   /** The vendor marked it as arrived today; null or older than a day = nothing special. */

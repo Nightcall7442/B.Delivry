@@ -15,7 +15,7 @@ import {
   type PaymentMethod,
   type PaymentStatus,
 } from '@bazar/constants';
-import type { DecisionReasonDto, OrderConfirmPolicy } from '@bazar/types';
+import type { DecisionReasonDto, OrderConfirmPolicy, SensorsPolicy } from '@bazar/types';
 
 /**
  * A new tenant starts in shadow: nothing is decided for the desk, but from the first order on the
@@ -32,6 +32,16 @@ export const DEFAULT_ORDER_CONFIRM_POLICY: OrderConfirmPolicy = {
   methods: Object.values(PAYMENT_METHOD),
   reviewMinutes: 5,
   fallback: REVIEW_FALLBACK.ESCALATE,
+};
+
+/**
+ * On from the start: hiding what the courier found missing spares the next customers an order the
+ * stall cannot fill, and is undone by itself; a scale photo minutes old is the honest «now».
+ */
+export const DEFAULT_SENSORS_POLICY: SensorsPolicy = {
+  hideMissingHours: 3,
+  scalePhotoMinutes: 90,
+  courierLooks: true,
 };
 
 /** What the rules look at. Gathered once by the service; nothing here reads the world. */

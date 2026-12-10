@@ -773,6 +773,16 @@ function Products({
                 >
                   {product.available ? 'да' : 'нет'}
                 </button>
+                {/* Off on a courier's report: it comes back by itself; a tap puts it back now. */}
+                {!product.available && product.hiddenUntil ? (
+                  <span className="mt-1 block text-xs text-ink-muted">
+                    курьер не нашёл; вернётся в{' '}
+                    {new Date(product.hiddenUntil).toLocaleTimeString('ru-RU', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                ) : null}
               </td>
               <td className="px-4 py-2 text-right">
                 <button type="button" className="btn-secondary" onClick={() => void save(product)}>

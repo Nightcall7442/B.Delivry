@@ -320,6 +320,8 @@ model TenantSettings {
 model AutomationPolicy {
   tenantId     String   @id
   orderConfirm Json
+  // The courier as the desk's eyes: hide what ran out, answer «Покажите товар» from the scale.
+  sensors      Json     @default("{}")
   version      Int      @default(1)
   updatedById  String?
   createdAt    DateTime @default(now())
@@ -932,9 +934,12 @@ model Product {
   quantityStep Decimal @default(1) @db.Decimal(10, 3)
   weightGrams  Int?
 
-  available Boolean  @default(true)
+  available   Boolean   @default(true)
   // null = the seller does not track stock (typical for a bazaar stall).
-  stock     Decimal? @db.Decimal(10, 3)
+  stock       Decimal?  @db.Decimal(10, 3)
+  // Taken off sale on a courier's report that the stall ran out: back on sale by itself at this
+  // time, unless the desk sets the good by hand before (which clears it).
+  hiddenUntil DateTime?
 
   rating      Float @default(0)
   reviewCount Int   @default(0)
@@ -1215,13 +1220,16 @@ model OrderItem {
 
   // Weighed goods: what the courier actually bought at the stall, and the
   // photo of the scale that proves it.
-  actualQuantity   Decimal? @db.Decimal(10, 3)
+  actualQuantity   Decimal?  @db.Decimal(10, 3)
   actualTotal      Int?
   weighingPhotoUrl String?
+  // When the scale photo was taken: a fresh one answers «Покажите товар» for the same good.
+  weighedAt        DateTime?
 
   createdAt DateTime @default(now())
 
   @@index([orderId])
+  @@index([productId, weighedAt])
   @@map("order_items")
 }
 
@@ -1287,6 +1295,8 @@ model ProductLook {
   productId  String
   product    Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
   photoUrl   String?
+  // desk | scale | courier: who answered (null while waiting).
+  source     String?
   answeredAt DateTime?
   // How long the ask waits for the stall.
   expiresAt  DateTime

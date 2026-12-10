@@ -35,6 +35,8 @@ export function looksRoutes(controller: LooksController) {
     );
     // The desk's queue: every photo still waiting, across the stalls.
     app.get('/open', { preHandler: requireAuth }, controller.open);
+    // A courier's: the asks waiting at the stalls they are buying at right now.
+    app.get('/at-stall', { preHandler: requireAuth }, controller.atStall);
     app.get(
       '/',
       { preHandler: [requireAuth, validate({ query: storeQuery })] },

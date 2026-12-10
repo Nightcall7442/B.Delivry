@@ -30,6 +30,12 @@ export class LooksController extends BaseController {
       (await this.service.open()).map((row) => toLookDto(row)),
     );
 
+  atStall = async (_request: FastifyRequest, reply: FastifyReply) =>
+    this.ok(
+      reply,
+      (await this.service.atStall()).map((row) => toLookDto(row)),
+    );
+
   forStore = async (request: FastifyRequest, reply: FastifyReply) => {
     const { storeId } = query<{ storeId: string }>(request);
     return this.ok(

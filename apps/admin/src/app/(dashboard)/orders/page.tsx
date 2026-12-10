@@ -23,6 +23,10 @@ export default function OrdersPage() {
   const [loading, setLoading] = useState(true);
   /** Orders whose time with the desk ran out, as the autopilot reported them; cleared once moved. */
   const [overdue, setOverdue] = useState<Record<string, { number: string; waited: number }>>({});
+  /** Goods a courier found missing, off sale for now: the desk may want to call the stall. */
+  const [hidden, setHidden] = useState<
+    Record<string, { name: string; storeId: string; until: string }>
+  >({});
 
   const load = useCallback(async () => {
     const page = await api().orders.list({
@@ -49,12 +53,19 @@ export default function OrdersPage() {
       }
       void load();
     });
-    const offOverdue = realtime.on(WS_EVENT.OPERATOR_ATTENTION, (event) =>
-      setOverdue((before) => ({
-        ...before,
-        [event.orderId]: { number: event.number, waited: event.waitedMinutes },
-      })),
-    );
+    const offOverdue = realtime.on(WS_EVENT.OPERATOR_ATTENTION, (event) => {
+      if (event.kind === 'order.overdue') {
+        setOverdue((before) => ({
+          ...before,
+          [event.orderId]: { number: event.number, waited: event.waitedMinutes },
+        }));
+      } else {
+        setHidden((before) => ({
+          ...before,
+          [event.productId]: { name: event.name, storeId: event.storeId, until: event.until },
+        }));
+      }
+    });
     void realtime.connect();
     api()
       .geo.cities()
@@ -122,6 +133,29 @@ export default function OrdersPage() {
               ({item.waited} мин)
             </span>
           ))}
+        </div>
+      ) : null}
+
+      {Object.keys(hidden).length > 0 ? (
+        <div className="card mt-4 p-3 text-sm">
+          <span className="font-bold">Курьер не нашёл на прилавке — сняли с продажи:</span>{' '}
+          {Object.entries(hidden).map(([productId, item], index) => (
+            <span key={productId}>
+              {index > 0 ? ', ' : ''}
+              <Link href={`/stores/${item.storeId}`} className="underline">
+                {item.name}
+              </Link>{' '}
+              (до{' '}
+              {new Date(item.until).toLocaleTimeString('ru-RU', {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+              )
+            </span>
+          ))}
+          <button type="button" className="ml-2 text-xs underline" onClick={() => setHidden({})}>
+            скрыть список
+          </button>
         </div>
       ) : null}
 

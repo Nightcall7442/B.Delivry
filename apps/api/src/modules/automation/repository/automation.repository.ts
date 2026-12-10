@@ -39,15 +39,38 @@ export class AutomationRepository extends BaseRepository {
 
   /** Every save is a new version, so a decision can always name the rules it was made under. */
   savePolicy(
-    orderConfirm: Prisma.InputJsonValue,
+    policy: { orderConfirm: Prisma.InputJsonValue; sensors: Prisma.InputJsonValue },
     userId: string | null,
   ): Promise<AutomationPolicy> {
     const { tenantId } = this.tenantScope();
     return this.prisma.automationPolicy.upsert({
       where: { tenantId },
-      create: { tenantId, orderConfirm, updatedById: userId },
-      update: { orderConfirm, updatedById: userId, version: { increment: 1 } },
+      create: { tenantId, ...policy, updatedById: userId },
+      update: { ...policy, updatedById: userId, version: { increment: 1 } },
     });
+  }
+
+  /** What the courier's reports did on their own, over the window. */
+  async sensorCounts(since: Date, now: Date) {
+    const scope = this.tenantScope();
+    const [answered, lapsed, hiddenNow] = await Promise.all([
+      this.prisma.productLook.groupBy({
+        by: ['source'],
+        where: { ...scope, answeredAt: { gte: since } },
+        _count: { _all: true },
+      }),
+      this.prisma.productLook.count({
+        where: { ...scope, photoUrl: null, expiresAt: { gte: since, lte: now } },
+      }),
+      this.prisma.product.count({
+        where: { ...scope, deletedAt: null, available: false, hiddenUntil: { gt: now } },
+      }),
+    ]);
+    return {
+      answered: answered.map((row) => ({ source: row.source, count: row._count._all })),
+      lapsed,
+      hiddenNow,
+    };
   }
 
   async order(orderId: string): Promise<OrderSnapshot | null> {

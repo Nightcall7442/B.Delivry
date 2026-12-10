@@ -12,6 +12,12 @@ rest, and how far the machine can be trusted.
   again when its money arrives (`events/handlers/automation.handler.ts`); writes the decision; starts
   the desk's clock (`jobs/workers/order-review-deadline.job.ts`); records a person's call.
 
+- Sensors (`policy.sensors`): the courier as the desk's eyes. On their weighing report
+  (`events/handlers/sensors.handler.ts`) a missing good comes off sale for a few hours
+  (`ProductsService.hideAsMissing`, back via `jobs/workers/restore-hidden-product.job.ts`), and a
+  scale photo answers the waiting «Покажите товар» (`LooksService.answerFromScale`); a fresh one
+  answers a new ask on the spot, and a courier at the stall may answer it (`GET /looks/at-stall`).
+
 Modes: `off` (nothing written; the old `autoConfirmOrders` cash switch applies), `shadow` (the
 default: decides and writes, a person still confirms), `live` (confirms what passes).
 

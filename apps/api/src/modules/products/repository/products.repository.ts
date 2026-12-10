@@ -261,8 +261,33 @@ export class ProductsRepository extends BaseRepository {
     ]);
   }
 
+  /** The desk's hand: whatever a courier's report set, this is the last word, so it clears it. */
   async setAvailability(id: string, available: boolean): Promise<void> {
-    await this.prisma.product.update({ where: this.scoped({ id }), data: { available } });
+    await this.prisma.product.update({
+      where: this.scoped({ id }),
+      data: { available, hiddenUntil: null },
+    });
+  }
+
+  /** Off sale until `until`, if it is on sale now: a good already off is the desk's, not touched. */
+  async hideUntil(id: string, until: Date): Promise<boolean> {
+    const { count } = await this.prisma.product.updateMany({
+      where: this.scoped({ id, available: true, deletedAt: null }),
+      data: { available: false, hiddenUntil: until },
+    });
+    return count > 0;
+  }
+
+  /**
+   * Back on sale once its time is up — only if it is still off on that same report: the desk may
+   * have set it by hand since (which cleared `hiddenUntil`), or a later report may have pushed it on.
+   */
+  async restoreIfDue(id: string, now: Date): Promise<boolean> {
+    const { count } = await this.prisma.product.updateMany({
+      where: this.scoped({ id, available: false, deletedAt: null, hiddenUntil: { lte: now } }),
+      data: { available: true, hiddenUntil: null },
+    });
+    return count > 0;
   }
 
   /** Soft delete: past order items keep pointing at this row. */

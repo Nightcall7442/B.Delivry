@@ -321,7 +321,9 @@ export class OrdersRepository extends BaseRepository {
         data: {
           actualQuantity: actual.actualQuantity,
           actualTotal: lineTotal,
-          ...(actual.photoUrl !== undefined ? { weighingPhotoUrl: actual.photoUrl } : {}),
+          ...(actual.photoUrl !== undefined
+            ? { weighingPhotoUrl: actual.photoUrl, weighedAt: new Date() }
+            : {}),
         },
       });
     }

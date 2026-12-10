@@ -203,7 +203,8 @@ describe('ProductsRepository.setAvailability and softDelete', () => {
     expect(opsOf(calls)).toEqual(['product.update']);
     expect(calls[0]?.args).toEqual({
       where: { id: 'p1', tenantId: TENANT },
-      data: { available: false },
+      // The desk's hand clears whatever a courier's report set.
+      data: { available: false, hiddenUntil: null },
     });
   });
 

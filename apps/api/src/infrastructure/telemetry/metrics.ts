@@ -39,6 +39,14 @@ export const automationDecisions = new Counter({
   registers: [registry],
 });
 
+/** What the courier's reports did by themselves: goods hidden, «Покажите товар» answered. */
+export const automationSensors = new Counter({
+  name: 'bazar_automation_sensors_total',
+  help: 'Actions taken on courier reports without the desk',
+  labelNames: ['action'] as const,
+  registers: [registry],
+});
+
 /** Orders nobody on the desk answered in time, by what happened next. */
 export const automationDeadlines = new Counter({
   name: 'bazar_automation_deadlines_total',
