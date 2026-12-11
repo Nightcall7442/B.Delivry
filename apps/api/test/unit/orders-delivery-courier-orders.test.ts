@@ -4,31 +4,18 @@
  * the customer pays. Both now belong to the courier the order is assigned to, and repricing to the
  * stretch in which the courier is at the stall weighing, with numbers a scale could show.
  */
-import { effectivePermissions } from '@bazar/auth';
-import { ORDER_STATUS, type OrderStatus } from '@bazar/constants';
+import { ORDER_STATUS, WEIGHING_STATUSES, type OrderStatus } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
 import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
-import {
-  maxActualQuantity,
-  WEIGHING_STATUSES,
-} from '../../src/modules/orders/domain/order-weighing.js';
+import { maxActualQuantity } from '../../src/modules/orders/domain/order-weighing.js';
 import { OrdersRepository } from '../../src/modules/orders/repository/orders.repository.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
+import { contextAs, type CallerIds, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}-${Object.values(ids).join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
+/** Callers with different ids are different people here, down to the user id. */
+const as = (roles: string[], ids: CallerIds = {}) =>
+  contextAs(roles, ids, { userId: `user-${roles.join('-')}-${Object.values(ids).join('-')}` });
 
 const ownCourier = as(['COURIER'], { courierId: 'courier-1' });
 const otherCourier = as(['COURIER'], { courierId: 'courier-2' });
@@ -88,13 +75,13 @@ function service(
       settled.push(orderId);
     },
     isWeighingPhoto: (url: string) => url.startsWith('https://cdn.test/'),
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: {
       async publish(event: { name: string; payload: Record<string, unknown> }) {
         published.push(event);
       },
     },
-    autoConfirm: async () => false,
+    decideOnPlacement: async () => false,
   } as never);
   return { svc, moves, applied, published, settled };
 }
@@ -292,9 +279,9 @@ describe('actual-quantities', () => {
 
     const { svc, applied, published } = service(ORDER_STATUS.PICKING_UP);
     for (const actualQuantity of [-1, Number.NaN, 4.01, 200, 10_000]) {
-      await expect(
-        runWithContext(ownCourier, () => svc.reprice('o1', [kg(actualQuantity)])),
-      ).rejects.toBeInstanceOf(ConflictError);
+      const refused = runWithContext(ownCourier, () => svc.reprice('o1', [kg(actualQuantity)]));
+      await expect(refused).rejects.toBeInstanceOf(ConflictError);
+      await expect(refused).rejects.toMatchObject({ code: 'QUANTITY_OUT_OF_RANGE' });
     }
     expect(applied).toEqual([]);
 
@@ -327,9 +314,9 @@ describe('actual-quantities', () => {
       'file:///etc/passwd',
       'https://elsewhere.example/scale.jpg',
     ]) {
-      await expect(
-        runWithContext(ownCourier, () => svc.reprice('o1', [kg(2, photoUrl)])),
-      ).rejects.toBeInstanceOf(ConflictError);
+      const refused = runWithContext(ownCourier, () => svc.reprice('o1', [kg(2, photoUrl)]));
+      await expect(refused).rejects.toBeInstanceOf(ConflictError);
+      await expect(refused).rejects.toMatchObject({ code: 'PHOTO_NOT_UPLOADED' });
     }
     expect(applied).toEqual([]);
   });
@@ -361,7 +348,7 @@ describe('OrdersRepository.applyActualQuantities', () => {
     deliveryFee: 5_000,
     serviceFee: 0,
     discount: 0,
-    maxTotal: null,
+    billLimit: null,
     paymentStatus: 'PENDING',
     updatedAt: readAt,
     items,
@@ -477,7 +464,7 @@ describe('the bill as the customer agreed it', () => {
     deliveryFee: 5_000,
     serviceFee: 0,
     discount: 0,
-    maxTotal: null as number | null,
+    billLimit: null as number | null,
     paymentStatus: 'PENDING',
     updatedAt: new Date('2026-12-10T09:00:00Z'),
     items,
@@ -519,17 +506,17 @@ describe('the bill as the customer agreed it', () => {
 
   it('lets the scale go as far as the customer’s limit, and not a tiyin further', async () => {
     // 2.5 kg comes to 55 000 with the fee: exactly the limit.
-    const atLimit = weigh({ ...base, maxTotal: 55_000 }, 2.5);
+    const atLimit = weigh({ ...base, billLimit: 55_000 }, 2.5);
     await expect(atLimit.result).resolves.toEqual({ previousTotal: 50_000, total: 55_000 });
 
-    const over = weigh({ ...base, maxTotal: 54_999 }, 2.5);
+    const over = weigh({ ...base, billLimit: 54_999 }, 2.5);
     await expect(over.result).rejects.toMatchObject({ code: 'BILL_LIMIT' });
     expect(over.calls).toEqual(['order.findFirst']);
   });
 
   it('has no limit on an order placed before limits existed', async () => {
     // Four times the 1 kg ordered at 10 000: 40 000 more than the line's original 10 000.
-    await expect(weigh({ ...base, maxTotal: null }, 4).result).resolves.toMatchObject({
+    await expect(weigh({ ...base, billLimit: null }, 4).result).resolves.toMatchObject({
       total: 70_000,
     });
   });
@@ -591,6 +578,7 @@ describe('the bill as the customer agreed it', () => {
     };
     const bag = weigh(empty, 0);
     await expect(bag.result).rejects.toBeInstanceOf(ConflictError);
+    await expect(bag.result).rejects.toMatchObject({ code: 'NOTHING_LEFT' });
     expect(bag.calls).toEqual(['order.findFirst']);
   });
 

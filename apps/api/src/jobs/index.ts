@@ -22,23 +22,26 @@ import { autopilotSweepJob } from './workers/autopilot-sweep.job.js';
 export * from './queues.js';
 export { registerSchedulers } from './schedulers/index.js';
 
-export type JobHandler = (payload: never) => Promise<void>;
+/**
+ * A handler as a queue holds it: the payload comes back from the queue untyped (BullMQ's
+ * `job.data`, the in-memory queue's copy). `register` below is where each handler is pinned to
+ * its own `JobPayloads[K]`, so that is the one cast.
+ */
+export type JobHandler = (payload: unknown) => Promise<void>;
 
 /**
  * The full map of job name to handler. Used by the worker process to build
  * BullMQ workers, and by the in-memory queue so a Redis-less dev run still
  * exercises the same code.
  */
-export function buildJobHandlers(
-  container: Container,
-): Map<JobName, (payload: never) => Promise<void>> {
-  const handlers = new Map<JobName, (payload: never) => Promise<void>>();
+export function buildJobHandlers(container: Container): Map<JobName, JobHandler> {
+  const handlers = new Map<JobName, JobHandler>();
 
   const register = <K extends JobName>(
     name: K,
     handler: (payload: JobPayloads[K]) => Promise<void>,
   ): void => {
-    handlers.set(name, handler as (payload: never) => Promise<void>);
+    handlers.set(name, handler as JobHandler);
   };
 
   register(JOB.FIND_COURIER, findCourierJob(container));

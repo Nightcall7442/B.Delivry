@@ -4,8 +4,9 @@
  * owner) was a query string away from anyone. Only the desk, which runs the stalls, sees those. The rule lives here once, and the repositories read the viewer from the ambient
  * request context — the same way they read the tenant — because a forgotten argument is a leak.
  */
-import { PERMISSION, type StoreStatus } from '@bazar/constants';
+import type { StoreStatus } from '@bazar/constants';
 import type { Prisma } from '@prisma/client';
+import { isDesk } from '../../../common/base/desk.js';
 import { getContext } from '../../../common/tenant/tenant-context.js';
 
 /** Live, or closed for now. DRAFT, PENDING_REVIEW and SUSPENDED are the desk's business. */
@@ -31,7 +32,7 @@ export function currentViewer(): Viewer {
   if (context.system === true) return { staff: true };
   const user = context.user;
   if (user === null || user === undefined) return ANONYMOUS;
-  return { staff: user.permissions.includes(PERMISSION.ORDER_READ_ANY) };
+  return { staff: isDesk(user) };
 }
 
 /** A vendor the platform has suspended or rejected: its stalls are shut, whatever their own status says. */

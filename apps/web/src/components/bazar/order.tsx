@@ -21,13 +21,14 @@ import {
   paymentMethodText,
   paymentStatusText,
   repeatQuantities,
+  shownBillLimit,
   slotLabel,
   slotTime,
-  billLimitShown,
   startOnlinePayment,
   tr,
   unitLabel,
 } from '@bazar/storefront';
+import { useAskClock } from '@bazar/storefront/react';
 import { createT, type MessageKey } from '@bazar/i18n';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -44,7 +45,7 @@ import { useLiveOrder } from '@/features/orders';
 import { api } from '@/lib/api';
 
 import s from './bazar.module.css';
-import { SubstitutionQuestions, SubstitutionSummary, useAskClock } from './substitution-asks';
+import { SubstitutionQuestions, SubstitutionSummary } from './substitution-asks';
 
 const VEHICLES = ['FOOT', 'BICYCLE', 'SCOOTER', 'MOTORBIKE', 'CAR', 'VAN'];
 
@@ -217,6 +218,7 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
 
   const payDue = onlinePaymentDue(order);
   const weighed = order.items.some((item) => item.actualQuantity !== null);
+  const billLimit = shownBillLimit(order);
   const home = order.address.point ?? order.store.point ?? DEFAULT_POINT;
   const stall = order.store.point ?? home;
   // Follow the courier while there is one; otherwise show the whole trip.
@@ -495,12 +497,12 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
               <dd>{t.money(order.totals.total.amount)}</dd>
             </div>
           </dl>
-          {order.billLimit && billLimitShown(order) ? (
+          {billLimit !== null ? (
             // The promise from checkout: weighed goods may come out heavier, the bill not past this.
             // A trip over several stalls is one order per stall, each held to its own limit.
             <p className={s.rcHint}>
               {t(order.groupId ? 'order.billLimitStall' : 'order.billLimit', {
-                amount: t.money(order.billLimit.amount),
+                amount: t.money(billLimit),
               })}
             </p>
           ) : null}

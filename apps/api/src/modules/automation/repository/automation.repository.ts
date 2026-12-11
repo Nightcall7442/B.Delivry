@@ -6,6 +6,7 @@ import { AUTOMATION, AUTOMATION_MODE, DECISION_VERDICT, ORDER_STATUS } from '@ba
 import type { AutomationDecision, AutomationPolicy, Prisma } from '@prisma/client';
 import type { DecisionReasonDto } from '@bazar/types';
 import { BaseRepository } from '../../../common/base/base.repository.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 
 export const ORDER_CONFIRM = 'order.confirm';
 
@@ -59,7 +60,7 @@ export class AutomationRepository extends BaseRepository {
         });
         return true;
       } catch (error) {
-        if ((error as { code?: string } | null)?.code === 'P2002') return false;
+        if (isUniqueViolation(error)) return false;
         throw error;
       }
     }

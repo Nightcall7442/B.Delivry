@@ -39,6 +39,7 @@ import {
 import { StoresRepository } from '../../src/modules/stores/repository/stores.repository.js';
 import { storesListQuerySchema } from '../../src/modules/stores/schemas/index.js';
 import { StoresService } from '../../src/modules/stores/service/stores.service.js';
+import { silentLogger } from '../support/index.js';
 
 const T = 't1';
 
@@ -237,7 +238,6 @@ function world() {
   return { stores, products, withVendor, prisma: prisma as never };
 }
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const events = { async publish() {} };
 
 function storesWorld() {
@@ -247,7 +247,7 @@ function storesWorld() {
     repository,
     prisma: w.prisma,
     queue: {},
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { ...w, repository, service, controller: new StoresController(service, {} as never) };
@@ -529,7 +529,7 @@ function productsWorld() {
     repository,
     stores: {} as never,
     cache: {} as never,
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { ...w, repository, service };
@@ -694,7 +694,7 @@ function writes() {
     repository,
     stores,
     cache: { async invalidateByTag() {} },
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { service, wrote };
@@ -845,7 +845,12 @@ describe('GET /products/:id/price-history', () => {
 function catalogWorld() {
   const w = world();
   const repository = new CatalogRepository(w.prisma);
-  const service = new CatalogService({ repository, cache: {} as never, logger, events } as never);
+  const service = new CatalogService({
+    repository,
+    cache: {} as never,
+    logger: silentLogger,
+    events,
+  } as never);
   return { ...w, repository, service };
 }
 
@@ -967,7 +972,7 @@ describe('categories of one stall', () => {
         },
         async invalidateByTag() {},
       },
-      logger,
+      logger: silentLogger,
       events,
     } as never);
     return { service, listed, cached };

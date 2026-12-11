@@ -72,6 +72,5 @@ function send(connection: Connection, message: { event: string; data: unknown })
 
 export { handleLocation };
 export { joinOrderRoom, leaveOrderRoom } from './order.handler.js';
-export { joinStoreRoom } from './store.handler.js';
 export { joinOperatorRoom } from './operator.handler.js';
 export { notificationRoomFor } from './notification.handler.js';

@@ -8,7 +8,7 @@ import { ORDER_STATUS } from '@bazar/constants';
 import type { MyStallDto, RegularDto } from '@bazar/types';
 import type { PrismaClient } from '@prisma/client';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import { ForbiddenError, NotFoundError } from '../../../common/errors/domain.errors.js';
+import { NotFoundError } from '../../../common/errors/domain.errors.js';
 import { standingOn } from '../../orders/domain/order-party.js';
 import { usualOf, wishesOf } from '../domain/regular.js';
 
@@ -85,12 +85,10 @@ export class RegularsService extends BaseService {
 
   /** The caller's own standing at a stall: how many orders, since when, the latest one. */
   async mine(storeId: string): Promise<MyStallDto> {
-    const user = this.currentUser();
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
     const delivered = {
       tenantId: this.tenantId(),
       storeId,
-      customerId: user.customerId,
+      customerId: this.callerCustomerId(),
       status: ORDER_STATUS.DELIVERED,
     };
     const [count, first, last] = await Promise.all([

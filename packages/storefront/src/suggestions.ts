@@ -33,7 +33,7 @@ export function forgottenProducts(
     .filter((product): product is ProductDto => product !== undefined);
 }
 
-/** The vendor marked it this morning: the badge lasts a day. */
+/** The desk marked it arrived this morning: the badge lasts a day. */
 export const arrivedToday = (product: { arrivedAt: string | null }, now = new Date()): boolean =>
   product.arrivedAt !== null && now.getTime() - Date.parse(product.arrivedAt) < 24 * 3_600_000;
 

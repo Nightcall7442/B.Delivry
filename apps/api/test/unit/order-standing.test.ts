@@ -3,33 +3,19 @@
  * goods. The stall's vendor is not a party — they hold no order rights at all, of their own stall
  * or any other — and the customer may only cancel their own while the goods are still the stall's.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS, type OrderStatus } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
 import { ForbiddenError, InvalidStateTransitionError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
-const asOtherCustomer = as(['CUSTOMER'], { customerId: 'cust-2' });
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
+const asOtherCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-2' });
 /** The vendor the stall belongs to: an account with the VENDOR role and nothing to act through. */
-const asStallVendor = as(['VENDOR']);
+const asStallVendor = contextAs(['VENDOR']);
 
 function service(status: OrderStatus) {
   const moves: { from: OrderStatus; to: OrderStatus; actorId: string | null }[] = [];
@@ -64,13 +50,13 @@ function service(status: OrderStatus) {
         return order();
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: {
       async publish(event: { name: string }) {
         published.push(event.name);
       },
     },
-    autoConfirm: async () => false,
+    decideOnPlacement: async () => false,
   } as never);
   return { svc, moves, published };
 }

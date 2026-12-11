@@ -74,8 +74,6 @@ export type RoomOwnership = (id: string, user: AuthenticatedUser) => Promise<boo
 export interface RoomGuards {
   /** The customer of the order, the courier carrying it, or the desk of its tenant. */
   ownsOrder: RoomOwnership;
-  /** A store of the user's own tenant, for the desk. */
-  storeInTenant: RoomOwnership;
   /** A city the user's own tenant operates in, for the desk. */
   cityInTenant: RoomOwnership;
 }
@@ -89,8 +87,8 @@ export interface RoomGuards {
  * order room is delegated to a callback the gateway supplies.
  *
  * This is the question of ROLE: may this kind of user ask for this kind of room. It says yes to the
- * desk for every store and city because `order:read_any` means "staff", not "staff of every
- * tenant"; whose store or city it is, is `roomInTenant`'s question, and `mayJoinRoom` asks both.
+ * desk for every city because `order:read_any` means "staff", not "staff of every tenant"; whose
+ * city it is, is `roomInTenant`'s question, and `mayJoinRoom` asks both.
  */
 export async function canJoinRoom(
   user: AuthenticatedUser,
@@ -109,9 +107,6 @@ export async function canJoinRoom(
       return parsed.id === user.courierId;
     case 'order':
       return ownsOrder(parsed.id, user);
-    case 'store':
-      // A stall's new orders, haggles and photo requests: the desk runs every stall.
-      return can(user, PERMISSION.ORDER_READ_ANY);
     case 'operator':
       return can(user, PERMISSION.ORDER_READ_ANY);
     default:
@@ -120,22 +115,20 @@ export async function canJoinRoom(
 }
 
 /**
- * Whether the room belongs to the user's own tenant. Stores carry a tenant; cities are shared
- * reference data, so a tenant's city is one it has business in (a stall, a courier, an address).
- * Orders are tenant-scoped by the orders service inside `ownsOrder`, and the personal rooms follow
- * the token's own ids, so only the two rooms the desk may name freely need asking.
+ * Whether the room belongs to the user's own tenant. Cities are shared reference data, so a
+ * tenant's city is one it has business in (a stall, a courier). Orders are tenant-scoped by the
+ * orders service inside `ownsOrder`, and the personal rooms follow the token's own ids, so only the
+ * room the desk may name freely needs asking.
  */
 export async function roomInTenant(
   user: AuthenticatedUser,
   room: string,
-  guards: Pick<RoomGuards, 'storeInTenant' | 'cityInTenant'>,
+  guards: Pick<RoomGuards, 'cityInTenant'>,
 ): Promise<boolean> {
   const parsed = parseRoom(room);
   if (parsed === null) return false;
 
   switch (parsed.kind) {
-    case 'store':
-      return guards.storeInTenant(parsed.id, user);
     case 'operator':
       return guards.cityInTenant(parsed.id, user);
     default:

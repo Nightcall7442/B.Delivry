@@ -11,6 +11,7 @@ import {
 import {
   PAYMENT_METHOD_TEXT,
   PAYMENT_STATUS_TEXT,
+  SUBSTITUTION_ANSWER_TEXT,
   UNIT_LABEL,
   askCountdown,
   isAskOpen,
@@ -28,6 +29,7 @@ import {
   type RegularDto,
 } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
+import { formatUzPhone } from '@bazar/utils/phone';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -46,7 +48,6 @@ import {
 } from '@/features/labels';
 import { HUMAN_LABEL, VERDICT_LABEL, describeReason } from '@/features/automation';
 import { api, apiErrorText } from '@/lib/api';
-import { formatUzPhone } from '@bazar/utils/phone';
 
 /**
  * Moves the desk may make by hand; courier steps stay with the courier app. REFUNDED is not one of
@@ -529,15 +530,7 @@ export default function OrderPage() {
   );
 }
 
-/**
- * Why the order confirmed itself, or why it is waiting for a person — before they decide. The
- * deadline only means something while the order still waits: once the customer or the clock
- * cancelled it, or anyone moved it on, «срок прошёл» would be noise.
- */
-const ANSWER_TEXT: Record<SubstitutionAnswer, string> = {
-  REPLACE: 'заменить похожим, не дороже',
-  REMOVE: 'убрать из заказа',
-};
+/** Who settled it. */
 const ANSWERED_BY: Record<string, string> = {
   customer: 'покупатель',
   desk: 'оператор',
@@ -580,8 +573,8 @@ function Substitutions({
                 <span className="font-semibold">{item ? tr(item.name, 'ru') : 'Позиция'}</span>{' '}
                 <span className="text-ink-muted">
                   {settled === null
-                    ? `ждём ответ · ${askCountdown(ask.dueAt, now)} · иначе: ${ANSWER_TEXT[ask.fallback]}`
-                    : `${ANSWER_TEXT[settled]} · ${ANSWERED_BY[ask.answeredBy ?? 'timeout'] ?? ask.answeredBy}${ask.answeredAt ? `, ${deskTime(ask.answeredAt)}` : ''}`}
+                    ? `ждём ответ · ${askCountdown(ask.dueAt, now)} · иначе: ${SUBSTITUTION_ANSWER_TEXT[ask.fallback]}`
+                    : `${SUBSTITUTION_ANSWER_TEXT[settled]} · ${ANSWERED_BY[ask.answeredBy ?? 'timeout'] ?? ask.answeredBy}${ask.answeredAt ? `, ${deskTime(ask.answeredAt)}` : ''}`}
                 </span>
               </span>
               {settled === null ? (
@@ -612,6 +605,11 @@ function Substitutions({
   );
 }
 
+/**
+ * Why the order confirmed itself, or why it is waiting for a person — before they decide. The
+ * deadline only means something while the order still waits: once the customer or the clock
+ * cancelled it, or anyone moved it on, «срок прошёл» would be noise.
+ */
 function Autopilot({ decision, pending }: { decision: AutomationDecisionDto; pending: boolean }) {
   return (
     <div className="mt-2 rounded-control bg-[var(--kraft)] px-3 py-2 text-sm">

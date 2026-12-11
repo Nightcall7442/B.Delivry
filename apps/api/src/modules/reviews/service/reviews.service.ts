@@ -47,9 +47,7 @@ export class ReviewsService extends BaseService {
    * once per target. Without that check the ratings are worth nothing.
    */
   async create(input: CreateReviewInput): Promise<Review> {
-    const user = this.currentUser();
-    const customerId = user.customerId;
-    if (customerId === undefined) throw new ForbiddenError('Customer profile required');
+    const customerId = this.callerCustomerId();
 
     const order = await this.orders.get(input.orderId);
 

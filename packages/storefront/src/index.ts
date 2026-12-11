@@ -5,6 +5,7 @@
  */
 export * from './address.js';
 export * from './bazaars.js';
+export * from './bill.js';
 export * from './branding.js';
 export * from './bundles.js';
 export * from './cart.js';
@@ -39,5 +40,5 @@ export * from './weather.js';
 export * from './courier-history.js';
 export * from './orders-split.js';
 export * from './courier-offers.js';
-export * from './vendor-goods.js';
+export * from './stall-goods.js';
 export * from './substitution-asks.js';

@@ -3,6 +3,7 @@
  */
 import {
   COUPON_CODE_REGEX,
+  FIELD_LIMITS,
   LIMITS,
   ORDER_STATUS,
   OVERRUN_PERCENT_CHOICES,
@@ -13,7 +14,14 @@ import {
 } from '@bazar/constants';
 import { z } from 'zod';
 import { latLngSchema } from './geo.schema.js';
-import { httpUrl, idSchema, isoDateSchema, optionalText, queryBoolean } from './common.schema.js';
+import {
+  httpUrl,
+  idSchema,
+  isoDateSchema,
+  optionalText,
+  queryBoolean,
+  reasonSchema,
+} from './common.schema.js';
 import { phoneSchema } from './phone.schema.js';
 import { quantitySchema } from './product.schema.js';
 
@@ -29,9 +37,9 @@ export const createOrderSchema = z.object({
   storeId: idSchema,
   addressId: idSchema,
   paymentMethod: z.nativeEnum(PAYMENT_METHOD),
-  comment: optionalText(500),
-  /** For the vendor, not the courier: how ripe, how big, which cut. */
-  vendorComment: optionalText(500),
+  comment: optionalText(FIELD_LIMITS.COMMENT_MAX_LENGTH),
+  /** For the stall, not the courier: how ripe, how big, which cut. */
+  vendorComment: optionalText(FIELD_LIMITS.COMMENT_MAX_LENGTH),
   substitutionPolicy: z.nativeEnum(SUBSTITUTION_POLICY).optional(),
   /** How much heavier weighed goods may come out; omit for the default. */
   overrunPercent: z
@@ -58,13 +66,13 @@ const groupEntrySchema = z.object({
 });
 export const createGroupOrderSchema = createOrderSchema
   .omit({ storeId: true, items: true })
-  .extend({ stores: z.array(groupEntrySchema).min(2).max(5) });
+  .extend({ stores: z.array(groupEntrySchema).min(2).max(LIMITS.GROUP_MAX_STALLS) });
 export const quoteGroupOrderSchema = z
   .object({
     addressId: idSchema.optional(),
     point: latLngSchema.optional(),
     couponCode: z.string().trim().toUpperCase().regex(COUPON_CODE_REGEX).optional(),
-    stores: z.array(groupEntrySchema).min(2).max(5),
+    stores: z.array(groupEntrySchema).min(2).max(LIMITS.GROUP_MAX_STALLS),
     scheduledFor: isoDateSchema.optional(),
   })
   .refine((value) => value.addressId !== undefined || value.point !== undefined, {
@@ -89,12 +97,12 @@ export const quoteOrderSchema = z
   });
 
 export const cancelOrderSchema = z.object({
-  reason: z.string().trim().min(3).max(500),
+  reason: reasonSchema,
 });
 
 export const changeOrderStatusSchema = z.object({
   status: orderStatusSchema,
-  comment: optionalText(500),
+  comment: optionalText(FIELD_LIMITS.COMMENT_MAX_LENGTH),
 });
 
 /** Weighed goods: what the courier actually bought, which reprices the order. */
@@ -105,7 +113,7 @@ export const actualQuantitiesSchema = z.object({
         orderItemId: idSchema,
         /** What was actually bought; 0 = the stall did not have it, the line leaves the bill. */
         // A number, not coerced: an empty or null field must not quietly take a line off the bill.
-        actualQuantity: z.number().min(0).max(10_000),
+        actualQuantity: z.number().min(0).max(LIMITS.LINE_MAX_QUANTITY),
         /** The scale, photographed: what the customer sees next to the weight. */
         photoUrl: httpUrl.optional(),
       }),

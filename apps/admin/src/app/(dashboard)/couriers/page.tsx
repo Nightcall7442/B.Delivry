@@ -1,11 +1,11 @@
 'use client';
 
 import type { CourierDto } from '@bazar/types';
+import { formatUzPhone } from '@bazar/utils/phone';
 import { useEffect, useState } from 'react';
 
 import { COURIER_LABEL, VEHICLE_LABEL, ago } from '@/features/labels';
 import { api } from '@/lib/api';
-import { formatUzPhone } from '@bazar/utils/phone';
 
 export default function CouriersPage() {
   const [couriers, setCouriers] = useState<CourierDto[]>([]);

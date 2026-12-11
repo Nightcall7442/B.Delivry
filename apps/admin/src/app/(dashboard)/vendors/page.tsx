@@ -2,12 +2,13 @@
 
 import { PERMISSION } from '@bazar/constants';
 import type { VendorRowDto, VendorStatus } from '@bazar/types';
+import { formatUzPhone } from '@bazar/utils/phone';
 import { useEffect, useState } from 'react';
 
 import { useAuth } from '@/features/auth';
 import { deskDate } from '@/features/labels';
+import { PageNote } from '@/features/page-note';
 import { api, apiErrorText } from '@/lib/api';
-import { formatUzPhone } from '@bazar/utils/phone';
 
 const LEGAL: Record<VendorRowDto['legalType'], string> = {
   UNREGISTERED: 'без регистрации',
@@ -151,8 +152,7 @@ export default function VendorsPage() {
         Заявки «Стать продавцом» из приложения и с сайта. Позвоните, договоритесь о месте и комиссии
         — и одобрите, а прилавок, цены и остатки заведите сами на «Прилавках».
       </p>
-      {/* On the ground, not on paper: ochre as text, the one accent that reads there. */}
-      {note ? <p className="mt-2 text-sm text-[var(--ochre-light)]">{note}</p> : null}
+      <PageNote text={note} />
       <h2 className="mt-4 font-display text-lead font-bold">Заявки</h2>
       {table(pending, true)}
       <h2 className="mt-6 font-display text-lead font-bold">Работают</h2>

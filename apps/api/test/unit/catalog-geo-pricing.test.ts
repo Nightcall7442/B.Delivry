@@ -23,6 +23,7 @@ import { PricingService } from '../../src/modules/pricing/service/pricing.servic
 import { pricingRoutes } from '../../src/modules/pricing/routes/pricing.routes.js';
 import { productsRoutes } from '../../src/modules/products/routes/products.routes.js';
 import { storesRoutes } from '../../src/modules/stores/routes/stores.routes.js';
+import { silentLogger } from '../support/index.js';
 
 const T = 't1';
 const ID = '3f2b8c1e-9d4a-4b7e-8a51-2c6d0e9f1a34';
@@ -47,7 +48,6 @@ const vendor = as(['VENDOR'], { vendorId: 'vendor-a' });
 const operator = as(['OPERATOR']);
 const admin = as(['ADMIN']);
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const events = { async publish() {} };
 
 /** A cache that remembers what was put into it. */
@@ -127,7 +127,7 @@ describe('public lists do not write the caller’s ids into the cache', () => {
         },
       },
       cache,
-      logger,
+      logger: silentLogger,
       events,
     } as never);
     expect(await runWithContext(anonymous, () => service.categories(OTHER_ID))).toEqual([]);
@@ -155,7 +155,7 @@ describe('public lists do not write the caller’s ids into the cache', () => {
       },
       cache,
       maps: {},
-      logger,
+      logger: silentLogger,
       events,
     } as never);
     return { service, cache };
@@ -210,7 +210,7 @@ describe('geo and pricing writes are the admin’s', () => {
       },
       cache: spyCache(),
       maps: {},
-      logger,
+      logger: silentLogger,
       events,
     } as never);
 
@@ -236,7 +236,7 @@ describe('geo and pricing writes are the admin’s', () => {
       },
       geo: {},
       maps: {},
-      logger,
+      logger: silentLogger,
       events,
     } as never);
 

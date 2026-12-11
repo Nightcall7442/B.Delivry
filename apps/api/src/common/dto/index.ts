@@ -236,8 +236,7 @@ export function toStatusHistoryDto(row: OrderStatusHistory): OrderStatusHistoryD
 export type OrderRow = Order & {
   items: OrderItem[];
   statusHistory: OrderStatusHistory[];
-  /** Absent on rows read without them (older callers, tests): read as none asked. */
-  substitutionAsks?: SubstitutionAsk[];
+  substitutionAsks: SubstitutionAsk[];
   delivery?: Pick<Delivery, 'id' | 'status' | 'courierId' | 'etaAt'> | null;
   customer?: {
     id: string;
@@ -247,7 +246,6 @@ export type OrderRow = Order & {
   store: Pick<
     Store,
     | 'id'
-    | 'vendorId'
     | 'name'
     | 'type'
     | 'status'
@@ -330,12 +328,9 @@ export function toOrderDto(row: OrderRow, review: OrderReviewDto | null = null):
     vendorComment: row.vendorComment,
     substitutionPolicy: row.substitutionPolicy,
     review,
-    substitutionAsks: (row.substitutionAsks ?? []).map(toSubstitutionAskDto),
-    // `?? null`: a row cached before the column existed reads as "no limit", not as a crash.
-    billLimit:
-      row.maxTotal === null || row.maxTotal === undefined
-        ? null
-        : money(row.maxTotal, row.currency),
+    substitutionAsks: row.substitutionAsks.map(toSubstitutionAskDto),
+    // Null on orders placed before the limit existed: no limit to show.
+    billLimit: row.billLimit === null ? null : money(row.billLimit, row.currency),
     recipientName: row.recipientName,
     recipientPhone: row.recipientPhone,
     groupId: row.groupId,

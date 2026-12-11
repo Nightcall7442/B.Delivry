@@ -7,7 +7,11 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { BaseController } from '../../../common/base/base.controller.js';
 import { body, params, query } from '../../../middleware/validation.middleware.js';
 import type { CouriersService } from '../service/couriers.service.js';
-import type { CourierListFilters, RegisterCourierInput } from '../types/index.js';
+import type {
+  CourierListFilters,
+  RegisterCourierInput,
+  UpdateCourierInput,
+} from '../types/index.js';
 
 export class CouriersController extends BaseController {
   constructor(private readonly service: CouriersService) {
@@ -56,7 +60,7 @@ export class CouriersController extends BaseController {
     const { id } = params<{ id: string }>(request);
     return this.ok(
       reply,
-      toCourierDto(await this.service.update(id, body<Record<string, unknown>>(request))),
+      toCourierDto(await this.service.update(id, body<UpdateCourierInput>(request))),
     );
   };
 

@@ -7,16 +7,14 @@
 import { WS_EVENT } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { InProcessEventBus, createEvent } from '../../src/events/event-bus.js';
 import { registerSensorHandlers } from '../../src/events/handlers/sensors.handler.js';
 import { restoreHiddenProductJob } from '../../src/jobs/workers/restore-hidden-product.job.js';
 import { ORDER_EVENT } from '../../src/modules/orders/domain/order.events.js';
 import { ProductsService } from '../../src/modules/products/service/products.service.js';
-import { effectivePermissions } from '@bazar/auth';
+import { contextAs, platform, silentLogger } from '../support/index.js';
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
-const system = systemContext('t1', 'r1', 'ru');
+const system = platform();
 
 type Sensors = {
   hideMissingHours: number | null;
@@ -25,7 +23,7 @@ type Sensors = {
 };
 
 function handler(sensors: Sensors, alreadyOff: string[] = [], broken: string[] = []) {
-  const events = new InProcessEventBus(logger as never);
+  const events = new InProcessEventBus(silentLogger);
   const hidden: { productId: string; until: Date }[] = [];
   const answered: [string, string][] = [];
   const jobs: {
@@ -63,7 +61,9 @@ function handler(sensors: Sensors, alreadyOff: string[] = [], broken: string[] =
       },
     } as never,
     logger: {
-      ...logger,
+      warn() {},
+      info() {},
+      debug() {},
       error(fields: Record<string, unknown>) {
         errors.push(fields);
       },
@@ -172,7 +172,7 @@ describe('hiding and restoring a good', () => {
     const calls: string[] = [];
     let hiddenUntil: Date | null = null;
     const service = new ProductsService({
-      logger: logger as never,
+      logger: silentLogger,
       events: { async publish() {} } as never,
       stores: {} as never,
       cache: {
@@ -198,16 +198,7 @@ describe('hiding and restoring a good', () => {
     });
     return { service, calls };
   }
-  const operator = {
-    ...system,
-    system: undefined,
-    user: {
-      id: 'op',
-      tenantId: 't1',
-      roles: ['OPERATOR'],
-      permissions: effectivePermissions(['OPERATOR'] as never),
-    },
-  } as never;
+  const operator = contextAs(['OPERATOR'], {}, { userId: 'op' });
 
   it('is the platform’s alone, on a report, and drops the stall’s cached shelf', async () => {
     const { service, calls } = products();
@@ -238,7 +229,7 @@ describe('hiding and restoring a good', () => {
     const calls: string[] = [];
     const swept: Date[] = [];
     const service = new ProductsService({
-      logger: logger as never,
+      logger: silentLogger,
       events: {
         async publish() {
           calls.push('published');
@@ -271,7 +262,7 @@ describe('hiding and restoring a good', () => {
   it('the restore job does nothing when it comes early', async () => {
     const restored: string[] = [];
     const job = restoreHiddenProductJob({
-      logger,
+      logger: silentLogger,
       services: {
         products: {
           async restoreHidden(id: string) {

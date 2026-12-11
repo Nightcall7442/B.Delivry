@@ -21,6 +21,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { ReviewsRepository } from '../../src/modules/reviews/repository/reviews.repository.js';
 import { ReviewsService } from '../../src/modules/reviews/service/reviews.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -148,7 +149,7 @@ function world(orderStatus = 'DELIVERED') {
     orders,
     stores,
     couriers,
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, reviews, refreshed, order };

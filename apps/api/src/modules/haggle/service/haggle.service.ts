@@ -3,29 +3,22 @@
  * the stall with yes, no, or its own number. Yes makes that number the customer's
  * personal price for a day — the order pricing reads it, nothing else does.
  */
-import { HAGGLE, PERMISSION, type Currency } from '@bazar/constants';
+import { HAGGLE, type Currency } from '@bazar/constants';
 import { TEMPLATE } from '@bazar/notifications';
 import { money } from '@bazar/payments';
-import type { DiscountRequest, PrismaClient } from '@prisma/client';
-import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import {
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-} from '../../../common/errors/domain.errors.js';
-import type { JobQueue } from '../../../infrastructure/redis/queue.js';
-import type { RealtimePublisher } from '../../../infrastructure/redis/realtime-events.js';
+import { WS_EVENT } from '@bazar/types';
+import type { DiscountRequest } from '@prisma/client';
+import { toHaggleDto } from '../../../common/dto/index.js';
+import { ConflictError, NotFoundError } from '../../../common/errors/domain.errors.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
 import { room } from '../../../websocket/rooms.js';
-import { WS_EVENT } from '@bazar/types';
-import { toHaggleDto } from '../../../common/dto/index.js';
 import { purchasableStoreWhere } from '../../catalog/domain/visibility.js';
+import {
+  StallDeskService,
+  type StallDeskServiceDeps,
+} from '../../stores/service/stall-desk.service.js';
 
-export interface HaggleServiceDeps extends ServiceDeps {
-  prisma: PrismaClient;
-  queue: JobQueue;
-  realtime: RealtimePublisher;
-}
+export type HaggleServiceDeps = StallDeskServiceDeps;
 
 export type HaggleRow = DiscountRequest & {
   product: { name: unknown; price: number; currency: string; storeId: string };
@@ -33,18 +26,7 @@ export type HaggleRow = DiscountRequest & {
 
 const INCLUDE = { product: { select: { name: true, price: true, currency: true, storeId: true } } };
 
-export class HaggleService extends BaseService {
-  private readonly prisma: PrismaClient;
-  private readonly queue: JobQueue;
-  private readonly realtime: RealtimePublisher;
-
-  constructor(deps: HaggleServiceDeps) {
-    super(deps);
-    this.prisma = deps.prisma;
-    this.queue = deps.queue;
-    this.realtime = deps.realtime;
-  }
-
+export class HaggleService extends StallDeskService {
   async ask(input: {
     productId: string;
     askedPrice: number;
@@ -98,8 +80,7 @@ export class HaggleService extends BaseService {
       include: INCLUDE,
     });
 
-    // The desk answers for the stall: the ask lands on the city's board at once.
-    await this.realtime.emit(room.operator(product.store.cityId), WS_EVENT.OPERATOR_REQUEST, {
+    await this.notifyDesk({
       kind: 'haggle',
       id: row.id,
       storeId: row.storeId,
@@ -121,7 +102,7 @@ export class HaggleService extends BaseService {
 
   /** Every ask still waiting for an answer, across the stalls: the desk's queue, oldest first. */
   async open(): Promise<HaggleRow[]> {
-    this.assertDesk();
+    this.assertStallDesk();
     return this.prisma.discountRequest.findMany({
       where: { tenantId: this.tenantId(), status: 'PENDING', expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'asc' },
@@ -235,30 +216,6 @@ export class HaggleService extends BaseService {
     return new Map(
       rows.flatMap((row) => (row.offeredPrice === null ? [] : [[row.productId, row.offeredPrice]])),
     );
-  }
-
-  private async assertStoreAccess(storeId: string): Promise<void> {
-    const store = await this.prisma.store.findFirst({
-      where: { id: storeId, tenantId: this.tenantId() },
-      select: { tenantId: true },
-    });
-    if (store === null) throw new NotFoundError('Store', storeId);
-    // The lookup above is the tenant's: a stall of another tenant is already NotFound.
-    this.assertDesk();
-  }
-
-  /** The desk answers for every stall: it holds store:write, and is whoever may read every order. */
-  private assertDesk(): void {
-    this.authorize(PERMISSION.STORE_WRITE);
-    if (!this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY)) {
-      throw new ForbiddenError('Requests to a stall are answered by the desk');
-    }
-  }
-
-  private callerCustomerId(): string {
-    const user = this.currentUser();
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return user.customerId;
   }
 
   /** Money helper for callers that hold a row. */

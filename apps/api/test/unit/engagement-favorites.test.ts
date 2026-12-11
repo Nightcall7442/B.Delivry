@@ -22,6 +22,7 @@ import {
   FavoritesService,
   MAX_FAVORITES,
 } from '../../src/modules/favorites/service/favorites.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -49,8 +50,6 @@ const as = (name: string, roles: Role[], ids: { customerId?: string; vendorId?: 
 const asCustomer = as('cust-1', [ROLE.CUSTOMER], { customerId: 'cust-1' });
 const asVendor = as('vendor-1', [ROLE.VENDOR], { vendorId: 'vendor-1' });
 const asAnonymous = ctx(null);
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 type Row = {
   tenantId: string;
@@ -138,7 +137,7 @@ function service(rows: Row[] = []) {
         return { id } as never;
       },
     },
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, ...db };

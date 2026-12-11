@@ -11,6 +11,7 @@ import type { GeoService } from '../../src/modules/geo/service/geo.service.js';
 import type { AddressesRepository } from '../../src/modules/addresses/repository/addresses.repository.js';
 import { AddressesService } from '../../src/modules/addresses/service/addresses.service.js';
 import type { AddressInput } from '../../src/modules/addresses/types/index.js';
+import { silentLogger } from '../support/index.js';
 
 const TASHKENT = 'city-tashkent';
 const URGENCH = 'city-urgench';
@@ -66,12 +67,11 @@ function service(saved: { cityId: string; lat: number | null; lng: number | null
       return { zone: null, cityId: hit, deliverable: hit !== null, reason: null };
     },
   } as unknown as GeoService;
-  const logger = { error() {}, warn() {}, info() {}, debug() {} };
   const events = { async publish() {} };
   const svc = new AddressesService({
     repository,
     geo,
-    logger,
+    logger: silentLogger,
     events,
   } as unknown as ConstructorParameters<typeof AddressesService>[0]);
   const context = {

@@ -4,11 +4,7 @@
 import { LIMITS } from '@bazar/constants';
 import type { Address } from '@prisma/client';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import {
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-} from '../../../common/errors/domain.errors.js';
+import { ConflictError, NotFoundError } from '../../../common/errors/domain.errors.js';
 import type { GeoService } from '../../geo/service/geo.service.js';
 import type { AddressesRepository } from '../repository/addresses.repository.js';
 import type { AddressInput, FrozenAddress } from '../types/index.js';
@@ -28,24 +24,18 @@ export class AddressesService extends BaseService {
     this.geo = deps.geo;
   }
 
-  private customerId(): string {
-    const id = this.currentUser().customerId;
-    if (id === undefined) throw new ForbiddenError('Customer profile required');
-    return id;
-  }
-
   async list(): Promise<Address[]> {
-    return this.repository.listForCustomer(this.customerId());
+    return this.repository.listForCustomer(this.callerCustomerId());
   }
 
   async get(id: string): Promise<Address> {
-    const address = await this.repository.findById(id, this.customerId());
+    const address = await this.repository.findById(id, this.callerCustomerId());
     if (address === null) throw new NotFoundError('Address', id);
     return address;
   }
 
   async create(input: AddressInput): Promise<Address> {
-    const customerId = this.customerId();
+    const customerId = this.callerCustomerId();
 
     const count = await this.repository.countForCustomer(customerId);
     if (count >= LIMITS.CUSTOMER_MAX_ADDRESSES) {
@@ -90,7 +80,7 @@ export class AddressesService extends BaseService {
 
   async setDefault(id: string): Promise<void> {
     await this.get(id);
-    await this.repository.setDefault(this.customerId(), id);
+    await this.repository.setDefault(this.callerCustomerId(), id);
   }
 
   async remove(id: string): Promise<void> {

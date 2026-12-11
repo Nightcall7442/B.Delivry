@@ -6,7 +6,7 @@
  * is never a crash.
  */
 import { createT } from '@bazar/i18n';
-import { api, readJson, useAuth, useLocale, writeJson } from '@bazar/mobile';
+import { api, readJson, storedDeviceId, useAuth, useLocale, writeJson } from '@bazar/mobile';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { type Href, router, useRootNavigationState } from 'expo-router';
@@ -18,9 +18,6 @@ const SUPPORTED = Platform.OS === 'ios' || Platform.OS === 'android';
 
 /** The API sends no channel id, so Android posts to this one; we give it a name and priority. */
 const ANDROID_CHANNEL = 'default';
-
-/** The install id the sign-in stored (`deviceId` in @bazar/mobile's auth), when there is one. */
-const DEVICE_KEY = 'bazar.device';
 
 /** Set once the app has shown the permission prompt: it is shown once per install, not per launch. */
 const ASKED_KEY = 'bazar.push.asked';
@@ -158,9 +155,7 @@ export function usePushNotifications(): void {
       const token = await pushToken();
       if (!alive || token === null) return;
       if (registered?.userId === userId && registered.token === token) return;
-      const deviceId = await readJson(DEVICE_KEY, (value): value is string => {
-        return typeof value === 'string';
-      });
+      const deviceId = await storedDeviceId();
       await api().notifications.registerPushToken({
         token,
         platform: Platform.OS === 'ios' ? 'ios' : 'android',

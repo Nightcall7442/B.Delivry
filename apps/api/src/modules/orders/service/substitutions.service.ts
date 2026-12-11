@@ -11,6 +11,7 @@ import {
   PERMISSION,
   SUBSTITUTION_ANSWERED_BY,
   SUBSTITUTION_POLICY,
+  WEIGHING_STATUSES,
   type SubstitutionAnswer,
   type SubstitutionAnsweredBy,
 } from '@bazar/constants';
@@ -28,19 +29,19 @@ import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import { substitutionAsks } from '../../../infrastructure/telemetry/metrics.js';
 import { JOB, JOB_QUEUE } from '../../../jobs/queues.js';
 import { standingOn } from '../domain/order-party.js';
-import { ORDER_EVENT } from '../domain/order.events.js';
-import { WEIGHING_STATUSES } from '../domain/order-weighing.js';
+import { ORDER_EVENT, orderRef } from '../domain/order.events.js';
 import type { OrderWithRelations } from '../repository/orders.repository.js';
 import type { SubstitutionsRepository } from '../repository/substitutions.repository.js';
 import type { OrdersService } from './orders.service.js';
 
 const TIME_IS_UP = 'The time to answer is up';
+/** The clock's answer reads as time running out; a person's as the question being answered. */
 const settledError = (ask: SubstitutionAsk) =>
-  new ConflictError(
-    ask.answeredBy === SUBSTITUTION_ANSWERED_BY.TIMEOUT
-      ? TIME_IS_UP
-      : 'This question is already answered',
-  );
+  ask.answeredBy === SUBSTITUTION_ANSWERED_BY.TIMEOUT
+    ? new ConflictError(TIME_IS_UP)
+    : new ConflictError('This question is already answered', ERROR_CODE.ASK_SETTLED);
+
+const BY_THE_CLOCK = 'Only the platform settles questions by the clock';
 
 /** How many overdue questions one sweep settles; the next minute takes the rest. */
 const SWEEP_BATCH = 200;
@@ -88,7 +89,10 @@ export class SubstitutionsService extends BaseService {
       );
     }
     if (order.substitutionPolicy !== SUBSTITUTION_POLICY.CALL) {
-      throw new ConflictError('The customer already chose what to do when a good is missing');
+      throw new ConflictError(
+        'The customer already chose what to do when a good is missing',
+        ERROR_CODE.POLICY_NOT_CALL,
+      );
     }
     const item = order.items.find((line) => line.id === orderItemId);
     if (item === undefined) throw new NotFoundError('OrderItem', orderItemId);
@@ -115,7 +119,7 @@ export class SubstitutionsService extends BaseService {
     substitutionAsks.labels('asked').inc();
     await this.publish(
       createEvent(ORDER_EVENT.SUBSTITUTION_ASKED, {
-        ...refOf(order),
+        ...orderRef(order),
         askId: created.id,
         orderItemId,
         courierId,
@@ -188,13 +192,13 @@ export class SubstitutionsService extends BaseService {
    * or when the timer fired early: the sweep comes back for it.
    */
   async settleDue(askId: string): Promise<boolean> {
-    this.assertSystem();
+    this.assertSystem(BY_THE_CLOCK);
     return this.settleByClock(askId);
   }
 
   /** Every overdue question of the tenant; the minute sweep, for timers that were lost. */
   async settleAllOverdue(): Promise<number> {
-    this.assertSystem();
+    this.assertSystem(BY_THE_CLOCK);
     let count = 0;
     for (const ask of await this.repository.allOverdue(this.now(), SWEEP_BATCH)) {
       try {
@@ -235,7 +239,7 @@ export class SubstitutionsService extends BaseService {
   private async announce(order: OrderWithRelations, ask: SubstitutionAsk): Promise<void> {
     await this.publish(
       createEvent(ORDER_EVENT.SUBSTITUTION_ANSWERED, {
-        ...refOf(order),
+        ...orderRef(order),
         askId: ask.id,
         orderItemId: ask.orderItemId,
         courierId: ask.courierId,
@@ -248,18 +252,4 @@ export class SubstitutionsService extends BaseService {
       }),
     );
   }
-
-  private assertSystem(): void {
-    if (this.context().system !== true) {
-      throw new ForbiddenError('Only the platform settles questions by the clock');
-    }
-  }
 }
-
-const refOf = (order: OrderWithRelations) => ({
-  orderId: order.id,
-  number: order.number,
-  customerId: order.customerId,
-  storeId: order.storeId,
-  cityId: order.addressCityId,
-});

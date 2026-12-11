@@ -14,6 +14,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { CartRepository } from '../../src/modules/cart/repository/cart.repository.js';
 import { CartService } from '../../src/modules/cart/service/cart.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -157,7 +158,7 @@ function world() {
   const svc = new CartService({
     repository,
     catalog,
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, ensured, carts };

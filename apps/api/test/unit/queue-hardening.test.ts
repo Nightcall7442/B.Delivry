@@ -11,6 +11,7 @@ import { findCourierJob } from '../../src/jobs/workers/find-courier.job.js';
 import { SubscriptionsService } from '../../src/modules/subscriptions/service/subscriptions.service.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
+import { silentLogger } from '../support/index.js';
 
 describe('subscriptions: missed windows', () => {
   const NOW = new Date('2026-09-29T05:00:00Z'); // Tue 10:00 Tashkent
@@ -53,7 +54,7 @@ describe('subscriptions: missed windows', () => {
       stores: {},
       addresses: {},
       notifications: { async send() {} },
-      logger: { error() {}, warn() {}, info() {}, debug() {} },
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     return { svc, placed, marked };

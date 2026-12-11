@@ -4,27 +4,20 @@
  * read an order — its customer, its courier, the desk — reads it whole. An account that is a vendor
  * and also somebody's customer keeps its own purchases, nothing of the stall's.
  */
-import { effectivePermissions } from '@bazar/auth';
+import type { AuthenticatedUser } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../../src/common/errors/index.js';
 import { toOrderDto } from '../../src/common/dto/index.js';
+import type { RequestContext } from '../../src/common/types/request-context.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
 import { canJoinRoom } from '../../src/websocket/auth.js';
+import { contextAs, type CallerIds, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) => {
-  const user = {
-    id: `user-${roles.join('-')}`,
-    tenantId: 't1',
-    roles,
-    permissions: effectivePermissions(roles as never),
-    ...ids,
-  };
-  return {
-    user: user as never,
-    context: { ...systemContext('t1', 'r1', 'ru'), system: undefined, user } as never,
-  };
+/** A caller both ways: as a request context, and as the user a websocket room sees. */
+const as = (roles: string[], ids: CallerIds = {}) => {
+  const context = contextAs(roles, ids);
+  return { context, user: context.user as AuthenticatedUser };
 };
 /** The vendor the stall belongs to: the VENDOR role grants nothing. */
 const stall = as(['VENDOR']);
@@ -67,6 +60,7 @@ const row = (over: Record<string, unknown> = {}) =>
     comment: 'позвоните у подъезда',
     vendorComment: 'побольше зелени',
     substitutionPolicy: 'CALL',
+    billLimit: null,
     recipientName: 'Мама',
     recipientPhone: '+998901112233',
     groupId: null,
@@ -80,11 +74,11 @@ const row = (over: Record<string, unknown> = {}) =>
     cancelReason: null,
     items: [],
     statusHistory: [{ status: 'CONFIRMED', at: new Date(0), actorId: 'staff-7', comment: null }],
+    substitutionAsks: [],
     delivery: null,
     customer: { id: 'cust-1', userId: 'u-c', user: { firstName: 'Бобур', phone: '+998905551122' } },
     store: {
       id: 'st1',
-      vendorId: 'vendor-stall',
       name: { ru: 'Тандыр-нон' },
       type: 'BAZAAR_STALL',
       status: 'ACTIVE',
@@ -99,7 +93,8 @@ const row = (over: Record<string, unknown> = {}) =>
     ...over,
   }) as never;
 
-const dtoFor = (who: { context: never }) => runWithContext(who.context, () => toOrderDto(row()));
+const dtoFor = (who: { context: RequestContext }) =>
+  runWithContext(who.context, () => toOrderDto(row()));
 
 describe('the order as each party sees it', () => {
   it('is whole for the customer, the desk and the order’s own courier', () => {
@@ -119,6 +114,36 @@ describe('the order as each party sees it', () => {
   });
 });
 
+describe('the bill limit as the order shows it', () => {
+  it('is money in the order’s currency', () => {
+    expect(toOrderDto(row({ billLimit: 55_000 })).billLimit).toEqual({
+      amount: 55_000,
+      currency: 'UZS',
+    });
+  });
+
+  it('is none on an order placed before the limit existed', () => {
+    expect(toOrderDto(row({ billLimit: null })).billLimit).toBeNull();
+  });
+
+  it('carries the substitution questions, oldest first as read', () => {
+    const asked = {
+      id: 'ask-1',
+      orderItemId: 'line-1',
+      fallback: 'REMOVE',
+      answer: null,
+      answeredBy: null,
+      answeredAt: null,
+      dueAt: new Date(Date.now() + 60_000),
+      createdAt: new Date(0),
+    };
+    const dto = toOrderDto(row({ substitutionAsks: [asked] }));
+    expect(dto.substitutionAsks).toHaveLength(1);
+    expect(dto.substitutionAsks[0]).toMatchObject({ id: 'ask-1', answer: null });
+    expect(toOrderDto(row()).substitutionAsks).toEqual([]);
+  });
+});
+
 function ordersService(rows: { filters: unknown[] }) {
   return new OrdersService({
     repository: {
@@ -130,9 +155,9 @@ function ordersService(rows: { filters: unknown[] }) {
         return row({ paymentMethod: 'INVOICE' });
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
-    autoConfirm: async () => false,
+    decideOnPlacement: async () => false,
   } as never);
 }
 
@@ -183,15 +208,13 @@ describe('marking an invoice paid', () => {
   });
 });
 
-describe('the store room of the socket', () => {
-  const join = (who: { user: never }, room: string) =>
+describe('a store room of the socket', () => {
+  const join = (who: { user: AuthenticatedUser }, room: string) =>
     canJoinRoom(who.user, room, async () => false);
 
-  it('is the desk’s alone: not the stall’s vendor, not a customer', async () => {
-    expect(await join(desk, 'store:st1')).toBe(true);
-    expect(await join(operator, 'store:st1')).toBe(true);
-    expect(await join(stall, 'store:st1')).toBe(false);
-    expect(await join(customer, 'store:st1')).toBe(false);
-    expect(await join(courier, 'store:st1')).toBe(false);
+  it('is no room at all: the desk follows its stalls on the city board', async () => {
+    for (const who of [desk, operator, stall, customer, courier]) {
+      expect(await join(who, 'store:st1')).toBe(false);
+    }
   });
 });

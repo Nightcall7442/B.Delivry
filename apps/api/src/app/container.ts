@@ -34,10 +34,10 @@ import {
 } from '../infrastructure/redis/index.js';
 import { createMapProvider } from '../integrations/maps/index.js';
 import { createStorageProvider, type StorageProvider } from '../integrations/storage/index.js';
-import { STORAGE_FOLDER } from '../config/storage.config.js';
+import { STORAGE_FOLDER, type StorageFolder } from '../config/storage.config.js';
 import { isLostRace } from '../common/errors/index.js';
 import { isOwnUpload } from '../integrations/storage/public-url.js';
-import { buildJobHandlers } from '../jobs/index.js';
+import { buildJobHandlers, type JobHandler } from '../jobs/index.js';
 import { reportJobFailure } from '../jobs/report-failure.js';
 import { createPaymentProviders } from '../integrations/payments/index.js';
 import { createNotificationProviders, createTelegramProvider } from '../integrations/index.js';
@@ -355,6 +355,15 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     telegramUsers: repositories.notifications,
   });
 
+  /**
+   * Whether a link is a file the upload route wrote into one of `folders`: built from the same
+   * storage config the route writes with (`STORAGE_PUBLIC_URL`, else the provider's own address).
+   */
+  const ownUpload =
+    (folders: readonly StorageFolder[]) =>
+    (url: string): boolean =>
+      isOwnUpload(url, { storage: config.storage, apiBaseUrl: config.app.baseUrl, folders });
+
   const audit = new AuditService(deps, repositories.audit);
   const admin = new AdminService({ ...deps, repository: repositories.admin, cache });
   const geo = new GeoService({ ...deps, repository: repositories.geo, cache, maps });
@@ -390,12 +399,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     // The automation service is built a few lines down; asked only once a request runs.
     sensors: () => automation.sensors(),
     // An answer is a catalogue picture the desk uploaded or a courier's scale shot.
-    isOwnUpload: (url) =>
-      isOwnUpload(url, {
-        storage: config.storage,
-        apiBaseUrl: config.app.baseUrl,
-        folders: [STORAGE_FOLDER.PRODUCT_IMAGES, STORAGE_FOLDER.WEIGHING],
-      }),
+    isOwnUpload: ownUpload([STORAGE_FOLDER.PRODUCT_IMAGES, STORAGE_FOLDER.WEIGHING]),
   });
   const regulars = new RegularsService({ ...deps, prisma });
   const automation = new AutomationService({
@@ -427,15 +431,10 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     pricing,
     promotions,
     haggle,
-    autoConfirm: (orderId) => automation.decideOrder(orderId),
+    decideOnPlacement: (orderId) => automation.decideOrder(orderId),
     // Built just below; asked only once a weighing comes in.
     settleOverdueAsks: (orderId): Promise<void> => substitutions.settleOverdueOf(orderId),
-    isWeighingPhoto: (url) =>
-      isOwnUpload(url, {
-        storage: config.storage,
-        apiBaseUrl: config.app.baseUrl,
-        folders: [STORAGE_FOLDER.WEIGHING],
-      }),
+    isWeighingPhoto: ownUpload([STORAGE_FOLDER.WEIGHING]),
   });
   const substitutions: SubstitutionsService = new SubstitutionsService({
     ...deps,
@@ -676,13 +675,13 @@ class MemoryPubSub implements PubSub {
  * because they need it. Not durable: a restart drops pending jobs.
  */
 class MemoryQueue implements JobQueue {
-  private handlers = new Map<string, (payload: never) => Promise<void>>();
+  private handlers = new Map<string, JobHandler>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private readonly pending = new Set<string>();
 
   constructor(private readonly logger: Logger) {}
 
-  bind(handlers: Map<string, (payload: never) => Promise<void>>): void {
+  bind(handlers: Map<string, JobHandler>): void {
     this.handlers = handlers;
   }
 
@@ -707,7 +706,7 @@ class MemoryQueue implements JobQueue {
     const timer = setTimeout(() => {
       this.timers.delete(timer);
       if (id !== undefined) this.pending.delete(id);
-      void handler(payload as never).catch((error: unknown) => {
+      void handler(payload).catch((error: unknown) => {
         this.logger.error({ err: error, queue: queueName, name }, 'job failed');
         // No retries here, so the first failure is the last: reported like an exhausted BullMQ job.
         reportJobFailure(queueName, name, 1, error);

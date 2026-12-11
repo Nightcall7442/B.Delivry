@@ -1134,7 +1134,8 @@ model Order {
   substitutionPolicy SubstitutionPolicy @default(CALL)
   // The most the customer agreed to pay once weighed goods come out heavier: the checkout total
   // plus their chosen share of the weighed lines. Null on orders placed before the limit existed.
-  maxTotal           Int?
+  // The column keeps its first name (and its CHECK constraint, orders_max_total_check).
+  billLimit          Int?               @map("maxTotal")
   vendorComment      String?
   cancelReason       String?
   // null = as soon as possible.

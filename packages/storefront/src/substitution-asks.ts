@@ -1,49 +1,14 @@
 /**
- * The two promises about lines that do not come out as ordered: how much more the bill may grow
- * when weighed goods come out heavier (the limit picked at checkout), and the courier's question
- * when the stall has no such line. Pure helpers for both customer apps; the API decides.
+ * The courier's question when the stall has no such line and the customer asked to be called: it
+ * waits minutes for «заменить» or «убрать», then the desk's fallback stands. Pure helpers for the
+ * customer apps and the courier's sheet; the API decides.
  */
 import { isApiError } from '@bazar/api-client';
-import {
-  OVERRUN_PERCENT_CHOICES,
-  type OrderStatus,
-  type OverrunPercent,
-  type ProductUnit,
-  WEIGHING_STATUSES,
-  WEIGHTED_UNITS,
-} from '@bazar/constants';
+import { type OrderStatus, type SubstitutionAnswer, WEIGHING_STATUSES } from '@bazar/constants';
 import { createT, type MessageKey } from '@bazar/i18n';
-import type { SubstitutionAskDto } from '@bazar/types';
+import type { SubstitutionAskDto, Translated } from '@bazar/types';
 
-/** True when at least one line is weighed at the stall, so the limit question makes sense. */
-export const hasWeighedLines = (lines: readonly { unit: ProductUnit }[]): boolean =>
-  lines.some((line) => WEIGHTED_UNITS.includes(line.unit));
-
-/**
- * The most the order may come to, as the API counts it: the checkout total plus the chosen share
- * of the weighed lines, rounded up. A mirror of the server's `billLimit`, for display only.
- */
-export function checkoutBillLimit(
-  total: number,
-  lines: readonly { unit: ProductUnit; total: number }[],
-  overrunPercent: number,
-): number {
-  const weighed = lines
-    .filter((line) => WEIGHTED_UNITS.includes(line.unit))
-    .reduce((sum, line) => sum + line.total, 0);
-  return total + Math.ceil((weighed * overrunPercent) / 100);
-}
-
-/** The chips of the limit choice: «Не дороже» / «до +10%» / «до +20%». */
-export const overrunChoices = (
-  locale: string,
-): ReadonlyArray<{ percent: OverrunPercent; label: string }> => {
-  const t = createT(locale);
-  return OVERRUN_PERCENT_CHOICES.map((percent) => ({
-    percent,
-    label: t(`overrun.${percent}` as MessageKey),
-  }));
-};
+import { tr } from './i18n.js';
 
 /**
  * A question as this device received it, its deadline moved onto the device's own clock: the
@@ -126,6 +91,32 @@ export function receiveOrder<T extends { substitutionAsks?: SubstitutionAskDto[]
       receiveAsks(fetched.substitutionAsks, receivedAt),
     ),
   };
+}
+
+/**
+ * The answer that stands: the customer's (or the desk's), or — once the time is up — the fallback.
+ * The server applies that fallback itself before any weighing is written, so the courier may act
+ * on it before the server has said so; only a label claiming who decided waits for the server.
+ */
+export const standingAnswer = (
+  ask: SubstitutionAskDto,
+  now: number = Date.now(),
+): SubstitutionAnswer | null => ask.answer ?? (Date.parse(ask.dueAt) <= now ? ask.fallback : null);
+
+/** The name of the line a question is about; empty when the line has left the order. */
+export function askLineName(
+  order: { items: readonly { id: string; name: Translated }[] },
+  ask: Pick<SubstitutionAskDto, 'orderItemId'>,
+  locale: string,
+): string {
+  const item = order.items.find((row) => row.id === ask.orderItemId);
+  return item ? tr(item.name, locale) : '';
+}
+
+/** What a screen reader says once when a question appears: the line, and what happens if silent. */
+export function askAnnouncement(ask: SubstitutionAskDto, name: string, locale: string): string {
+  const t = createT(locale);
+  return `${t('subAsk.title', { name })}. ${t(`subAsk.fallback.${ask.fallback}` as MessageKey)}.`;
 }
 
 /** «2:41» to the deadline; «0:00» once it has passed. */

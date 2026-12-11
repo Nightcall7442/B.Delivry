@@ -8,7 +8,7 @@
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES, isLocale, type Locale } from '@bazar/constants';
 import type { Translated } from '@bazar/types';
 
-export function toLocale(value: string | undefined): Locale {
+function toLocale(value: string | undefined): Locale {
   return value && isLocale(value) ? value : DEFAULT_LOCALE;
 }
 

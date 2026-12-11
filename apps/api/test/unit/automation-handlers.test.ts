@@ -14,12 +14,12 @@ import { ORDER_EVENT } from '../../src/modules/orders/domain/order.events.js';
 import { PAYMENT_EVENT } from '../../src/modules/payments/domain/payment.events.js';
 import { getContext, runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
+import { silentLogger } from '../support/index.js';
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const ref = { orderId: 'o1', number: 'B-1', customerId: 'c1', storeId: 's1', cityId: 'x' };
 
 function setup(decides: boolean, confirmFails = false) {
-  const events = new InProcessEventBus(logger as never);
+  const events = new InProcessEventBus(silentLogger);
   const calls: unknown[][] = [];
   registerAutomationHandlers(events, {
     automation: {
@@ -40,7 +40,7 @@ function setup(decides: boolean, confirmFails = false) {
         if (confirmFails) throw new ConflictError('moved');
       },
     } as never,
-    logger: logger as never,
+    logger: silentLogger,
   });
   // Events are made inside the tenant's context, as the services make them.
   const publish = (make: () => unknown) =>
@@ -107,7 +107,7 @@ describe('the deadline job', () => {
   it('hands the order to the autopilot, in the platform’s name', async () => {
     const seen: unknown[] = [];
     const handler = orderReviewDeadlineJob({
-      logger,
+      logger: silentLogger,
       services: {
         automation: {
           async onDeadline(orderId: string) {

@@ -19,9 +19,9 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext, type RequestContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
 import { ProductsService } from '../../src/modules/products/service/products.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const som = (n: number) => money(n * 100, 'UZS');
 
 const as = (name: string, roles: Role[]): RequestContext => ({
@@ -77,7 +77,7 @@ function shelf() {
         invalidated.push(tag);
       },
     },
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { service, written, invalidated };
@@ -240,9 +240,9 @@ async function place(quantity: number, haggled?: number) {
       },
     },
     promotions: {},
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
-    autoConfirm: async () => false,
+    decideOnPlacement: async () => false,
   } as never);
   await runWithContext(asCustomer, () =>
     svc.create({

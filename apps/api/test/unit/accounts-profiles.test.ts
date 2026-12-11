@@ -7,39 +7,24 @@
  * relied on the permission alone. Who reads or edits what now follows the roles, and the vendor role
  * holds none of them: the desk runs the stalls and reads the vendors.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { CustomersRepository } from '../../src/modules/customers/repository/customers.repository.js';
 import { customersListQuerySchema } from '../../src/modules/customers/schemas/index.js';
 import { CustomersService } from '../../src/modules/customers/service/customers.service.js';
 import { VendorsRepository } from '../../src/modules/vendors/repository/vendors.repository.js';
 import { VendorsService } from '../../src/modules/vendors/service/vendors.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}, userId?: string) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: userId ?? `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' }, 'user-cust-1');
-const asStranger = as(['CUSTOMER'], { customerId: 'cust-2' }, 'user-cust-2');
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' }, { userId: 'user-cust-1' });
+const asStranger = contextAs(['CUSTOMER'], { customerId: 'cust-2' }, { userId: 'user-cust-2' });
 /** The vendor behind v1. The role holds no permissions now: the desk runs the stalls. */
-const asVendor = as(['VENDOR'], {}, 'user-vendor-1');
-const asOtherVendor = as(['VENDOR'], {}, 'user-vendor-2');
+const asVendor = contextAs(['VENDOR'], {}, { userId: 'user-vendor-1' });
+const asOtherVendor = contextAs(['VENDOR'], {}, { userId: 'user-vendor-2' });
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const events = { async publish() {} };
 
 // ------------------------------------------------------------------ customers
@@ -120,7 +105,7 @@ function customers(
         calls.logoutAll.push(userId);
       },
     },
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { svc, calls };
@@ -250,7 +235,7 @@ describe('reading one customer', () => {
   it('a token with no customer profile reads nobody', async () => {
     const { svc, calls } = customers();
     await expect(
-      runWithContext(as(['COURIER'], { courierId: 'c1' }), () => svc.get('cust-1')),
+      runWithContext(contextAs(['COURIER'], { courierId: 'c1' }), () => svc.get('cust-1')),
     ).rejects.toBeInstanceOf(ForbiddenError);
     expect(calls.lookups).toEqual([]);
   });
@@ -419,7 +404,7 @@ function vendors(options: { row?: Record<string, unknown> | null; userRoles?: st
         };
       },
     },
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { svc, calls };

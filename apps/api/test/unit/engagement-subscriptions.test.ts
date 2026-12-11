@@ -15,6 +15,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext, type RequestContext } from '../../src/common/types/request-context.js';
 import { SubscriptionsRepository } from '../../src/modules/subscriptions/repository/subscriptions.repository.js';
 import { SubscriptionsService } from '../../src/modules/subscriptions/service/subscriptions.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -43,8 +44,6 @@ const asCustomer = as('cust-1', [ROLE.CUSTOMER], { customerId: 'cust-1' });
 const asOtherCustomer = as('cust-2', [ROLE.CUSTOMER], { customerId: 'cust-2' });
 const asVendor = as('vendor-1', [ROLE.VENDOR], { vendorId: 'vendor-1' });
 const asPlatform = systemContext(TENANT, 'job', 'ru');
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 function service(existing = 0) {
   const created: Record<string, unknown>[] = [];
@@ -95,7 +94,7 @@ function service(existing = 0) {
       },
     },
     notifications: { async send() {}, async sendDirect() {} },
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, created };

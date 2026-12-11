@@ -64,7 +64,7 @@ export function registerCourierSearchHandlers(events: EventBus, deps: CourierSea
     };
 
     // A slot order waits: the courier should reach the stall shortly before
-    // the window opens, not the moment the vendor confirmed it the night before.
+    // the window opens, not the moment the desk confirmed it the night before.
     const startAt =
       event.payload.scheduledFor === null
         ? 0

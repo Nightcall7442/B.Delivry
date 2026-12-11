@@ -3,11 +3,13 @@
 import { tr } from '@bazar/storefront';
 import type { OrderDto } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
+import { formatUzPhone } from '@bazar/utils/phone';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
+import { PageNote } from '@/features/page-note';
 import { api } from '@/lib/api';
-import { formatUzPhone } from '@bazar/utils/phone';
+import { deskDate } from '@/lib/desk-day';
 
 /** B2B invoices: what is open, what is overdue; the bank transfer arrived → "Оплачен". */
 export default function InvoicesPage() {
@@ -49,8 +51,7 @@ export default function InvoicesPage() {
           </div>
         ))}
       </div>
-      {/* On the ground, not on paper: ochre as text, the one accent that reads there. */}
-      {note ? <p className="mt-2 text-sm text-[var(--ochre-light)]">{note}</p> : null}
+      <PageNote text={note} />
       <div className="card mt-3 overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-left">
@@ -87,7 +88,7 @@ export default function InvoicesPage() {
                     {order.customer?.phone ? formatUzPhone(order.customer.phone) : ''}
                   </td>
                   <td className={`px-4 py-2 ${late && !paid ? 'text-danger' : ''}`}>
-                    {order.dueAt ? new Date(order.dueAt).toLocaleDateString('ru-RU') : '—'}
+                    {order.dueAt ? deskDate(new Date(order.dueAt)) : '—'}
                   </td>
                   <td className="px-4 py-2 text-right tabular-nums">
                     {formatMoney(order.totals.total.amount)}

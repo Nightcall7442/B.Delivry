@@ -1,12 +1,12 @@
 'use client';
 
 import { PERMISSION, type Permission } from '@bazar/constants';
+import { formatUzPhone } from '@bazar/utils/phone';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, type ReactNode } from 'react';
 
 import { useAuth } from '@/features/auth';
-import { formatUzPhone } from '@bazar/utils/phone';
 
 /**
  * The sections, each with the permission its page needs to show anything: settings and the brand are

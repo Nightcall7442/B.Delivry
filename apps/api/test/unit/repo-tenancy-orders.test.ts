@@ -291,11 +291,11 @@ describe('OrdersRepository.unpaidInvoiceTotal', () => {
     const { repo, calls } = orders({
       'order.findMany': [
         // Still at the stall: the scale may take it to its limit.
-        { status: 'PICKING_UP', total: 30_000, maxTotal: 40_000 },
+        { status: 'PICKING_UP', total: 30_000, billLimit: 40_000 },
         // Placed before limits existed: its bill.
-        { status: 'CONFIRMED', total: 25_000, maxTotal: null },
+        { status: 'CONFIRMED', total: 25_000, billLimit: null },
         // On its way: the bill is what it is.
-        { status: 'DELIVERED', total: 100_000, maxTotal: 120_000 },
+        { status: 'DELIVERED', total: 100_000, billLimit: 120_000 },
       ],
     });
 
@@ -348,6 +348,18 @@ function deliveries(answers: Record<string, unknown> = {}) {
   const { prisma, calls } = recordingPrisma(answers);
   return { repo: new DeliveryRepository(prisma as never), calls };
 }
+
+describe('DeliveryRepository: a trip names its stall', () => {
+  it('reads the order’s stall with the trip, one or the courier’s whole active list', async () => {
+    const { repo, calls } = deliveries({ 'delivery.findFirst': null, 'delivery.findMany': [] });
+    await inTenant(() => repo.findById('d1'));
+    await inTenant(() => repo.activeForCourier('c1'));
+    const include = {
+      order: { select: { number: true, storeId: true, store: { select: { name: true } } } },
+    };
+    expect(calls.map((call) => call.args['include'])).toEqual([include, include]);
+  });
+});
 
 describe('DeliveryRepository.setEta and setHandoverCode', () => {
   it('set the estimate on this tenant’s delivery only', async () => {

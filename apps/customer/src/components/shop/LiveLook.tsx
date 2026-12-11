@@ -1,6 +1,6 @@
 /**
  * «Покажите товар» on the good's page: the stall's fresh photos of this very good, and the button that
- * asks the seller for one now. While the ask waits the block says so and looks again every few
+ * asks for one now (the courier at the counter or the desk takes it). While the ask waits the block says so and looks again every few
  * seconds — the photo also arrives as a push, but the page must not depend on one.
  */
 import { latestLook, takenAgo } from '@bazar/storefront';

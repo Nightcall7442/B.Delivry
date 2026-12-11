@@ -11,6 +11,7 @@ import { ConflictError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { CustomersService } from '../../src/modules/customers/service/customers.service.js';
+import { silentLogger } from '../support/index.js';
 
 const NAME = 'Кафе Урганч';
 const INN = '123456789';
@@ -59,7 +60,7 @@ function customers(stored: Record<string, unknown>) {
       },
     },
     auth: { async logoutAll() {} },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   const apply = (name: string, inn: string) =>

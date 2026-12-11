@@ -60,7 +60,7 @@ export async function runWorkers(container: Container, config: Config): Promise<
 
         const started = Date.now();
         try {
-          await handler(job.data as never);
+          await handler(job.data);
           jobDuration.labels(queueName, job.name, 'ok').observe((Date.now() - started) / 1000);
         } catch (error) {
           jobDuration.labels(queueName, job.name, 'error').observe((Date.now() - started) / 1000);

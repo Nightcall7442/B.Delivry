@@ -6,28 +6,15 @@
  *
  * Real RegularsService over a small in-memory Prisma; the summaries are tested on their own.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { usualOf, wishesOf } from '../../src/modules/regulars/domain/regular.js';
 import { RegularsService } from '../../src/modules/regulars/service/regulars.service.js';
+import { contextAs, type CallerIds, silentLogger } from '../support/index.js';
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
-const base = systemContext('t1', 'r1', 'ru');
-const as = (roles: string[], extra: Record<string, string> = {}) =>
-  ({
-    ...base,
-    system: undefined,
-    user: {
-      id: 'user-1',
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...extra,
-    },
-  }) as never;
+/** One person throughout, whatever hat they wear. */
+const as = (roles: string[], ids: CallerIds = {}) => contextAs(roles, ids, { userId: 'user-1' });
 const desk = as(['OPERATOR']);
 /** The vendor the stall pays out to: holds the role, runs nothing. */
 const vendor = as(['VENDOR']);
@@ -180,7 +167,7 @@ function world() {
   };
   const service = new RegularsService({
     prisma,
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { service, notes };

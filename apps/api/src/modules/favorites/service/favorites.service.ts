@@ -5,7 +5,7 @@
  * so a heart saved before a stall was hidden shows nothing rather than leaking it.
  */
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import { ConflictError, ForbiddenError } from '../../../common/errors/domain.errors.js';
+import { ConflictError } from '../../../common/errors/domain.errors.js';
 import type { CatalogService } from '../../catalog/service/catalog.service.js';
 import type { StoresService } from '../../stores/service/stores.service.js';
 import type { FavoritesRepository } from '../repository/favorites.repository.js';
@@ -62,11 +62,5 @@ export class FavoritesService extends BaseService {
   /** No check of the target: a heart on a good that has since gone must still come off. */
   async remove(kind: FavoriteKind, targetId: string): Promise<void> {
     await this.repository.remove(this.callerCustomerId(), kind, targetId);
-  }
-
-  private callerCustomerId(): string {
-    const customerId = this.currentUser().customerId;
-    if (customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return customerId;
   }
 }

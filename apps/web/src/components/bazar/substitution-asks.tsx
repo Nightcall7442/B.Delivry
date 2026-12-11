@@ -5,52 +5,19 @@
  */
 'use client';
 
-import type { OrderStatus, SubstitutionAnswer } from '@bazar/constants';
+import type { SubstitutionAnswer } from '@bazar/constants';
 import { createT, type MessageKey } from '@bazar/i18n';
-import { askCountdown, isAskOpen, substitutionAskSummary, tr } from '@bazar/storefront';
-import type { OrderDto, SubstitutionAskDto } from '@bazar/types';
+import {
+  askAnnouncement,
+  askCountdown,
+  askLineName,
+  isAskOpen,
+  substitutionAskSummary,
+} from '@bazar/storefront';
+import type { OrderDto } from '@bazar/types';
 import { useEffect, useRef, useState } from 'react';
 
 import s from './bazar.module.css';
-
-const lineName = (order: OrderDto, orderItemId: string, locale: string): string => {
-  const item = order.items.find((row) => row.id === orderItemId);
-  return item ? tr(item.name, locale) : '';
-};
-
-/** A clock reading older than this means the interval has not ticked yet: read the clock again. */
-const STALE_MS = 1000;
-
-/**
- * The screen's clock for the questions: it ticks every second while one is open, so the countdown
- * moves and a question past its deadline leaves the slips for the summary at the same moment.
- */
-export function useAskClock(
-  asks: readonly SubstitutionAskDto[],
-  status: OrderStatus | null,
-): number {
-  const [now, setNow] = useState(() => Date.now());
-  const current = Date.now();
-  // Decided on the clock as it is: `now` may be the reading from mount, minutes old.
-  const ticking = status !== null && asks.some((ask) => isAskOpen(ask, status, current));
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, [ticking]);
-  // While ticking, one reading per second keeps every slip on the same second; the render that
-  // starts the ticking (and any before the first tick) reads the clock itself.
-  return ticking && current - now < STALE_MS ? now : current;
-}
-
-/** What a screen reader says once when a question appears: the line and what happens if silent. */
-const askAnnouncement = (order: OrderDto, ask: SubstitutionAskDto, locale: string): string => {
-  const t = createT(locale);
-  return `${t('subAsk.title', { name: lineName(order, ask.orderItemId, locale) })}. ${t(
-    `subAsk.fallback.${ask.fallback}` as MessageKey,
-  )}.`;
-};
 
 /** The open questions, each a slip of its own with two answers and the time left. */
 export function SubstitutionQuestions({
@@ -68,7 +35,7 @@ export function SubstitutionQuestions({
   const [sending, setSending] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   // Open only while the courier is at the stall: a cancelled or picked-up order shows no slip.
-  const open = (order.substitutionAsks ?? []).filter((ask) => isAskOpen(ask, order.status, now));
+  const open = order.substitutionAsks.filter((ask) => isAskOpen(ask, order.status, now));
 
   // A question is news once: announced politely (not as an alert, which would interrupt and,
   // around a ticking clock, repeat every second) and its slip scrolled into view.
@@ -79,7 +46,9 @@ export function SubstitutionQuestions({
     const fresh = open.filter((ask) => !seen.current.has(ask.id));
     if (fresh.length === 0) return;
     for (const ask of fresh) seen.current.add(ask.id);
-    setAnnouncement(fresh.map((ask) => askAnnouncement(order, ask, locale)).join(' '));
+    setAnnouncement(
+      fresh.map((ask) => askAnnouncement(ask, askLineName(order, ask, locale), locale)).join(' '),
+    );
     const first = slips.current.get(fresh[0]!.id);
     const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     first?.scrollIntoView({ behavior: still ? 'auto' : 'smooth', block: 'center' });
@@ -114,7 +83,7 @@ export function SubstitutionQuestions({
           aria-labelledby={`ask-${ask.id}`}
         >
           <span id={`ask-${ask.id}`} className={s.rcName}>
-            {t('subAsk.title', { name: lineName(order, ask.orderItemId, locale) })}
+            {t('subAsk.title', { name: askLineName(order, ask, locale) })}
           </span>
           {/* Read when reached, never announced on its own: it changes every second. */}
           <span className={s.rcHaggle} aria-live="off">
@@ -165,9 +134,7 @@ export function SubstitutionSummary({
   now: number;
 }) {
   const t = createT(locale);
-  const settled = (order.substitutionAsks ?? []).filter(
-    (ask) => !isAskOpen(ask, order.status, now),
-  );
+  const settled = order.substitutionAsks.filter((ask) => !isAskOpen(ask, order.status, now));
   if (settled.length === 0) return null;
   return (
     <section className={`${s.receipt} ${s.sheet}`}>
@@ -176,7 +143,7 @@ export function SubstitutionSummary({
       </div>
       {settled.map((ask) => (
         <p key={ask.id} className={s.rcHint}>
-          {substitutionAskSummary(ask, lineName(order, ask.orderItemId, locale), locale)}
+          {substitutionAskSummary(ask, askLineName(order, ask, locale), locale)}
         </p>
       ))}
     </section>

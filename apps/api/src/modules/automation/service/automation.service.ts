@@ -21,18 +21,16 @@ import {
   PERMISSION,
   ORDER_STATUS,
   REVIEW_FALLBACK,
+  SUBSTITUTION_ANSWERED_BY,
   type HumanVerdict,
-  type LookSource,
   type PaymentMethod,
   type PaymentStatus,
-  type SubstitutionAnsweredBy,
 } from '@bazar/constants';
 import {
   WS_EVENT,
   type AutomationDecisionDto,
   type AutomationPolicyDto,
   type AutomationStatsDto,
-  type DecisionReasonDto,
   type OrderConfirmPolicy,
   type OrderReviewDto,
   type SensorsPolicy,
@@ -53,6 +51,7 @@ import { JOB, JOB_QUEUE, type OrderReviewDeadlineJob } from '../../../jobs/queue
 import { room } from '../../../websocket/rooms.js';
 import { agreementStats, type DecisionPair } from '../domain/agreement.js';
 import { evaluateOrder, paymentReady } from '../domain/order-policy.js';
+import { readReasons, tally } from '../domain/stored.js';
 import type {
   AutomationRepository,
   DecisionRow,
@@ -424,14 +423,7 @@ export class AutomationService extends BaseService {
    */
   async reviewsOf(orderIds: string[]): Promise<Map<string, OrderReviewDto>> {
     const reviews = new Map<string, OrderReviewDto>();
-    const user = this.context().user;
-    if (
-      orderIds.length === 0 ||
-      user === null ||
-      !user.permissions.includes(PERMISSION.ORDER_READ_ANY)
-    ) {
-      return reviews;
-    }
+    if (orderIds.length === 0 || !this.isDesk()) return reviews;
     for (const row of await this.repository.reviews(orderIds)) {
       if (row.readyAt === null) continue;
       reviews.set(row.subjectId, {
@@ -454,7 +446,7 @@ export class AutomationService extends BaseService {
     const since = new Date(this.now().getTime() - bounded * 86_400_000);
     const pairs = (await this.repository.pairs(since)).map((row): DecisionPair => ({
       verdict: row.verdict as DecisionPair['verdict'],
-      reasons: row.reasons as unknown as DecisionReasonDto[],
+      reasons: readReasons(row.reasons),
       readyAt: row.readyAt,
       escalatedAt: row.escalatedAt,
       humanVerdict: row.humanVerdict as DecisionPair['humanVerdict'],
@@ -464,18 +456,15 @@ export class AutomationService extends BaseService {
       this.repository.sensorCounts(since, this.now()),
       this.repository.substitutionCounts(since),
     ]);
-    const answeredBy: Record<SubstitutionAnsweredBy, number> = { customer: 0, desk: 0, timeout: 0 };
-    for (const row of asks) {
-      if (row.answeredBy !== null && row.answeredBy in answeredBy) {
-        answeredBy[row.answeredBy as SubstitutionAnsweredBy] += row.count;
-      }
-    }
-    const looksAnswered: Record<LookSource, number> = { desk: 0, scale: 0, courier: 0 };
-    for (const row of counts.answered) {
+    const answeredBy = tally(
+      Object.values(SUBSTITUTION_ANSWERED_BY),
+      asks.map((row) => [row.answeredBy, row.count] as const),
+    );
+    const looksAnswered = tally(
+      Object.values(LOOK_SOURCE),
       // No source: answered by an instance from before sources existed — the desk's, as then.
-      const source = row.source ?? LOOK_SOURCE.DESK;
-      if (source in looksAnswered) looksAnswered[source as LookSource] += row.count;
-    }
+      counts.answered.map((row) => [row.source ?? LOOK_SOURCE.DESK, row.count] as const),
+    );
     return {
       ...agreementStats(pairs, since),
       sensors: { looksAnswered, looksLapsed: counts.lapsed, hiddenNow: counts.hiddenNow },
@@ -501,7 +490,7 @@ export function toDecisionDto(row: DecisionRow): AutomationDecisionDto {
     orderNumber: row.orderNumber,
     mode: row.mode as AutomationDecisionDto['mode'],
     verdict: row.verdict as AutomationDecisionDto['verdict'],
-    reasons: row.reasons as unknown as DecisionReasonDto[],
+    reasons: readReasons(row.reasons),
     policyVersion: row.policyVersion,
     readyAt: iso(row.readyAt),
     dueAt: iso(row.dueAt),

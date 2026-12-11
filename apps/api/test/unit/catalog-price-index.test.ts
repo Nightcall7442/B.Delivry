@@ -13,8 +13,8 @@ import { registerErrorHandler } from '../../src/middleware/error-handler.middlew
 import { CatalogController } from '../../src/modules/catalog/controller/catalog.controller.js';
 import { catalogRoutes } from '../../src/modules/catalog/routes/catalog.routes.js';
 import { CatalogService } from '../../src/modules/catalog/service/catalog.service.js';
+import { silentLogger } from '../support/index.js';
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const events = { async publish() {} };
 const TASHKENT = '3f2b8c1e-9d4a-4b7e-8a51-2c6d0e9f1a34';
 const URGENCH = '7d1c5a90-2b3e-4f6a-9c8d-0e1f2a3b4c5d';
@@ -74,7 +74,7 @@ function service() {
       },
     },
     cache,
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { svc, cache, asked };

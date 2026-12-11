@@ -30,6 +30,7 @@ import {
   PaymeMerchantApi,
 } from '../../src/modules/payments/service/payme-merchant.js';
 import { PaymentsService } from '../../src/modules/payments/service/payments.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 const DAY = '2026-10-01';
@@ -288,9 +289,8 @@ function world(opts: { status?: string; vendorProfile?: boolean } = {}) {
     },
   };
 
-  const logger = { error() {}, warn() {}, info() {}, debug() {} };
   const svc = new PaymentsService({
-    logger,
+    logger: silentLogger,
     events: {
       async publish(event: { name: string }) {
         published.push(event.name);
@@ -309,7 +309,7 @@ function world(opts: { status?: string; vendorProfile?: boolean } = {}) {
   return {
     svc,
     repository,
-    logger,
+    logger: silentLogger,
     order,
     payments,
     ledger,

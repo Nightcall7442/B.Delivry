@@ -3,28 +3,14 @@
  * carrying courier see it whole while the order is open, and nobody follows the courier after.
  * (The stall's vendor is not a party to the order: the orders service refuses them before this.)
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { TrackingService } from '../../src/modules/tracking/service/tracking.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const desk = as(['ADMIN']);
-const customer = as(['CUSTOMER'], { customerId: 'cust-1' });
-const courier = as(['COURIER'], { courierId: 'courier-1' });
+const desk = contextAs(['ADMIN']);
+const customer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
+const courier = contextAs(['COURIER'], { courierId: 'courier-1' });
 
 function service(status: string) {
   const order = {
@@ -60,7 +46,7 @@ function service(status: string) {
       },
     },
     realtime: {},
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
   } as never);
 }
 

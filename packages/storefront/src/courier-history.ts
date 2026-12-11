@@ -30,7 +30,7 @@ export const isFinished = (trip: Pick<LedgerTrip, 'status'>): boolean =>
   trip.status === DELIVERY_STATUS.CANCELLED;
 
 /** When it ended, in ms: the hand-over stamp, else the last time the row moved (a failed trip has no other). */
-export const finishedAt = (trip: Pick<LedgerTrip, 'deliveredAt' | 'updatedAt'>): number =>
+const finishedAt = (trip: Pick<LedgerTrip, 'deliveredAt' | 'updatedAt'>): number =>
   Date.parse(trip.deliveredAt ?? trip.updatedAt);
 
 /**

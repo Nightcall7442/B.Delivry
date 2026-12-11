@@ -15,7 +15,7 @@ import {
 export const productUnitSchema = z.nativeEnum(PRODUCT_UNIT);
 
 /** Quantities are fractional for weighed goods, so this is not an int. */
-export const quantitySchema = z.coerce.number().positive().max(10_000);
+export const quantitySchema = z.coerce.number().positive().max(LIMITS.LINE_MAX_QUANTITY);
 
 /**
  * There is no «old price» to type, here or on an edit: the struck-through price is the lowest of the
@@ -62,7 +62,7 @@ export const productTiersSchema = z.object({
   tiers: z
     .array(
       z.object({
-        minQuantity: z.number().positive().max(10_000),
+        minQuantity: z.number().positive().max(LIMITS.LINE_MAX_QUANTITY),
         price: positiveMoneySchema,
       }),
     )

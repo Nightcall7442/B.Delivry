@@ -6,7 +6,6 @@
  * could be completed twice (paid twice), stepped back after it was delivered, or completed after the
  * customer cancelled; and a role with `delivery:read` but no courier profile listed every trip.
  */
-import { effectivePermissions } from '@bazar/auth';
 import {
   ORDER_STATUS,
   ORDER_STATUS_TRANSITIONS,
@@ -23,26 +22,17 @@ import {
   NotFoundError,
 } from '../../src/common/errors/index.js';
 import { getContext, runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { DeliveryRepository } from '../../src/modules/delivery/repository/delivery.repository.js';
 import {
   completeDeliverySchema,
   failDeliverySchema,
 } from '../../src/modules/delivery/schemas/index.js';
 import { DeliveryService } from '../../src/modules/delivery/service/delivery.service.js';
+import { contextAs, type CallerIds, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}-${Object.values(ids).join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
+/** Callers with different ids are different people here, down to the user id. */
+const as = (roles: string[], ids: CallerIds = {}) =>
+  contextAs(roles, ids, { userId: `user-${roles.join('-')}-${Object.values(ids).join('-')}` });
 
 const asCourier = as(['COURIER'], { courierId: 'courier-1' });
 const asOtherCourier = as(['COURIER'], { courierId: 'courier-2' });
@@ -201,7 +191,7 @@ function service(w: World, groupOrders: unknown[] = []) {
         return w.lockHeld ? null : fn();
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: {
       async publish(event: { name: string }) {
         published.push(event.name);

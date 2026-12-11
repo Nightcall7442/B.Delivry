@@ -15,6 +15,7 @@ import {
 } from '@bazar/constants';
 import {
   addressLabel,
+  agreedLineTotal,
   checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
@@ -23,7 +24,6 @@ import {
   ensureServerAddress,
   forgottenProducts,
   freeDeliveryProgress,
-  haggleFor,
   hasWeighedLines,
   isOpenAt,
   type MapStoreDto,
@@ -33,6 +33,8 @@ import {
   paymentMethodText,
   photo,
   plusActive,
+  priceLines,
+  stallBillLimits,
   substitutionText,
   TOP_UP_KG,
   tr,
@@ -95,19 +97,6 @@ export function BazaarCheckout({
       .then(setHaggles)
       .catch(() => undefined);
   }, [user]);
-  // A haggled price stands where it is below the line's own (list or quantity price), as the
-  // order prices it.
-  const lineTotal = (line: {
-    product: { id: string };
-    quantity: number;
-    unitPrice: { amount: number };
-    total: { amount: number };
-  }) => {
-    const agreed = haggleFor(haggles, line.product.id);
-    return agreed?.status === 'ACCEPTED' && agreed.offeredPrice
-      ? Math.round(Math.min(agreed.offeredPrice.amount, line.unitPrice.amount) * line.quantity)
-      : line.total.amount;
-  };
 
   const allGroups = useMemo(() => groupByStore(products, quantities), [products, quantities]);
   const group = useMemo(
@@ -199,7 +188,7 @@ export function BazaarCheckout({
       .then((wallet) => setBalance(wallet.amount))
       .catch(() => undefined);
   }, [user]);
-  // A shop swaps a missing item for the same thing; at a stall the seller calls first.
+  // A shop swaps a missing item for the same thing; at a stall the customer is asked first.
   const [policy, setPolicy] = useState<SubstitutionPolicy>(defaultSubstitution(store));
   // Weighed goods come out a little heavier at the stall: how much more the customer accepts.
   const [overrun, setOverrun] = useState<OverrunPercent>(OVERRUN_PERCENT_DEFAULT);
@@ -269,31 +258,16 @@ export function BazaarCheckout({
   }, [user, address, items, store.id, followers.length, groupStores, locale, slot]);
 
   const totals = quote?.totals;
-  // Every line of the trip, priced as the receipt shows it: what the weighed share is taken of.
-  const pricedLines = [{ group }, ...followers].flatMap((part) =>
-    (part.group?.lines ?? []).map((line) => ({ unit: line.product.unit, total: lineTotal(line) })),
-  );
+  // The trip's stalls in its order, each line priced as the receipt shows it.
+  const stalls = [{ store, group }, ...followers].map((part) => ({
+    store: part.store,
+    lines: priceLines(part.group?.lines ?? [], haggles),
+  }));
+  // Every line of the trip: what the weighed share is taken of.
+  const pricedLines = stalls.flatMap((stall) => stall.lines);
   const weighedGoods = hasWeighedLines(pricedLines);
-  // One limit per stall with weighed goods, from that stall's own quote (the trip's order).
-  const stallLimits =
-    followers.length > 0 && stallQuotes.length === followers.length + 1
-      ? [{ store, group }, ...followers].flatMap((part, index) => {
-          const partLines = (part.group?.lines ?? []).map((line) => ({
-            unit: line.product.unit,
-            total: lineTotal(line),
-          }));
-          const partQuote = stallQuotes[index];
-          return partQuote && hasWeighedLines(partLines)
-            ? [
-                {
-                  id: part.store.id,
-                  name: tr(part.store.name, locale),
-                  limit: checkoutBillLimit(partQuote.totals.total.amount, partLines, overrun),
-                },
-              ]
-            : [];
-        })
-      : null;
+  // One limit per stall with weighed goods, from that stall's own quote.
+  const stallLimits = stallBillLimits(stalls, stallQuotes, overrun);
   const deliverable = quote?.deliverable ?? false;
   // Why the order cannot be placed right now, in the customer's words.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -544,8 +518,11 @@ export function BazaarCheckout({
                   <p className={s.rcHint}>{t('overrun.perStall')}</p>
                   <ul className={s.rcHint} style={{ listStyle: 'none', padding: 0 }}>
                     {stallLimits.map((row) => (
-                      <li key={row.id}>
-                        {t('overrun.limitStall', { store: row.name, amount: t.money(row.limit) })}
+                      <li key={row.store.id}>
+                        {t('overrun.limitStall', {
+                          store: tr(row.store.name, locale),
+                          amount: t.money(row.limit),
+                        })}
                       </li>
                     ))}
                   </ul>
@@ -644,7 +621,7 @@ export function BazaarCheckout({
                           ) : null}
                         </span>
                       </span>
-                      <span className={s.rcSum}>{t.money(lineTotal(line))}</span>
+                      <span className={s.rcSum}>{t.money(agreedLineTotal(line, haggles))}</span>
                     </li>
                   ))}
                 </ul>

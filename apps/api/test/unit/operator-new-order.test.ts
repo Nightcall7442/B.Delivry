@@ -11,10 +11,10 @@ import { registerOrderRealtimeHandlers } from '../../src/events/handlers/order-r
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { ORDER_EVENT } from '../../src/modules/orders/domain/order.events.js';
+import { silentLogger } from '../support/index.js';
 
 function setup() {
-  const logger = { error() {}, warn() {}, info() {}, debug() {} };
-  const events = new InProcessEventBus(logger as never);
+  const events = new InProcessEventBus(silentLogger);
   const emitted: { room: string; event: string; data: Record<string, unknown> }[] = [];
   const jobs: unknown[] = [];
   registerOrderRealtimeHandlers(events, {

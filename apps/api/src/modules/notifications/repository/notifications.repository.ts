@@ -5,6 +5,7 @@ import type { NotificationChannel, NotificationStatus } from '@bazar/constants';
 import { compact } from '@bazar/utils';
 import type { Notification, Prisma } from '@prisma/client';
 import { BaseRepository } from '../../../common/base/base.repository.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 import { ForbiddenError } from '../../../common/errors/domain.errors.js';
 import {
   normalizeCursor,
@@ -170,11 +171,7 @@ export class NotificationsRepository extends BaseRepository {
         },
       });
     } catch (error) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        (error as { code?: string }).code === 'P2002'
-      ) {
+      if (isUniqueViolation(error)) {
         return null;
       }
       throw error;

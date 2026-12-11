@@ -2,10 +2,11 @@
 
 import type { CustomerDto } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
+import { formatUzPhone } from '@bazar/utils/phone';
 import { useEffect, useState } from 'react';
 
+import { PageNote } from '@/features/page-note';
 import { api } from '@/lib/api';
-import { formatUzPhone } from '@bazar/utils/phone';
 
 /** B2B: applications from cafés and canteens; approving sets the invoice credit. */
 export default function CompaniesPage() {
@@ -130,8 +131,7 @@ export default function CompaniesPage() {
       <p className="mt-1 text-sm text-ink-muted">
         Кафе и столовые с оплатой по счёту: заявки ждут одобрения, у одобренных — отсрочка и лимит.
       </p>
-      {/* On the ground, not on paper: ochre as text, the one accent that reads there. */}
-      {note ? <p className="mt-2 text-sm text-[var(--ochre-light)]">{note}</p> : null}
+      <PageNote text={note} />
       <h2 className="mt-4 font-display text-lead font-bold">Заявки</h2>
       {table(pending, false)}
       <h2 className="mt-6 font-display text-lead font-bold">Одобренные</h2>

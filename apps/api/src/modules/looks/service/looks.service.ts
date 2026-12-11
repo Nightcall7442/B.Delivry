@@ -7,26 +7,16 @@
  * The photo then shows on the good's page for everyone while it is fresh — one buyer's question
  * answers the next.
  */
-import {
-  LOOK,
-  LOOK_SOURCE,
-  ORDER_STATUS,
-  PERMISSION,
-  type LookSource,
-  type OrderStatus,
-} from '@bazar/constants';
+import { LOOK, LOOK_SOURCE, WEIGHING_STATUSES, type LookSource } from '@bazar/constants';
 import { TEMPLATE } from '@bazar/notifications';
 import { WS_EVENT, type LivePhotoDto, type SensorsPolicy } from '@bazar/types';
-import type { PrismaClient, ProductLook } from '@prisma/client';
-import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
+import type { ProductLook } from '@prisma/client';
 import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
   ValidationError,
 } from '../../../common/errors/domain.errors.js';
-import type { JobQueue } from '../../../infrastructure/redis/queue.js';
-import type { RealtimePublisher } from '../../../infrastructure/redis/realtime-events.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
 import { room } from '../../../websocket/rooms.js';
 import {
@@ -34,11 +24,12 @@ import {
   purchasableStoreWhere,
   visibleProductWhere,
 } from '../../catalog/domain/visibility.js';
+import {
+  StallDeskService,
+  type StallDeskServiceDeps,
+} from '../../stores/service/stall-desk.service.js';
 
-export interface LooksServiceDeps extends ServiceDeps {
-  prisma: PrismaClient;
-  queue: JobQueue;
-  realtime: RealtimePublisher;
+export interface LooksServiceDeps extends StallDeskServiceDeps {
   /** The tenant's courier-as-sensor settings (the automation module's). */
   sensors: () => Promise<SensorsPolicy>;
   /**
@@ -48,12 +39,6 @@ export interface LooksServiceDeps extends ServiceDeps {
    */
   isOwnUpload: (url: string) => boolean;
 }
-
-/** The courier at the counter, buying: the same window the bill may be weighed in. */
-const AT_THE_STALL: readonly OrderStatus[] = [
-  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
-  ORDER_STATUS.PICKING_UP,
-];
 
 const PUSH_TITLE: Record<LookSource, string> = {
   // The desk uploads what it got from the stall: nobody at the counter «showed» it in the app.
@@ -72,18 +57,12 @@ export type LookRow = ProductLook & { product: { name: unknown } };
 const INCLUDE = { product: { select: { name: true } } };
 const ruName = (name: unknown): string => (name as Record<string, string>)['ru'] ?? '';
 
-export class LooksService extends BaseService {
-  private readonly prisma: PrismaClient;
-  private readonly queue: JobQueue;
-  private readonly realtime: RealtimePublisher;
+export class LooksService extends StallDeskService {
   private readonly sensors: () => Promise<SensorsPolicy>;
   private readonly isOwnUpload: (url: string) => boolean;
 
   constructor(deps: LooksServiceDeps) {
     super(deps);
-    this.prisma = deps.prisma;
-    this.queue = deps.queue;
-    this.realtime = deps.realtime;
     this.sensors = deps.sensors;
     this.isOwnUpload = deps.isOwnUpload;
   }
@@ -151,20 +130,20 @@ export class LooksService extends BaseService {
       include: INCLUDE,
     });
 
-    // The desk answers for the stall: the ask lands on the city's board at once.
-    await this.realtime.emit(room.operator(product.store.cityId), WS_EVENT.OPERATOR_REQUEST, {
+    await this.notifyDesk({
       kind: 'look',
       id: row.id,
       storeId: row.storeId,
       cityId: product.store.cityId,
     });
-    // And whoever is buying at that counter right now sees it too: one photo, ten seconds.
+    // And whoever is buying at that counter right now (the weighing window) sees it too: one
+    // photo, ten seconds.
     if (sensors.courierLooks) {
       const there = await this.prisma.order.findMany({
         where: {
           tenantId: this.tenantId(),
           storeId: row.storeId,
-          status: { in: [...AT_THE_STALL] },
+          status: { in: [...WEIGHING_STATUSES] },
           courierId: { not: null },
         },
         select: { courierId: true },
@@ -208,7 +187,7 @@ export class LooksService extends BaseService {
    * with that photo. Called by the platform on the courier's weighing report.
    */
   async answerFromScale(productId: string, photoUrl: string): Promise<number> {
-    if (this.context().system !== true) throw new ForbiddenError('Only the platform answers so');
+    this.assertSystem('Only the platform answers so');
     if ((await this.sensors()).scalePhotoMinutes === null) return 0;
     const waiting = await this.prisma.productLook.findMany({
       where: {
@@ -250,7 +229,7 @@ export class LooksService extends BaseService {
 
   private async stallsOf(courierId: string): Promise<string[]> {
     const orders = await this.prisma.order.findMany({
-      where: { tenantId: this.tenantId(), courierId, status: { in: [...AT_THE_STALL] } },
+      where: { tenantId: this.tenantId(), courierId, status: { in: [...WEIGHING_STATUSES] } },
       select: { storeId: true },
     });
     return [...new Set(orders.map((order) => order.storeId))];
@@ -273,7 +252,7 @@ export class LooksService extends BaseService {
 
   /** Every photo still waiting, across the stalls: the desk's queue, oldest first. */
   async open(): Promise<LookRow[]> {
-    this.assertDesk();
+    this.assertStallDesk();
     return this.prisma.productLook.findMany({
       where: { tenantId: this.tenantId(), photoUrl: null, expiresAt: { gt: new Date() } },
       orderBy: { createdAt: 'asc' },
@@ -327,7 +306,7 @@ export class LooksService extends BaseService {
   /** The desk, or a courier at that very counter (where the tenant lets couriers answer). */
   private async answererOf(storeId: string): Promise<LookSource> {
     const courierId = this.currentUser().courierId;
-    if (courierId !== undefined && !this.isDesk()) {
+    if (courierId !== undefined && !this.isStallDesk()) {
       if (
         (await this.sensors()).courierLooks &&
         (await this.stallsOf(courierId)).includes(storeId)
@@ -393,37 +372,5 @@ export class LooksService extends BaseService {
         ? []
         : [{ url: row.photoUrl, takenAt: row.answeredAt.toISOString() }],
     );
-  }
-
-  private async assertStoreAccess(storeId: string): Promise<void> {
-    const store = await this.prisma.store.findFirst({
-      where: { id: storeId, tenantId: this.tenantId() },
-      select: { tenantId: true },
-    });
-    if (store === null) throw new NotFoundError('Store', storeId);
-    // The lookup above is the tenant's: a stall of another tenant is already NotFound.
-    this.assertDesk();
-  }
-
-  private isDesk(): boolean {
-    const { permissions } = this.currentUser();
-    return (
-      permissions.includes(PERMISSION.STORE_WRITE) &&
-      permissions.includes(PERMISSION.ORDER_READ_ANY)
-    );
-  }
-
-  /** The desk answers for every stall: it holds store:write, and is whoever may read every order. */
-  private assertDesk(): void {
-    this.authorize(PERMISSION.STORE_WRITE);
-    if (!this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY)) {
-      throw new ForbiddenError('Requests to a stall are answered by the desk');
-    }
-  }
-
-  private callerCustomerId(): string {
-    const user = this.currentUser();
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return user.customerId;
   }
 }

@@ -1,6 +1,6 @@
 # analytics
 
-Aggregations & reports for admin/vendor dashboards.
+Aggregations & reports for the desk's dashboards.
 
 ## Depends on
 

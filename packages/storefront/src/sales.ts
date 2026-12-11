@@ -19,7 +19,7 @@ export function discountPercent(product: Priced): number {
 
 /**
  * The «Скидки» rail: goods on sale and in stock, deepest cut first, at most `perStall` from one
- * stall so a single seller's clearance does not fill it, `limit` in all.
+ * stall so a single stall's clearance does not fill it, `limit` in all.
  */
 export function dealsOf<T extends Priced & { storeId: string; available: boolean }>(
   products: readonly T[],

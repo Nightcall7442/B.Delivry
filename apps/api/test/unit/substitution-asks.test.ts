@@ -4,37 +4,25 @@
  * time, the clock answers after; one answer wins any race; and the answer is announced to all ends.
  * Plus the customer's bill limit: what the checkout promise comes to.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
 import { askMsLeft } from '../../src/common/dto/index.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
+import { systemContext, type RequestContext } from '../../src/common/types/request-context.js';
 import { billLimit } from '../../src/modules/orders/domain/order-weighing.js';
 import { effectiveAnswer } from '../../src/modules/orders/domain/substitution.js';
 import { SubstitutionsService } from '../../src/modules/orders/service/substitutions.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
 const NOW = new Date('2026-12-10T09:00:00.000Z');
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-const courier = as(['COURIER'], { courierId: 'courier-1' });
-const otherCourier = as(['COURIER'], { courierId: 'courier-2' });
-const customer = as(['CUSTOMER'], { customerId: 'cust-1' });
-const stranger = as(['CUSTOMER'], { customerId: 'cust-2' });
-const desk = as(['OPERATOR']);
-const platform = systemContext('t1', 'job', 'uz') as never;
+const courier = contextAs(['COURIER'], { courierId: 'courier-1' });
+const otherCourier = contextAs(['COURIER'], { courierId: 'courier-2' });
+const customer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
+const stranger = contextAs(['CUSTOMER'], { customerId: 'cust-2' });
+const desk = contextAs(['OPERATOR']);
+const platform = systemContext('t1', 'job', 'uz');
 
 interface Ask {
   id: string;
@@ -106,7 +94,7 @@ function setup(order: Record<string, unknown> = {}) {
     },
   };
   const service = new SubstitutionsService({
-    logger: { error() {}, warn() {}, info() {}, debug() {} } as never,
+    logger: silentLogger as never,
     events: {
       async publish(event: { name: string; payload: Record<string, unknown> }) {
         published.push(event);
@@ -126,7 +114,7 @@ function setup(order: Record<string, unknown> = {}) {
     policy: async () => ({ askMinutes: 3, unanswered: 'REMOVE' }),
     now: () => clock,
   });
-  const run = <T>(context: never, fn: () => Promise<T>) => runWithContext(context, fn);
+  const run = <T>(context: RequestContext, fn: () => Promise<T>) => runWithContext(context, fn);
   const later = (minutes: number) => {
     clock = new Date(NOW.getTime() + minutes * 60_000);
   };
@@ -174,15 +162,15 @@ describe('asking', () => {
   });
 
   it('happens at the counter, for customers who asked to be called, about this order’s lines', async () => {
-    for (const order of [
-      { status: ORDER_STATUS.IN_DELIVERY },
-      { substitutionPolicy: 'REMOVE' },
-      { substitutionPolicy: 'REPLACE' },
-    ]) {
+    for (const [order, code] of [
+      [{ status: ORDER_STATUS.IN_DELIVERY }, 'WEIGHING_CLOSED'],
+      [{ substitutionPolicy: 'REMOVE' }, 'POLICY_NOT_CALL'],
+      [{ substitutionPolicy: 'REPLACE' }, 'POLICY_NOT_CALL'],
+    ] as const) {
       const { service, run } = setup(order);
-      await expect(run(courier, () => service.ask('o1', 'i1'))).rejects.toBeInstanceOf(
-        ConflictError,
-      );
+      const refused = run(courier, () => service.ask('o1', 'i1'));
+      await expect(refused).rejects.toBeInstanceOf(ConflictError);
+      await expect(refused).rejects.toMatchObject({ code });
     }
     const { service, run } = setup();
     await expect(run(courier, () => service.ask('o1', 'not-a-line'))).rejects.toBeInstanceOf(
@@ -206,9 +194,12 @@ describe('answering', () => {
     await expect(
       run(customer, () => service.answer('o1', ask.id, 'REPLACE')),
     ).resolves.toMatchObject({ answer: 'REPLACE' });
-    await expect(
-      run(customer, () => service.answer('o1', ask.id, 'REMOVE')),
-    ).rejects.toBeInstanceOf(ConflictError);
+    const changed = run(customer, () => service.answer('o1', ask.id, 'REMOVE'));
+    await expect(changed).rejects.toBeInstanceOf(ConflictError);
+    await expect(changed).rejects.toMatchObject({
+      code: 'ASK_SETTLED',
+      message: 'This question is already answered',
+    });
   });
 
   it('the desk may answer for a customer on the phone; nobody else may', async () => {

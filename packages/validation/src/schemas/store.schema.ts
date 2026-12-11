@@ -6,24 +6,20 @@ import { z } from 'zod';
 import {
   httpUrl,
   idSchema,
+  minuteOfDaySchema,
   optionalText,
   queryBoolean,
   translatedSchema,
+  weekdaySchema,
 } from './common.schema.js';
 import { latLngSchema } from './geo.schema.js';
 import { phoneSchema } from './phone.schema.js';
 
-const minuteOfDay = z.coerce
-  .number()
-  .int()
-  .min(0)
-  .max(24 * 60);
-
 export const storeScheduleSchema = z
   .object({
-    weekday: z.coerce.number().int().min(0).max(6),
-    opensAt: minuteOfDay,
-    closesAt: minuteOfDay,
+    weekday: weekdaySchema,
+    opensAt: minuteOfDaySchema,
+    closesAt: minuteOfDaySchema,
     closed: z.boolean().default(false),
   })
   .refine((v) => v.closed || v.opensAt < v.closesAt, 'opensAt must be before closesAt');

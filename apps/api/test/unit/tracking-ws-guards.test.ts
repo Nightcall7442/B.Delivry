@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
 import { WebsocketGateway } from '../../src/websocket/gateway.js';
 import { createRoomGuards } from '../../src/websocket/guards.js';
+import { silentLogger } from '../support/index.js';
 
 const userOf = (
   roles: Role[],
@@ -147,7 +148,7 @@ describe('an order room that is held when the order is taken away', () => {
     let answer: () => Promise<unknown> = async () => ORDER;
     const gateway = new WebsocketGateway({
       pubsub: {} as never,
-      logger: { error() {}, warn() {}, info() {}, debug() {} } as never,
+      logger: silentLogger as never,
       expiryJitterMs: 0,
       ...createRoomGuards({
         prisma: {} as never,

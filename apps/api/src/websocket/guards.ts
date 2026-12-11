@@ -35,14 +35,6 @@ export function createRoomGuards({ prisma, orders }: RoomGuardDeps): RoomGuards 
       }
     },
 
-    storeInTenant: async (storeId, user) => {
-      const store = await prisma.store.findFirst({
-        where: { id: storeId, tenantId: user.tenantId },
-        select: { id: true },
-      });
-      return store !== null;
-    },
-
     // Cities are shared reference data (GeoPlace has no tenant), so "the tenant's city" can only
     // mean one it has business in: a stall or a courier there. A saved customer address is no proof:
     // anybody can save one in any city.

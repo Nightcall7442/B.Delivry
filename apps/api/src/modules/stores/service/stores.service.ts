@@ -10,6 +10,7 @@ import type { PrismaClient } from '@prisma/client';
 import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
+import { isDeskContext } from '../../../common/base/desk.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -64,18 +65,12 @@ export class StoresService extends BaseService {
     this.queue = deps.queue;
   }
 
-  /** The desk (operators, admins) is whoever may read every order. */
-  private isStaff(): boolean {
-    if (this.context().system === true) return true;
-    return this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY);
-  }
-
   /** Stalls are run by the desk: their card, hours, shelf and reports are its to change. */
   private authorizeStore(store: { tenantId: string }): void {
     // No resource for can(): there is no store:write_any, and the desk owns no stall. Whose tenant
     // the stall is, is checked here instead.
     this.authorize(PERMISSION.STORE_WRITE);
-    if (!this.isStaff()) throw new ForbiddenError('Stalls are run by the desk');
+    if (!isDeskContext(this.context())) throw new ForbiddenError('Stalls are run by the desk');
     if (this.context().system !== true && store.tenantId !== this.tenantId()) {
       throw new ForbiddenError('A stall of another tenant');
     }
@@ -103,7 +98,7 @@ export class StoresService extends BaseService {
   }
 
   /**
-   * "Сегодня привезли": the vendor ticks what came in this morning; with
+   * "Сегодня привезли": the desk ticks what came in this morning; with
    * `announce`, everyone who ordered from the stall this season hears about
    * it — with a photo of the counter when there is one.
    */
@@ -352,7 +347,7 @@ export class StoresService extends BaseService {
       throw new ValidationError({ vendorId: ['No such vendor'] }, 'No such vendor');
     }
 
-    // Slug is generated once, from whichever name the seller gave first, and
+    // Slug is generated once, from whichever name the stall was given first, and
     // never regenerated: links to a store must not break when it is renamed.
     const base = input.name.uz ?? input.name.ru ?? input.name.en ?? 'store';
     const slug = `${slugify(base)}-${Date.now().toString(36).slice(-4)}`;

@@ -1,7 +1,7 @@
 /**
  * Zod schemas: common.
  */
-import { CURRENCY, SUPPORTED_LOCALES, SLUG_REGEX } from '@bazar/constants';
+import { CURRENCY, FIELD_LIMITS, SUPPORTED_LOCALES, SLUG_REGEX } from '@bazar/constants';
 import { z } from 'zod';
 
 export const idSchema = z.string().uuid();
@@ -45,6 +45,46 @@ export const imageSchema = z.object({
 });
 
 export const isoDateSchema = z.string().datetime({ offset: true });
+
+/** Why someone cancels, fails, refunds or blocks: kept on the record, so a word at least. */
+export const reasonSchema = z
+  .string()
+  .trim()
+  .min(FIELD_LIMITS.REASON_MIN_LENGTH)
+  .max(FIELD_LIMITS.REASON_MAX_LENGTH);
+
+export const passwordSchema = z
+  .string()
+  .min(FIELD_LIMITS.PASSWORD_MIN_LENGTH)
+  .max(FIELD_LIMITS.PASSWORD_MAX_LENGTH);
+
+export const emailSchema = z.string().trim().email().max(FIELD_LIMITS.EMAIL_MAX_LENGTH);
+
+/** The id a phone gives itself, so its sessions and push tokens can be told apart. */
+export const deviceIdSchema = z.string().trim().max(FIELD_LIMITS.DEVICE_ID_MAX_LENGTH);
+
+/** A phone (or a browser) asking for pushes: the provider's token for it, and what it is. */
+export const pushRegistrationSchema = z.object({
+  token: z
+    .string()
+    .trim()
+    .min(FIELD_LIMITS.PUSH_TOKEN_MIN_LENGTH)
+    .max(FIELD_LIMITS.PUSH_TOKEN_MAX_LENGTH),
+  platform: z.enum(['ios', 'android', 'web']),
+  deviceId: deviceIdSchema.optional(),
+});
+
+/** 0 is Sunday, as `Date#getDay` counts. */
+export const weekdaySchema = z.coerce.number().int().min(0).max(6);
+
+/** Minutes since local midnight; 1440 is the midnight that ends the day. */
+export const minuteOfDaySchema = z.coerce
+  .number()
+  .int()
+  .min(0)
+  .max(24 * 60);
+
+export const percentSchema = z.coerce.number().min(0).max(100);
 
 export const dateRangeSchema = z
   .object({ from: isoDateSchema, to: isoDateSchema })

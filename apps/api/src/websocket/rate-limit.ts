@@ -3,8 +3,8 @@
  */
 
 /**
- * What a legitimate client needs, with room to spare. The customer, courier, vendor and admin apps
- * join a handful of rooms on (re)connect, ping every 20 s and a courier reports a fix every ~4 s;
+ * What a legitimate client needs, with room to spare. The customer, courier and admin apps join
+ * a handful of rooms on (re)connect, ping every 20 s and a courier reports a fix every ~4 s;
  * none of them comes near these numbers, a script flooding the pubsub does.
  */
 export const WS_LIMITS = {

@@ -3,44 +3,19 @@
  * a card that waits for «заменить» or «убрать» with the clock running, and, once settled, one
  * line per good saying what was done and who decided.
  */
-import type { OrderStatus, SubstitutionAnswer } from '@bazar/constants';
+import type { SubstitutionAnswer } from '@bazar/constants';
 import type { MessageKey } from '@bazar/i18n';
 import { Button, Panel, Text, color, radius, useLocale } from '@bazar/mobile';
-import { askCountdown, isAskOpen, substitutionAskSummary, tr } from '@bazar/storefront';
-import type { OrderDto, SubstitutionAskDto } from '@bazar/types';
+import {
+  askAnnouncement,
+  askCountdown,
+  askLineName,
+  isAskOpen,
+  substitutionAskSummary,
+} from '@bazar/storefront';
+import type { OrderDto } from '@bazar/types';
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, StyleSheet, View } from 'react-native';
-
-const lineName = (order: OrderDto, orderItemId: string, locale: string): string => {
-  const item = order.items.find((row) => row.id === orderItemId);
-  return item ? tr(item.name, locale) : '';
-};
-
-/** A clock reading older than this means the interval has not ticked yet: read the clock again. */
-const STALE_MS = 1000;
-
-/**
- * The screen's clock for the questions: it ticks every second while one is open, so the countdown
- * moves and a question past its deadline leaves the cards for the summary at the same moment.
- */
-export function useAskClock(
-  asks: readonly SubstitutionAskDto[],
-  status: OrderStatus | null,
-): number {
-  const [now, setNow] = useState(() => Date.now());
-  const current = Date.now();
-  // Decided on the clock as it is: `now` may be the reading from mount, minutes old.
-  const ticking = status !== null && asks.some((ask) => isAskOpen(ask, status, current));
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(tick);
-  }, [ticking]);
-  // While ticking, one reading per second keeps every card on the same second; the render that
-  // starts the ticking (and any before the first tick) reads the clock itself.
-  return ticking && current - now < STALE_MS ? now : current;
-}
 
 /** The open questions, each a card of its own with two answers and the time left. */
 export function SubstitutionQuestions({
@@ -56,7 +31,7 @@ export function SubstitutionQuestions({
   const [sending, setSending] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   // Open only while the courier is at the stall: a cancelled or picked-up order shows no card.
-  const open = (order.substitutionAsks ?? []).filter((ask) => isAskOpen(ask, order.status, now));
+  const open = order.substitutionAsks.filter((ask) => isAskOpen(ask, order.status, now));
 
   // A question is news once: the screen reader says it when it appears, not as an alert around a
   // clock that changes every second.
@@ -66,16 +41,9 @@ export function SubstitutionQuestions({
     if (fresh.length === 0) return;
     for (const ask of fresh) seen.current.add(ask.id);
     AccessibilityInfo.announceForAccessibility(
-      fresh
-        .map(
-          (ask) =>
-            `${t('subAsk.title', { name: lineName(order, ask.orderItemId, locale) })}. ${t(
-              `subAsk.fallback.${ask.fallback}` as MessageKey,
-            )}.`,
-        )
-        .join(' '),
+      fresh.map((ask) => askAnnouncement(ask, askLineName(order, ask, locale), locale)).join(' '),
     );
-  }, [open, order, locale, t]);
+  }, [open, order, locale]);
 
   const answer = async (askId: string, choice: SubstitutionAnswer) => {
     setSending(askId);
@@ -94,9 +62,7 @@ export function SubstitutionQuestions({
     <>
       {open.map((ask) => (
         <View key={ask.id} style={s.ask}>
-          <Text role="title">
-            {t('subAsk.title', { name: lineName(order, ask.orderItemId, locale) })}
-          </Text>
+          <Text role="title">{t('subAsk.title', { name: askLineName(order, ask, locale) })}</Text>
           <Text role="body" style={s.left}>
             {t('subAsk.left', { time: askCountdown(ask.dueAt, now) })}
           </Text>
@@ -136,9 +102,7 @@ export function SubstitutionQuestions({
 /** What became of the lines the stall did not have, once each question is settled. */
 export function SubstitutionSummary({ order, now }: { order: OrderDto; now: number }) {
   const { locale, t } = useLocale();
-  const settled = (order.substitutionAsks ?? []).filter(
-    (ask) => !isAskOpen(ask, order.status, now),
-  );
+  const settled = order.substitutionAsks.filter((ask) => !isAskOpen(ask, order.status, now));
   if (settled.length === 0) return null;
   return (
     <Panel style={s.summary}>
@@ -147,7 +111,7 @@ export function SubstitutionSummary({ order, now }: { order: OrderDto; now: numb
       </Text>
       {settled.map((ask) => (
         <Text key={ask.id} role="muted">
-          {substitutionAskSummary(ask, lineName(order, ask.orderItemId, locale), locale)}
+          {substitutionAskSummary(ask, askLineName(order, ask, locale), locale)}
         </Text>
       ))}
     </Panel>

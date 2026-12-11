@@ -21,6 +21,11 @@ export interface CourierShift {
   currency: string;
 }
 
+/** A courier's card as the update route accepts it: whatever is sent changes, the rest stays. */
+export type UpdateCourierInput = Partial<
+  Pick<RegisterCourierInput, 'vehicleType' | 'plateNumber' | 'maxConcurrentOrders'>
+>;
+
 export interface RegisterCourierInput {
   userId: string;
   cityId: string;

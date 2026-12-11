@@ -7,33 +7,19 @@
  * to and works nothing in the system, so the VENDOR role is refused everywhere, whatever it asks
  * for. Who may do what follows the roles, through the real `can()`.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { StoresService, reportWindow } from '../../src/modules/stores/service/stores.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
 const STALL_VENDOR = 'vendor-stall';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
 /** The stall's own vendor: the role grants nothing, and no vendor profile rides on the token. */
-const asVendor = as(['VENDOR']);
+const asVendor = contextAs(['VENDOR']);
 
 function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {}) {
   const updates: Record<string, unknown>[] = [];
@@ -109,7 +95,7 @@ function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {})
         enqueued.push(args);
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, updates, schedules, removed, created, reads, enqueued, orderQueries };

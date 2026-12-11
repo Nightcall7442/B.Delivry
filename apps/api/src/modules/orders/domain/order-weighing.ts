@@ -3,9 +3,7 @@
  * by what a scale shows, and any line short or not at all when the stall did not have it.
  */
 import { PRODUCT_UNIT, WEIGHTED_UNITS, type ProductUnit } from '@bazar/constants';
-
-/** The courier at the stall, buying and weighing (shared with the apps, which show the window). */
-export { WEIGHING_STATUSES } from '@bazar/constants';
+import type { ActualQuantity } from '../types/index.js';
 
 /** A scale differs from the order by a handful of grams or a slice more, not by a multiple. */
 const OVERRUN_FACTOR = 2;
@@ -56,4 +54,75 @@ export function billLimit(
     .filter((line) => WEIGHTED_UNITS.includes(line.unit))
     .reduce((sum, line) => sum + line.total, 0);
   return total + Math.ceil((weighed * overrunPercent) / 100);
+}
+
+/** A line of the order as the weighing reads it. */
+export interface WeighedLine {
+  id: string;
+  productId: string | null;
+  name: unknown;
+  unit: ProductUnit;
+  quantity: unknown;
+  actualQuantity: unknown;
+  weighingPhotoUrl: string | null;
+}
+
+/** A line the stall did not have (all of it, or some of the pieces), as the customer is told. */
+export interface MissingLine {
+  orderItemId: string;
+  /** The good, when it still exists: what the stall ran out of. */
+  productId: string | null;
+  name: Record<string, string>;
+  quantity: number;
+}
+
+/**
+ * What the customer has not been told yet: lines newly not there at all, or counted goods newly
+ * short. A lighter weighing is the scale, not a shortage; a report that repeats an earlier one is
+ * no news. Report lines that are not this order's are not lines here.
+ */
+export function newlyMissing(
+  lines: readonly WeighedLine[],
+  report: readonly ActualQuantity[],
+): MissingLine[] {
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  return report.flatMap((reported) => {
+    const line = byId.get(reported.orderItemId);
+    if (line === undefined) return [];
+    const before = boughtSoFar(line);
+    const now = reported.actualQuantity;
+    const short = now === 0 || (!WEIGHTED_UNITS.includes(line.unit) && now < before);
+    return short && now < before
+      ? [
+          {
+            orderItemId: line.id,
+            productId: line.productId,
+            name: line.name as Record<string, string>,
+            quantity: now,
+          },
+        ]
+      : [];
+  });
+}
+
+/**
+ * Fresh photos of goods on the scale: the courier's eyes, which may answer «Покажите товар». Only
+ * of a good that still exists and was bought; a photo sent again with a later report is the same
+ * old shot, not a live look (the repository keeps its time the same way).
+ */
+export function freshScalePhotos(
+  lines: readonly WeighedLine[],
+  report: readonly ActualQuantity[],
+): { productId: string; url: string }[] {
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  return report.flatMap((reported) => {
+    const line = byId.get(reported.orderItemId);
+    return reported.photoUrl === undefined ||
+      line === undefined ||
+      line.productId === null ||
+      reported.actualQuantity === 0 ||
+      reported.photoUrl === line.weighingPhotoUrl
+      ? []
+      : [{ productId: line.productId, url: reported.photoUrl }];
+  });
 }

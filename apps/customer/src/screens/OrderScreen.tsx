@@ -10,7 +10,6 @@ import {
   SLOT_HOURS,
   WEEKDAY_ORDER,
   alpha,
-  billLimitShown,
   freshnessDeadline,
   freshnessOpen,
   lateMinutes,
@@ -21,6 +20,7 @@ import {
   paymentMethodText,
   paymentStatusText,
   repeatQuantities,
+  shownBillLimit,
   slotLabel,
   slotTime,
   startOnlinePayment,
@@ -28,6 +28,7 @@ import {
   unitLabel,
   addressLabel,
 } from '@bazar/storefront';
+import { useAskClock } from '@bazar/storefront/react';
 import type { MessageKey } from '@bazar/i18n';
 import type { CourierPublicDto, LatLngDto, OrderDto } from '@bazar/types';
 import { useRouter } from 'expo-router';
@@ -70,11 +71,7 @@ import {
 } from '@bazar/mobile';
 import { scene, sceneFont } from '@/components/bazar';
 import { AfterDelivery } from '@/components/order/AfterDelivery';
-import {
-  SubstitutionQuestions,
-  SubstitutionSummary,
-  useAskClock,
-} from '@/components/order/SubstitutionAsks';
+import { SubstitutionQuestions, SubstitutionSummary } from '@/components/order/SubstitutionAsks';
 import { Shell } from '@/components/ui/Shell';
 
 import { DEFAULT_POINT } from '@/features/address/store';
@@ -232,6 +229,7 @@ function OrderSheet({
     }
   };
   const weighed = order.items.some((item) => item.actualQuantity !== null);
+  const billLimit = shownBillLimit(order);
   const text = orderStatusText(locale)[status];
   const terminal = isTerminalOrderStatus(status);
   const story = [...order.statusHistory].sort((a, b) => a.at.localeCompare(b.at));
@@ -632,12 +630,12 @@ function OrderSheet({
           }
           onPress={() => setDetails((v) => !v)}
         />
-        {order.billLimit && billLimitShown(order) ? (
+        {billLimit !== null ? (
           // The promise from checkout: weighed goods may come out heavier, the bill not past this.
           // A trip over several stalls is one order per stall, each held to its own limit.
           <Text role="caption" style={{ paddingHorizontal: 12 }}>
             {t(order.groupId ? 'order.billLimitStall' : 'order.billLimit', {
-              amount: t.money(order.billLimit.amount),
+              amount: t.money(billLimit),
             })}
           </Text>
         ) : null}

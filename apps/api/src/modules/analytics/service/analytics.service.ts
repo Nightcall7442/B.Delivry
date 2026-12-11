@@ -103,7 +103,7 @@ export class AnalyticsService extends BaseService {
     const from = query.from ?? new Date(Date.now() - 30 * 86400 * 1000);
     const to = query.to ?? new Date();
 
-    const key = `sales:${this.tenantId()}:${from.toISOString()}:${to.toISOString()}:${granularity}:${query.cityId ?? ''}:${query.storeId ?? ''}:${query.vendorId ?? ''}`;
+    const key = `sales:${this.tenantId()}:${from.toISOString()}:${to.toISOString()}:${granularity}:${query.cityId ?? ''}:${query.storeId ?? ''}`;
 
     return cached(
       this.cache,

@@ -11,8 +11,8 @@ import { analyticsQuerySchema, dashboardQuerySchema, demandQuerySchema } from '.
 
 export function analyticsRoutes(controller: AnalyticsController) {
   return async (app: FastifyInstance): Promise<void> => {
-    // Vendors hold analytics:read too, but only /sales (their own stalls, forced by the service)
-    // and /demand are theirs; what spans every stall and courier is the desk's.
+    // The numbers are the desk's (the service asks for it on /sales and /demand too): the stalls
+    // are run from there, and the VENDOR role grants nothing.
     app.addHook('preHandler', requireAuth);
     app.addHook('preHandler', requirePermission(PERMISSION.ANALYTICS_READ));
     const desk = requirePermission(PERMISSION.ORDER_READ_ANY);

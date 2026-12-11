@@ -28,6 +28,7 @@ import {
 import { ProductsRepository } from '../../src/modules/products/repository/products.repository.js';
 import { ProductsService } from '../../src/modules/products/service/products.service.js';
 import { systemContext } from '../../src/common/types/request-context.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 const DAY = 86_400_000;
@@ -55,8 +56,6 @@ const as = (name: string, roles: Role[]) =>
 /** The desk keeps every stall's shelf; the stall's own vendor runs nothing. */
 const desk = as('operator-1', [ROLE.OPERATOR]);
 const vendor = as('vendor-1', [ROLE.VENDOR]);
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 interface Row {
   id: string;
@@ -128,7 +127,7 @@ function world(row: Partial<Row>, history: [number, number][]) {
       },
     },
     cache: { async invalidateByTag() {} },
-    logger,
+    logger: silentLogger,
     events: {
       async publish(event: DomainEvent) {
         published.push(event);
@@ -398,7 +397,7 @@ describe('a sale left alone for the week', () => {
           invalidated.push(tag);
         },
       },
-      logger,
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     const run = (batch?: number) =>

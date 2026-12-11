@@ -4,6 +4,7 @@
 import type { PaymentMethod, PaymentPurpose, PaymentStatus } from '@bazar/constants';
 import type { Payment, PaymentTransaction, Prisma, WalletTransaction } from '@prisma/client';
 import { BaseRepository, type PrismaTransaction } from '../../../common/base/base.repository.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import type { PaymentListFilters, WalletEntry } from '../types/index.js';
 
@@ -125,11 +126,7 @@ export class PaymentsRepository extends BaseRepository {
       });
       return true;
     } catch (error) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        (error as { code?: string }).code === 'P2002'
-      ) {
+      if (isUniqueViolation(error)) {
         return false;
       }
       throw error;

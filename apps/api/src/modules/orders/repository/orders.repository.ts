@@ -17,6 +17,13 @@ import { ConflictError, ERROR_CODE, NotFoundError } from '../../../common/errors
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { boughtSoFar } from '../domain/order-weighing.js';
 import { effectiveAnswer } from '../domain/substitution.js';
+import type {
+  ActualQuantity,
+  FrozenAddress,
+  OrderListFilters,
+  OrderTotals,
+  PricedItem,
+} from '../types/index.js';
 
 /** Not yet out of the stall: the bill may still move, up to the customer's limit. */
 const BILL_OPEN_STATUSES: readonly OrderStatus[] = [
@@ -26,7 +33,6 @@ const BILL_OPEN_STATUSES: readonly OrderStatus[] = [
   ORDER_STATUS.COURIER_ASSIGNED,
   ...WEIGHING_STATUSES,
 ];
-import type { FrozenAddress, OrderListFilters, OrderTotals, PricedItem } from '../types/index.js';
 
 /** What a caller almost always wants alongside the order itself. */
 const ORDER_INCLUDE = {
@@ -34,7 +40,6 @@ const ORDER_INCLUDE = {
   store: {
     select: {
       id: true,
-      vendorId: true,
       name: true,
       type: true,
       status: true,
@@ -71,7 +76,7 @@ export interface CreateOrderData {
   vendorComment: string | null;
   substitutionPolicy: SubstitutionPolicy;
   /** The customer's limit for the bill once weighed goods come out heavier. */
-  maxTotal: number;
+  billLimit: number;
   scheduledFor: Date | null;
   promisedAt: Date | null;
   addressId: string;
@@ -109,7 +114,7 @@ export class OrdersRepository extends BaseRepository {
         comment: data.comment,
         vendorComment: data.vendorComment,
         substitutionPolicy: data.substitutionPolicy,
-        maxTotal: data.maxTotal,
+        billLimit: data.billLimit,
         scheduledFor: data.scheduledFor,
         promisedAt: data.promisedAt,
         addressId: data.addressId,
@@ -212,12 +217,14 @@ export class OrdersRepository extends BaseRepository {
         paymentStatus: { not: 'CAPTURED' },
         status: { notIn: ['CANCELLED', 'FAILED'] },
       },
-      select: { status: true, total: true, maxTotal: true },
+      select: { status: true, total: true, billLimit: true },
     });
     return open.reduce(
       (sum, order) =>
         sum +
-        (BILL_OPEN_STATUSES.includes(order.status) ? (order.maxTotal ?? order.total) : order.total),
+        (BILL_OPEN_STATUSES.includes(order.status)
+          ? (order.billLimit ?? order.total)
+          : order.total),
       0,
     );
   }
@@ -260,7 +267,6 @@ export class OrdersRepository extends BaseRepository {
       ...(filters.customerId !== undefined ? { customerId: filters.customerId } : {}),
       ...(filters.courierId !== undefined ? { courierId: filters.courierId } : {}),
       ...(filters.storeId !== undefined ? { storeId: filters.storeId } : {}),
-      ...(filters.vendorId !== undefined ? { store: { vendorId: filters.vendorId } } : {}),
       ...(filters.cityId !== undefined ? { addressCityId: filters.cityId } : {}),
       ...(filters.paymentMethod !== undefined ? { paymentMethod: filters.paymentMethod } : {}),
       ...(filters.paymentStatus !== undefined ? { paymentStatus: filters.paymentStatus } : {}),
@@ -321,7 +327,7 @@ export class OrdersRepository extends BaseRepository {
    */
   async applyActualQuantities(
     orderId: string,
-    actuals: { orderItemId: string; actualQuantity: number; photoUrl?: string | undefined }[],
+    actuals: readonly ActualQuantity[],
     tx: PrismaTransaction,
     guard: { courierId: string; statuses: readonly OrderStatus[] },
   ): Promise<{ previousTotal: number; total: number }> {
@@ -358,7 +364,10 @@ export class OrdersRepository extends BaseRepository {
       return { item, actual, quantity, write, lineTotal: Math.round(item.unitPrice * quantity) };
     });
     if (lines.every((line) => line.quantity === 0)) {
-      throw new ConflictError('Nothing is left to deliver: fail the order instead');
+      throw new ConflictError(
+        'Nothing is left to deliver: fail the order instead',
+        ERROR_CODE.NOTHING_LEFT,
+      );
     }
     const subtotal = lines.reduce((sum, line) => sum + line.lineTotal, 0);
     const total = Math.max(0, subtotal + order.deliveryFee + order.serviceFee - order.discount);
@@ -369,9 +378,9 @@ export class OrdersRepository extends BaseRepository {
         ERROR_CODE.BILL_ONLY_DOWN,
       );
     }
-    if (order.maxTotal !== null && total > order.maxTotal) {
+    if (order.billLimit !== null && total > order.billLimit) {
       throw new ConflictError(
-        `The bill would be ${total}, above the customer's limit of ${order.maxTotal}: buy less`,
+        `The bill would be ${total}, above the customer's limit of ${order.billLimit}: buy less`,
         ERROR_CODE.BILL_LIMIT,
       );
     }

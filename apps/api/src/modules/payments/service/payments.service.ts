@@ -27,6 +27,7 @@ import {
 import type { Payment, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
+import { isDesk } from '../../../common/base/desk.js';
 import { runWithContext } from '../../../common/tenant/tenant-context.js';
 import { systemContext } from '../../../common/types/request-context.js';
 import { ERROR_CODE } from '../../../common/errors/error-codes.js';
@@ -67,10 +68,6 @@ const NO_PROVIDER_METHODS: readonly PaymentMethod[] = [
   PAYMENT_METHOD.BALANCE,
   PAYMENT_METHOD.INVOICE,
 ];
-
-/** Staff (operators, admins) are told apart by the one unscoped permission: order:read_any. */
-const isStaff = (user: AuthenticatedUser): boolean =>
-  user.permissions.includes(PERMISSION.ORDER_READ_ANY);
 
 /** The only states a payment can still be captured from; every other one is over, one way or another. */
 const CAPTURABLE: readonly PaymentStatus[] = [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.AUTHORIZED];
@@ -141,7 +138,7 @@ export class PaymentsService extends BaseService {
       // Only the desk starting the purchase makes the profile: a provider callback only finds the
       // one that purchase already created.
       const caller = this.payer();
-      const deskBuys = caller !== null && isStaff(caller);
+      const deskBuys = caller !== null && isDesk(caller);
       const customer = deskBuys
         ? await this.prisma.customer.upsert({
             where: { userId: store.vendor.userId },
@@ -739,7 +736,7 @@ export class PaymentsService extends BaseService {
 
     // The desk reads what it filters for, a customer only their own. Nobody else has payments to
     // read: a token without a customer profile must not mean "no scope", so it means no access.
-    if (isStaff(user)) return this.repository.list(filters);
+    if (isDesk(user)) return this.repository.list(filters);
     if (user.customerId === undefined) throw new ForbiddenError('Payments are read by their payer');
     return this.repository.list({ ...filters, customerId: user.customerId });
   }
@@ -751,7 +748,7 @@ export class PaymentsService extends BaseService {
     // payment:read_any for can() to find, so asking it would refuse the desk.
     this.authorize(
       PERMISSION.PAYMENT_READ,
-      user !== null && isStaff(user)
+      user !== null && isDesk(user)
         ? undefined
         : { tenantId: payment.tenantId, customerId: payment.customerId },
     );
@@ -823,7 +820,7 @@ export class PaymentsService extends BaseService {
   private assertPayer(payable: Payable): void {
     if (this.context().system === true) return;
     const user = this.currentUser();
-    if (isStaff(user)) return;
+    if (isDesk(user)) return;
     const own =
       payable.purpose !== PAYMENT_PURPOSE.PROMO &&
       user.customerId !== undefined &&
@@ -837,7 +834,7 @@ export class PaymentsService extends BaseService {
    */
   private assertSettler(): void {
     if (this.context().system === true) return;
-    if (!isStaff(this.currentUser())) {
+    if (!isDesk(this.currentUser())) {
       throw new ForbiddenError('Only the desk or a verified provider callback settles a payment');
     }
   }

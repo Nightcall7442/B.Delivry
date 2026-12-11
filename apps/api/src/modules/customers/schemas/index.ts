@@ -2,11 +2,13 @@
  * Customers request/response Zod schemas (reuse @bazar/validation where shared).
  */
 import {
+  emailSchema,
   idSchema,
   listQuerySchema,
   optionalText,
   positiveMoneySchema,
   queryBoolean,
+  reasonSchema,
 } from '@bazar/validation';
 import { z } from 'zod';
 
@@ -39,14 +41,14 @@ export const setBusinessSchema = z.object({
 export const updateCustomerSchema = z.object({
   firstName: optionalText(64),
   lastName: optionalText(64),
-  email: z.string().trim().email().max(200).nullable().optional(),
+  email: emailSchema.nullable().optional(),
   defaultAddressId: idSchema.nullable().optional(),
   marketingOptIn: z.boolean().optional(),
 });
 
 export const creditSchema = z.object({
   amount: positiveMoneySchema,
-  reason: z.string().trim().min(3).max(500),
+  reason: reasonSchema,
 });
 
 export type CustomersListQuery = z.infer<typeof customersListQuerySchema>;

@@ -19,7 +19,7 @@ export interface PurchasableProduct {
   minQuantity: number;
   quantityStep: number;
   weightGrams: number | null;
-  /** null = the seller does not track stock. */
+  /** null = the stall does not track stock. */
   stock: number | null;
   /** Quantity prices (@bazar/storefront tiers.ts); empty = the list price at any quantity. */
   priceTiers: PriceTier[];

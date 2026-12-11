@@ -66,7 +66,7 @@ const DATES: ReadonlyArray<[HolidayKey, string, string]> = [
   ['kurban', '2027-05-10', '2027-05-17'],
 ];
 
-export const HOLIDAYS: readonly Holiday[] = DATES.map(([key, from, to]) => ({
+const HOLIDAYS: readonly Holiday[] = DATES.map(([key, from, to]) => ({
   key,
   from,
   to,
@@ -74,7 +74,7 @@ export const HOLIDAYS: readonly Holiday[] = DATES.map(([key, from, to]) => ({
 }));
 
 /** Today's date in Tashkent as YYYY-MM-DD (device zone if Intl lacks zones). */
-export function tashkentDate(now = new Date()): string {
+function tashkentDate(now = new Date()): string {
   try {
     return now.toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' });
   } catch {

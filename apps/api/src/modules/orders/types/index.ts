@@ -65,8 +65,6 @@ export interface OrderListFilters {
   customerId?: string | undefined;
   courierId?: string | undefined;
   storeId?: string | undefined;
-  /** Every store of one vendor — what the vendor panel lists. */
-  vendorId?: string | undefined;
   cityId?: string | undefined;
   from?: Date | undefined;
   to?: Date | undefined;

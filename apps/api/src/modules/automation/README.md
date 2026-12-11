@@ -11,6 +11,14 @@ rest, and how far the machine can be trusted.
 - `service/automation.service.ts` — decides an order at placement (inside `OrdersService.create`) and
   again when its money arrives (`events/handlers/automation.handler.ts`); writes the decision; starts
   the desk's clock (`jobs/workers/order-review-deadline.job.ts`); records a person's call.
+  - The deadline is written to the table even when the queue is down, and a deadline run reads it
+    back from there — a job that fires early or carries a replaced time does nothing.
+  - Past the deadline, the fallback runs once: the alarm to the city's desk, or the cancellation
+    (`cancelUnanswered`, injected by the container: the orders module is built on this one). A
+    cancel the desk beat in the last second loses quietly (`isLostRace`). An order that left the
+    wait some other way has its clock stopped.
+  - In live mode the machine learns its mistakes: a desk cancel after the autopilot confirmed is a
+    false confirm, a delivery a right one (`recordOutcome`).
 
 - Sensors (`policy.sensors`): the courier as the desk's eyes. On their weighing report
   (`events/handlers/sensors.handler.ts`) a missing good comes off sale for a few hours

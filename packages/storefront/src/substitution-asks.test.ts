@@ -3,15 +3,15 @@ import type { SubstitutionAskDto } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 
 import {
+  askAnnouncement,
   askCountdown,
-  checkoutBillLimit,
-  hasWeighedLines,
+  askLineName,
   isAskOpen,
   isSettledAskError,
   mergeAsks,
-  overrunChoices,
   receiveAsk,
   receiveOrder,
+  standingAnswer,
   substitutionAskSummary,
   upsertSubstitutionAsk,
 } from './substitution-asks.js';
@@ -29,28 +29,6 @@ const ask = (over: Partial<SubstitutionAskDto> = {}): SubstitutionAskDto => ({
   answeredAt: null,
   createdAt: '2026-12-10T09:58:00Z',
   ...over,
-});
-
-describe('bill limit', () => {
-  const lines = [
-    { unit: 'KG' as const, total: 60_000_00 },
-    { unit: 'PCS' as const, total: 20_000_00 },
-  ];
-
-  it('adds the share of the weighed lines only, rounded up', () => {
-    expect(checkoutBillLimit(120_000_00, lines, 20)).toBe(132_000_00);
-    expect(checkoutBillLimit(120_000_00, lines, 0)).toBe(120_000_00);
-    expect(checkoutBillLimit(100, [{ unit: 'G', total: 333 }], 10)).toBe(134);
-  });
-
-  it('asks only when something is weighed', () => {
-    expect(hasWeighedLines(lines)).toBe(true);
-    expect(hasWeighedLines([{ unit: 'PCS' }])).toBe(false);
-  });
-
-  it('labels every choice', () => {
-    expect(overrunChoices('ru').map((c) => c.label)).toEqual(['Не дороже', 'до +10%', 'до +20%']);
-  });
 });
 
 describe('substitution questions', () => {
@@ -114,6 +92,21 @@ describe('substitution questions', () => {
     ).toBe('Укроп: заменили похожим (ваш ответ)');
     expect(substitutionAskSummary(ask({ dueAt: '2026-12-10T09:00:00Z' }), 'Укроп', 'ru')).toBe(
       'Укроп: убрали (время вышло)',
+    );
+  });
+
+  it('stands on the answer, or on the fallback once the time is up', () => {
+    expect(standingAnswer(ask({ answer: 'REPLACE' }), NOW)).toBe('REPLACE');
+    expect(standingAnswer(ask(), NOW)).toBeNull();
+    expect(standingAnswer(ask({ dueAt: '2026-12-10T10:00:00Z' }), NOW)).toBe('REMOVE');
+  });
+
+  it('names the line asked about, and says what silence means', () => {
+    const order = { items: [{ id: 'item-1', name: { ru: 'Укроп', uz: 'Shivit' } }] };
+    expect(askLineName(order, ask(), 'uz')).toBe('Shivit');
+    expect(askLineName(order, ask({ orderItemId: 'gone' }), 'ru')).toBe('');
+    expect(askAnnouncement(ask(), 'Укроп', 'ru')).toBe(
+      'У продавца нет: Укроп. Если не ответите — уберём.',
     );
   });
 

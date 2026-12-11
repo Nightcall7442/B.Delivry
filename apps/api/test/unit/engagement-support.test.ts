@@ -15,6 +15,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { SupportRepository } from '../../src/modules/support/repository/support.repository.js';
 import { SupportService } from '../../src/modules/support/service/support.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -126,7 +127,7 @@ function world() {
       },
       async sendDirect() {},
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, tickets, sent };

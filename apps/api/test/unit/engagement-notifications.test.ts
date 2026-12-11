@@ -15,6 +15,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { NotificationsRepository } from '../../src/modules/notifications/repository/notifications.repository.js';
 import { NotificationsService } from '../../src/modules/notifications/service/notifications.service.js';
+import { silentLogger } from '../support/index.js';
 
 const ctx = (user: AuthenticatedUser | null, tenantId = 't1'): RequestContext => ({
   requestId: 'r1',
@@ -38,8 +39,6 @@ const asUser = (id: string, tenantId = 't1') =>
     },
     tenantId,
   );
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 describe('a user’s own notifications', () => {
   function service() {
@@ -79,7 +78,7 @@ describe('a user’s own notifications', () => {
     const svc = new NotificationsService({
       repository,
       providers: new Map(),
-      logger,
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     return { svc, calls };
@@ -121,7 +120,7 @@ describe('a user’s own notifications', () => {
         },
       },
       providers: new Map(),
-      logger,
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     await svc.send({

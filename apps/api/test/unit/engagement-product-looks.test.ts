@@ -7,55 +7,22 @@
  *
  * Real LooksService over an in-memory Prisma.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { LOOK } from '@bazar/constants';
 import { WS_EVENT } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { isOwnUpload } from '../../src/integrations/storage/public-url.js';
 import { LooksService } from '../../src/modules/looks/service/looks.service.js';
+import { contextAs, platform, silentLogger } from '../support/index.js';
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
-const base = systemContext('t1', 'r1', 'ru');
+const base = platform();
 const asCustomer = (customerId: string) =>
-  ({
-    ...base,
-    system: undefined,
-    user: {
-      id: `user-${customerId}`,
-      tenantId: 't1',
-      roles: ['CUSTOMER'],
-      permissions: effectivePermissions(['CUSTOMER'] as never),
-      customerId,
-    },
-  }) as never;
-const as = (role: 'VENDOR' | 'OPERATOR' | 'ADMIN') =>
-  ({
-    ...base,
-    system: undefined,
-    user: {
-      id: `user-${role}`,
-      tenantId: 't1',
-      roles: [role],
-      permissions: effectivePermissions([role] as never),
-    },
-  }) as never;
+  contextAs(['CUSTOMER'], { customerId }, { userId: `user-${customerId}` });
 /** The vendor the stall pays out to: holds the role, runs nothing. */
-const asVendor = as('VENDOR');
-const asOperator = as('OPERATOR');
+const asVendor = contextAs(['VENDOR']);
+const asOperator = contextAs(['OPERATOR']);
 const asCourier = (courierId: string) =>
-  ({
-    ...base,
-    system: undefined,
-    user: {
-      id: `user-${courierId}`,
-      tenantId: 't1',
-      roles: ['COURIER'],
-      permissions: effectivePermissions(['COURIER'] as never),
-      courierId,
-    },
-  }) as never;
+  contextAs(['COURIER'], { courierId }, { userId: `user-${courierId}` });
 
 interface Row {
   id: string;
@@ -215,7 +182,7 @@ function world(setup: Setup = {}) {
         emitted.push({ room, event, data });
       },
     },
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
     sensors: async () =>
       setup.sensors ?? { hideMissingHours: 3, scalePhotoMinutes: 90, courierLooks: true },

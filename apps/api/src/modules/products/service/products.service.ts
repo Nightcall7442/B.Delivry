@@ -41,7 +41,7 @@ interface Buyable {
   available: boolean;
   stock: { toString(): string } | number | null;
 }
-/** On the counter for a customer: switched on, and some left when the seller counts it. */
+/** On the counter for a customer: switched on, and some left when the stall counts it. */
 const buyable = (product: Buyable): boolean =>
   product.available && (product.stock === null || Number(product.stock) > 0);
 
@@ -93,7 +93,7 @@ export class ProductsService extends BaseService {
     }
 
     // Slug generated once from the first available name and kept forever, so
-    // links and search stay stable when the seller renames the product.
+    // links and search stay stable when the product is renamed.
     const base = input.name.uz ?? input.name.ru ?? input.name.en ?? 'product';
     const slug = `${slugify(base)}-${Date.now().toString(36).slice(-4)}`;
 
@@ -147,7 +147,7 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * «Честная скидка». The seller types the new price only; the struck-through one is what the good
+   * «Честная скидка». The desk types the new price only; the struck-through one is what the good
    * cost — the lowest price of the last `SALE.REFERENCE_DAYS` days, from the price history — so a
    * price raised yesterday to be «cut» today shows no discount at all. The reference is measured
    * anew on every cut, sale prices included: a deeper cut is struck through at the price it cut, and
@@ -242,7 +242,7 @@ export class ProductsService extends BaseService {
    * Quantity prices — «от 10 кг по 16 000» for the café buying by the sack, «3 шт за 10 000» for the
    * third melon — set all at once, an empty list taking them off. A ladder down from above the
    * smallest order, under the list price, three steps at most (@bazar/storefront tierProblem, the
-   * same answer the seller's sheet gives). Orders and the clients price lines by it.
+   * same answer the desk's sheet gives). Orders and the clients price lines by it.
    */
   async setTiers(
     id: string,
@@ -358,7 +358,7 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * The button a seller actually uses: goods run out mid-morning at a bazaar
+   * The button the desk actually uses: goods run out mid-morning at a bazaar
    * and go back on sale in the afternoon.
    */
   async setAvailability(id: string, available: boolean): Promise<void> {
@@ -378,7 +378,7 @@ export class ProductsService extends BaseService {
     id: string,
     until: Date,
   ): Promise<{ storeId: string; name: Record<string, string> } | null> {
-    if (this.context().system !== true) throw new ForbiddenError('Only the platform hides so');
+    this.assertSystem('Only the platform hides so');
     const product = await this.repository.findById(id);
     if (product === null || !(await this.repository.hideUntil(id, until))) return null;
     await this.invalidate(product.storeId);
@@ -390,7 +390,7 @@ export class ProductsService extends BaseService {
    * come back; the hours were a guess that the stall restocks, and favourites deserve more than that.
    */
   async restoreHidden(id: string, now: Date = new Date()): Promise<boolean> {
-    if (this.context().system !== true) throw new ForbiddenError('Only the platform restores so');
+    this.assertSystem('Only the platform restores so');
     const product = await this.repository.findById(id);
     if (product === null || !(await this.repository.restoreIfDue(id, now))) return false;
     await this.invalidate(product.storeId);
@@ -403,7 +403,7 @@ export class ProductsService extends BaseService {
    * either, for the same reason. Returns how many came back.
    */
   async restoreAllDue(now: Date = new Date()): Promise<number> {
-    if (this.context().system !== true) throw new ForbiddenError('Only the platform restores so');
+    this.assertSystem('Only the platform restores so');
     const { count, storeIds } = await this.repository.restoreAllDue(now);
     for (const storeId of storeIds) await this.invalidate(storeId);
     return count;
@@ -437,8 +437,8 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * Who changed the price, and when, is the stall's and the desk's: `product:write` is held by
-   * every vendor for the whole tenant, so it alone let any of them read any other's history.
+   * Who changed the price, and when, is the desk's: `product:write` alone is a permission, not
+   * the stall's ownership, so the stall is checked as for any write.
    */
   async priceHistory(id: string) {
     const product = await this.get(id);

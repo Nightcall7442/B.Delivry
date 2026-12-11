@@ -13,6 +13,7 @@ import {
 } from '@bazar/constants';
 import {
   addressLabel,
+  agreedLineTotal,
   checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
@@ -20,7 +21,6 @@ import {
   describeOrderError,
   ensureServerAddress,
   forgottenProducts,
-  haggleFor,
   hasWeighedLines,
   isOpenAt,
   isOtherCityRefusal,
@@ -29,6 +29,8 @@ import {
   overrunChoices,
   paymentMethodText,
   plusActive,
+  priceLines,
+  stallBillLimits,
   substitutionText,
   TOP_UP_KG,
   tr,
@@ -114,19 +116,6 @@ export function CheckoutScreen({
       .then(setHaggles)
       .catch(() => undefined);
   }, [user]);
-  // A haggled price stands where it is below the line's own (list or quantity price), as the
-  // order prices it.
-  const lineTotal = (line: {
-    product: { id: string };
-    quantity: number;
-    unitPrice: { amount: number };
-    total: { amount: number };
-  }) => {
-    const agreed = haggleFor(haggles, line.product.id);
-    return agreed?.status === 'ACCEPTED' && agreed.offeredPrice
-      ? Math.round(Math.min(agreed.offeredPrice.amount, line.unitPrice.amount) * line.quantity)
-      : line.total.amount;
-  };
 
   const store = useData(() => getStore(storeId), [storeId]);
   const extraKey = extraStoreIds.join(',');
@@ -232,7 +221,7 @@ export function CheckoutScreen({
       .catch(() => undefined);
   }, [user]);
   const [policy, setPolicy] = useState<SubstitutionPolicy>('CALL');
-  // A shop swaps a missing item for the same thing; at a stall the seller calls first.
+  // A shop swaps a missing item for the same thing; at a stall the customer is asked first.
   useEffect(() => {
     if (store) setPolicy(defaultSubstitution(store));
   }, [store]);
@@ -316,33 +305,19 @@ export function CheckoutScreen({
     .reduce((sum, line) => sum + line.quantity, 0);
   const totals = quote?.totals;
   // Every line of the trip, priced as the receipt shows it: what the weighed share is taken of.
-  const pricedLines = orderLines.map((line) => ({
-    unit: line.product.unit,
-    total: lineTotal(line),
-  }));
+  const pricedLines = priceLines(orderLines, haggles);
   const weighedGoods = hasWeighedLines(pricedLines);
-  const stallLimits =
-    followers.length > 0 && stallQuotes.length === followers.length + 1 && store
-      ? [
-          { store, lines: group?.lines ?? [] },
-          ...followers.map((f) => ({ store: f.store, lines: f.group.lines })),
-        ].flatMap((part, index) => {
-          const partLines = part.lines.map((line) => ({
-            unit: line.product.unit,
-            total: lineTotal(line),
-          }));
-          const partQuote = stallQuotes[index];
-          return partQuote && hasWeighedLines(partLines)
-            ? [
-                {
-                  id: part.store.id,
-                  name: tr(part.store.name, locale),
-                  limit: checkoutBillLimit(partQuote.totals.total.amount, partLines, overrun),
-                },
-              ]
-            : [];
-        })
-      : null;
+  // One limit per stall with weighed goods, from that stall's own quote (the trip's order).
+  const stallLimits = store
+    ? stallBillLimits(
+        [{ store, group }, ...followers].map((part) => ({
+          store: part.store,
+          lines: priceLines(part.group?.lines ?? [], haggles),
+        })),
+        stallQuotes,
+        overrun,
+      )
+    : null;
   const deliverable = quote?.deliverable ?? false;
   // A disabled button explains nothing: it carries the reason itself.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -649,8 +624,11 @@ export function CheckoutScreen({
               <View style={{ marginTop: 4 }}>
                 <Text role="caption">{t('overrun.perStall')}</Text>
                 {stallLimits.map((row) => (
-                  <Text key={row.id} role="caption">
-                    {t('overrun.limitStall', { store: row.name, amount: t.money(row.limit) })}
+                  <Text key={row.store.id} role="caption">
+                    {t('overrun.limitStall', {
+                      store: tr(row.store.name, locale),
+                      amount: t.money(row.limit),
+                    })}
                   </Text>
                 ))}
               </View>
@@ -750,7 +728,7 @@ export function CheckoutScreen({
                     <Text role="muted">× {t.qty(line.quantity)}</Text>
                   </Text>
                   <Text role="muted" style={{ color: color.ink }}>
-                    {t.money(lineTotal(line))}
+                    {t.money(agreedLineTotal(line, haggles))}
                   </Text>
                 </View>
               ))}
@@ -791,7 +769,7 @@ export function CheckoutScreen({
                 </Pressable>
               ) : null}
               <Text role="muted" style={{ color: color.ink }}>
-                {t.money(lineTotal(line))}
+                {t.money(agreedLineTotal(line, haggles))}
               </Text>
             </View>
           ))}

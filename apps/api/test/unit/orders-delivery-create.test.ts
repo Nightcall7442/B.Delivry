@@ -4,7 +4,6 @@
  * whoever called it; `repeat` let anyone who could read an order copy it; and `activeOnly=false`
  * arrived as true.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS, PAYMENT_METHOD, STORE_TYPE } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
 import { ERROR_CODE } from '../../src/common/errors/error-codes.js';
@@ -13,19 +12,11 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
 import { ordersListQuerySchema } from '../../src/modules/orders/schemas/index.js';
+import { contextAs, type CallerIds, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}-${Object.values(ids).join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
+/** Callers with different ids are different people here, down to the user id. */
+const as = (roles: string[], ids: CallerIds = {}) =>
+  contextAs(roles, ids, { userId: `user-${roles.join('-')}-${Object.values(ids).join('-')}` });
 
 const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
 const asAdmin = as(['ADMIN']);
@@ -95,9 +86,9 @@ function service(customer: { blockedAt: Date | null } | null) {
         throw REACHED_THE_STORE;
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
-    autoConfirm: async () => false,
+    decideOnPlacement: async () => false,
   } as never);
   return { svc, lookups, touched };
 }

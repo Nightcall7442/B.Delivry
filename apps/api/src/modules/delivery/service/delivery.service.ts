@@ -685,7 +685,7 @@ export class DeliveryService extends BaseService {
 
     // A courier only ever sees their own trips, whatever they filtered by. Without a courier profile
     // only the desk reads on: delivery:read alone must not open every trip of the tenant.
-    if (user.courierId === undefined && !this.callerIsStaff()) {
+    if (user.courierId === undefined && !this.isDesk()) {
       throw new ForbiddenError('Courier profile required');
     }
     const scoped =
@@ -734,7 +734,7 @@ export class DeliveryService extends BaseService {
     // The lookup above is the tenant's. The desk reads any trip in it — there is no delivery:read_any
     // for can() to find, so naming the resource would turn every operator away — and a courier
     // reads the one they carry.
-    if (this.callerIsStaff()) this.authorize(PERMISSION.DELIVERY_READ);
+    if (this.isDesk()) this.authorize(PERMISSION.DELIVERY_READ);
     else {
       this.authorize(PERMISSION.DELIVERY_READ, {
         tenantId: delivery.tenantId,
@@ -768,11 +768,6 @@ export class DeliveryService extends BaseService {
     const delivery = await this.repository.findById(deliveryId);
     if (delivery === null) throw new NotFoundError('Delivery', deliveryId);
     return delivery;
-  }
-
-  /** The desk: operators and admins, who see every order and trip of the tenant. */
-  private callerIsStaff(): boolean {
-    return this.context().user?.permissions.includes(PERMISSION.ORDER_READ_ANY) === true;
   }
 
   /**

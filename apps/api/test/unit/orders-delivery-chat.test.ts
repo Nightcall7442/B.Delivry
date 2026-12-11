@@ -3,26 +3,16 @@
  * the customer or the courier was labelled STAFF — a stall vendor too. The thread is the customer's,
  * the courier's and the desk's; the stall that only gathers the goods is not in it.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS, type OrderStatus } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
 import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
+import { contextAs, type CallerIds, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}-${Object.values(ids).join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
+/** Callers with different ids are different people here, down to the user id. */
+const as = (roles: string[], ids: CallerIds = {}) =>
+  contextAs(roles, ids, { userId: `user-${roles.join('-')}-${Object.values(ids).join('-')}` });
 
 const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
 const asOtherCustomer = as(['CUSTOMER'], { customerId: 'cust-2' });
@@ -71,7 +61,7 @@ function service(status: OrderStatus = ORDER_STATUS.COURIER_ASSIGNED) {
         };
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: {
       async publish(event: never) {
         published.push(event);

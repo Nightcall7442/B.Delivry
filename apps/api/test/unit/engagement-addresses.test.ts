@@ -14,6 +14,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { AddressesRepository } from '../../src/modules/addresses/repository/addresses.repository.js';
 import { AddressesService } from '../../src/modules/addresses/service/addresses.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -102,7 +103,7 @@ function service() {
         return { deliverable: false, cityId: null };
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, writes };

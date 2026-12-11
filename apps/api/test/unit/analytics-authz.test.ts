@@ -3,7 +3,6 @@
  * `analytics:read`. Vendors no longer run their stalls, so the vendor role reads nothing here —
  * not the dashboard, not a stall's takings, not even what was searched for inside their own stall.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
@@ -12,29 +11,15 @@ import { MemoryCache } from '../../src/infrastructure/redis/cache.js';
 import { AnalyticsRepository } from '../../src/modules/analytics/repository/analytics.repository.js';
 import { AnalyticsService } from '../../src/modules/analytics/service/analytics.service.js';
 import type { AnalyticsQuery } from '../../src/modules/analytics/types/index.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const STALL_VENDOR = 'vendor-stall';
-
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
 /** A stall's vendor: the role carries no permissions now, the desk runs the stall. */
-const asStallVendor = as(['VENDOR']);
+const asStallVendor = contextAs(['VENDOR']);
 /** A vendor who also shops at the bazaar. */
-const asVendorShopper = as(['VENDOR', 'CUSTOMER'], { customerId: 'cust-2' });
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
+const asVendorShopper = contextAs(['VENDOR', 'CUSTOMER'], { customerId: 'cust-2' });
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
 const asJob = systemContext('t1', 'job:reports', 'uz');
 
 function service() {
@@ -45,10 +30,6 @@ function service() {
     couriers: 0,
     dashboard: 0,
     demand: [] as (string | undefined)[],
-  };
-  const stores: Record<string, { vendorId: string; tenantId: string }> = {
-    'st-stall': { vendorId: STALL_VENDOR, tenantId: 't1' },
-    'st-other': { vendorId: 'vendor-other', tenantId: 't1' },
   };
   const repository = {
     async salesTotals(query: AnalyticsQuery) {
@@ -83,14 +64,11 @@ function service() {
       seen.demand.push(storeId);
       return { top: [], unmet: [] };
     },
-    async storeOwner(id: string) {
-      return stores[id] ?? null;
-    },
   };
   const svc = new AnalyticsService({
     repository,
     cache: new MemoryCache(),
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, seen };
@@ -142,18 +120,12 @@ describe('a sales report', () => {
     }
   });
 
-  it('covers the whole bazaar, or the stall or vendor it is asked for, for the desk', async () => {
+  it('covers the whole bazaar, or the stall it is asked for, for the desk', async () => {
     for (const who of [asAdmin, asOperator]) {
       const { svc, seen } = service();
       await runWithContext(who, () => svc.sales({}));
       await runWithContext(who, () => svc.sales({ storeId: 'st-other' }));
-      await runWithContext(who, () => svc.sales({ vendorId: STALL_VENDOR }));
-      expect(seen.totals.map((query) => query.vendorId)).toEqual([
-        undefined,
-        undefined,
-        STALL_VENDOR,
-      ]);
-      expect(seen.totals[1]?.storeId).toBe('st-other');
+      expect(seen.totals.map((query) => query.storeId)).toEqual([undefined, 'st-other']);
     }
   });
 
@@ -161,7 +133,7 @@ describe('a sales report', () => {
     const { svc, seen } = service();
     await runWithContext(asJob, () => svc.sales({}));
     expect(seen.totals).toHaveLength(1);
-    expect(seen.totals[0]?.vendorId).toBeUndefined();
+    expect(seen.totals[0]?.storeId).toBeUndefined();
   });
 });
 
@@ -213,15 +185,6 @@ describe('the sales chart', () => {
   }
   const from = new Date('2026-09-01T00:00:00Z');
   const to = new Date('2026-09-30T00:00:00Z');
-
-  it('is narrowed to one vendor’s stalls like the totals are, when the desk asks', async () => {
-    const { repository, captured } = raw();
-    await runWithContext(asAdmin, () =>
-      repository.series({ from, to, vendorId: STALL_VENDOR }, 'day'),
-    );
-    expect(captured[0]?.values).toContain(STALL_VENDOR);
-    expect(captured[0]?.text).toContain('"vendorId"');
-  });
 
   it('honours the store and city filters too', async () => {
     const { repository, captured } = raw();

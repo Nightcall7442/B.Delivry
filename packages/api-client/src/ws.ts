@@ -222,5 +222,4 @@ export const room = {
   order: (orderId: string) => `order:${orderId}`,
   customer: (customerId: string) => `customer:${customerId}`,
   courier: (courierId: string) => `courier:${courierId}`,
-  store: (storeId: string) => `store:${storeId}`,
 };

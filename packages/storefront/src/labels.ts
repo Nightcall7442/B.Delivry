@@ -17,6 +17,7 @@ import {
   type StoreTag,
   type StoreType,
   SUBSTITUTION_POLICY,
+  type SubstitutionAnswer,
   type SubstitutionPolicy,
 } from '@bazar/constants';
 import { createT, type MessageKey } from '@bazar/i18n';
@@ -24,20 +25,9 @@ import { createT, type MessageKey } from '@bazar/i18n';
 const table = <K extends string, V>(keys: readonly K[], value: (key: K) => V): Record<K, V> =>
   Object.fromEntries(keys.map((key) => [key, value(key)])) as Record<K, V>;
 
-export const storeTypeLabel = (locale: string): Record<StoreType, string> => {
+const storeTypeLabel = (locale: string): Record<StoreType, string> => {
   const t = createT(locale);
   return table(Object.values(STORE_TYPE), (type) => t(`store.type.${type}` as MessageKey));
-};
-
-export const STORE_TYPE_GLYPH: Record<StoreType, string> = {
-  BAZAAR_STALL: '🧺',
-  SHOP: '🏪',
-  SUPERMARKET: '🛒',
-  LOCAL_POINT: '📦',
-  ENTREPRENEUR: '🧑‍🌾',
-  RESTAURANT: '🍽️',
-  DARK_STORE: '🏬',
-  WAREHOUSE: '🏭',
 };
 
 /** Headline + one line under it, the way the GO sheet talks. */
@@ -94,7 +84,7 @@ export const paymentStatusText = (locale: string): Record<PaymentStatus, string>
   );
 };
 
-/** Badges a vendor puts on a stall or a product: eco, halal, homemade, gift. */
+/** Badges on a stall or a product: eco, halal, homemade, gift. */
 export const tagLabel = (locale: string): Record<StoreTag, string> => {
   const t = createT(locale);
   return table(Object.values(STORE_TAG), (tag) => t(`tag.${tag}` as MessageKey));
@@ -114,9 +104,13 @@ export type OnlineProvider = (typeof ONLINE_PROVIDERS)[number]['id'];
 
 // Russian tables for the staff apps, which speak one language.
 export const STORE_TYPE_LABEL = storeTypeLabel('ru');
-export const ORDER_STATUS_TEXT = orderStatusText('ru');
-export const ORDER_STEPS = orderSteps('ru');
 export const PAYMENT_METHOD_TEXT = paymentMethodText('ru');
 export const SUBSTITUTION_TEXT = substitutionText('ru');
 export const PAYMENT_STATUS_TEXT = paymentStatusText('ru');
 export const UNIT_LABEL = unitLabel('ru');
+
+/** The answer to the courier's «нет такого — заменить или убрать?», as the staff read it. */
+export const SUBSTITUTION_ANSWER_TEXT: Record<SubstitutionAnswer, string> = {
+  REPLACE: 'заменить похожим, не дороже',
+  REMOVE: 'убрать из заказа',
+};

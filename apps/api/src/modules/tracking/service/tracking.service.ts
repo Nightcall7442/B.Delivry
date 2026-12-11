@@ -213,7 +213,7 @@ export class TrackingService extends BaseService {
     }
 
     const user = this.currentUser();
-    const staff = user.permissions.includes(PERMISSION.ORDER_READ_ANY);
+    const staff = this.isDesk();
     let courierId = filters.courierId;
 
     if (filters.orderId !== undefined) {

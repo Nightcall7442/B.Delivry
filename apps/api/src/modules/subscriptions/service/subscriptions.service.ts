@@ -256,10 +256,4 @@ export class SubscriptionsService extends BaseService {
     if (row === null) throw new NotFoundError('Subscription', id);
     return row;
   }
-
-  private callerCustomerId(): string {
-    const user = this.currentUser();
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return user.customerId;
-  }
 }

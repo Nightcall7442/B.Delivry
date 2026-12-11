@@ -115,12 +115,17 @@ export function useAuth(): AuthApi {
   return context;
 }
 
+const DEVICE_KEY = 'bazar.device';
+
+/** The install's id, once the first sign-in has made one; null before that. */
+export const storedDeviceId = (): Promise<string | null> =>
+  readJson(DEVICE_KEY, (value): value is string => typeof value === 'string');
+
 /** A stable id per install, so sessions can be listed and revoked by device. */
 async function deviceId(): Promise<string> {
-  const KEY = 'bazar.device';
-  const existing = await readJson(KEY, (value): value is string => typeof value === 'string');
+  const existing = await storedDeviceId();
   if (existing) return existing;
   const created = `app-${Math.random().toString(36).slice(2, 12)}`;
-  writeJson(KEY, created);
+  writeJson(DEVICE_KEY, created);
   return created;
 }

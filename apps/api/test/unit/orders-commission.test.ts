@@ -15,8 +15,8 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
 import { StoresService } from '../../src/modules/stores/service/stores.service.js';
+import { silentLogger } from '../support/index.js';
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const asCustomer = {
   ...systemContext('t1', 'r1', 'ru'),
   system: undefined,
@@ -117,9 +117,9 @@ async function place(own: number | null, tariff: number) {
       },
     },
     promotions: {},
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
-    autoConfirm: async () => false,
+    decideOnPlacement: async () => false,
   } as never);
   await runWithContext(asCustomer, () =>
     svc.create({
@@ -180,7 +180,7 @@ describe('the stall the order is placed at', () => {
           };
         },
       },
-      logger,
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
   }

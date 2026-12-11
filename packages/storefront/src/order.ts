@@ -56,5 +56,3 @@ export interface LocalOrder {
   placedAt: string;
   cancelledAt: string | null;
 }
-
-export type OrderDraft = Omit<LocalOrder, 'id' | 'number' | 'placedAt' | 'cancelledAt'>;

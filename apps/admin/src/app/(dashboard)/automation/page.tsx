@@ -15,7 +15,7 @@ import {
   type SubstitutionAnswer,
 } from '@bazar/constants';
 import { isApiError } from '@bazar/api-client';
-import { parsePriceInput, priceInputText, type InputResult } from '@bazar/storefront';
+import { priceInputText, type InputResult } from '@bazar/storefront';
 import type {
   AutomationDecisionDto,
   AutomationPolicyDto,
@@ -24,6 +24,7 @@ import type {
   SensorsPolicy,
   SubstitutionsPolicy,
 } from '@bazar/types';
+import type { ApiClient } from '@bazar/api-client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
@@ -36,7 +37,9 @@ import {
   reasonTitle,
 } from '@/features/automation';
 import { when } from '@/features/labels';
+import { PageNote } from '@/features/page-note';
 import { api, apiErrorText } from '@/lib/api';
+import { parseOptionalSum } from '@/lib/parse-optional-sum';
 
 const METHOD_LABEL: Record<PaymentMethod, string> = {
   CASH: 'Наличные',
@@ -75,13 +78,10 @@ function parseWhole(
 }
 
 /** A sum in soum as typed («1 000 000», «12500,5») → tiyin; empty — no limit. */
-function parseLimitSum(text: string): InputResult<number | null> {
-  if (text.trim() === '') return { ok: true, value: null };
-  const parsed = parsePriceInput(text);
-  if (parsed.ok) return parsed;
-  if (parsed.error.startsWith('Слишком')) return { ok: false, error: 'Слишком большая сумма' };
-  return { ok: false, error: 'Сумма больше нуля, например 1 000 000 — или пусто: без лимита' };
-}
+const parseLimitSum = (text: string): InputResult<number | null> =>
+  parseOptionalSum(text, {
+    invalid: 'Сумма больше нуля, например 1 000 000 — или пусто: без лимита',
+  });
 
 /** The rules as the fields hold them: numbers stay text until they are checked. */
 interface RulesForm {
@@ -195,6 +195,45 @@ function NumberField({
       {error ? <span className="mt-1 block text-xs text-danger">{error}</span> : null}
       {hint ? <span className="mt-1 block text-xs text-ink-muted">{hint}</span> : null}
     </label>
+  );
+}
+
+/** One number of the record: what it counts, the number, and what stands behind it. */
+function StatTile({ title, value, caption }: { title: string; value: string; caption: string }) {
+  return (
+    <div className="card p-4">
+      <span className="eyebrow">{title}</span>
+      <span className="font-display block text-headline font-extrabold">{value}</span>
+      <span className="block text-xs text-ink-muted">{caption}</span>
+    </div>
+  );
+}
+
+/** Save, and — once something was edited — the way back to what is saved. */
+function SaveButtons({
+  label = 'Сохранить',
+  dirty,
+  busy,
+  onSave,
+  onReset,
+}: {
+  label?: string;
+  dirty: boolean;
+  busy: boolean;
+  onSave: () => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-3 sm:col-span-2">
+      <button type="button" className="btn-primary" disabled={!dirty || busy} onClick={onSave}>
+        {label}
+      </button>
+      {dirty ? (
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onReset}>
+          Отменить изменения
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -355,6 +394,18 @@ export default function AutomationPage() {
   };
 
   const dirty = policy !== null && form !== null && !sameForm(form, rulesForm(policy.orderConfirm));
+  /** What the two policy cards below the rules share with the page. */
+  const cardProps = (current: AutomationPolicyDto) => ({
+    version: current.version,
+    stats,
+    canEdit,
+    onSaved: (saved: AutomationPolicyDto, text: string) => {
+      adopt(saved);
+      setNote(text);
+    },
+    onConflict: reloadAfterConflict,
+    onNote: setNote,
+  });
   const field = (key: RulesField) => ({
     value: form?.[key] ?? '',
     error: errors[key],
@@ -369,7 +420,7 @@ export default function AutomationPage() {
       <p className="mt-2 text-lead">
         Обычные заказы подтверждаются сами — человек видит только исключения, с причинами.
       </p>
-      {note ? <p className="mt-2 text-sm text-[var(--ochre-light)]">{note}</p> : null}
+      <PageNote text={note} />
 
       {/* Mode first: it is the one decision that changes what happens to the next order. */}
       <div className="mt-4 grid gap-3 md:grid-cols-3">
@@ -395,7 +446,7 @@ export default function AutomationPage() {
         })}
       </div>
 
-      <Record stats={stats} days={days} setDays={setDays} />
+      <TrackRecord stats={stats} days={days} setDays={setDays} />
 
       <h2 className="font-display mt-6 text-title font-bold text-[var(--cream)]">Правила</h2>
       {form ? (
@@ -467,30 +518,17 @@ export default function AutomationPage() {
             </select>
           </label>
           {canEdit ? (
-            <div className="flex items-center gap-3 sm:col-span-2">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={!dirty || busy}
-                onClick={() => void saveRules()}
-              >
-                Сохранить правила
-              </button>
-              {dirty ? (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={busy}
-                  onClick={() => {
-                    if (!policy) return;
-                    setForm(rulesForm(policy.orderConfirm));
-                    setErrors({});
-                  }}
-                >
-                  Отменить изменения
-                </button>
-              ) : null}
-            </div>
+            <SaveButtons
+              label="Сохранить правила"
+              dirty={dirty}
+              busy={busy}
+              onSave={() => void saveRules()}
+              onReset={() => {
+                if (!policy) return;
+                setForm(rulesForm(policy.orderConfirm));
+                setErrors({});
+              }}
+            />
           ) : (
             <p className="text-sm text-ink-muted sm:col-span-2">
               Правила меняет администратор; вы видите, по каким правилам работает автопилот.
@@ -502,33 +540,10 @@ export default function AutomationPage() {
       )}
 
       {policy ? (
-        <Sensors
-          policy={policy.sensors}
-          version={policy.version}
-          stats={stats}
-          canEdit={canEdit}
-          onSaved={(saved, text) => {
-            adopt(saved);
-            setNote(text);
-          }}
-          onConflict={reloadAfterConflict}
-          onNote={setNote}
-        />
-      ) : null}
-
-      {policy ? (
-        <Substitutions
-          policy={policy.substitutions}
-          version={policy.version}
-          stats={stats}
-          canEdit={canEdit}
-          onSaved={(saved, text) => {
-            adopt(saved);
-            setNote(text);
-          }}
-          onConflict={reloadAfterConflict}
-          onNote={setNote}
-        />
+        <>
+          <Sensors policy={policy.sensors} {...cardProps(policy)} />
+          <Substitutions policy={policy.substitutions} {...cardProps(policy)} />
+        </>
       ) : null}
 
       <h2 className="font-display mt-6 text-title font-bold text-[var(--cream)]">
@@ -543,6 +558,62 @@ export default function AutomationPage() {
       </div>
     </div>
   );
+}
+
+type PolicyUpdate = Parameters<ApiClient['automation']['updatePolicy']>[0];
+
+/** What a policy card gets from the page. */
+interface PolicyCardProps<P> {
+  policy: P;
+  /** The policy version on screen, sent with the save so a newer one is not written over. */
+  version: number;
+  stats: AutomationStatsDto | null;
+  canEdit: boolean;
+  onSaved: (saved: AutomationPolicyDto, note: string) => void;
+  /** The save was refused as stale: the page reloads the policy and tells the desk. */
+  onConflict: (what: string) => Promise<void>;
+  onNote: (note: string) => void;
+}
+
+/**
+ * The edit-save-conflict cycle every policy card below the rules shares. The fields start from the
+ * saved policy; a new saved policy (this card's own save, the rules' save, a reload) replaces them
+ * only when nobody is editing them, so a save elsewhere on the page never wipes edits made here.
+ * A save sends the card's part with the version on screen; a refusal as stale goes to the page,
+ * and the edits stay on screen either way, to be fixed or tried again.
+ */
+function usePolicyCard<P, F extends object>(
+  { policy, version, onSaved, onConflict, onNote }: PolicyCardProps<P>,
+  formOf: (policy: P) => F,
+  partOf: (saved: AutomationPolicyDto) => P,
+) {
+  const [form, setForm] = useState(() => formOf(policy));
+  const [busy, setBusy] = useState(false);
+  const [base, setBase] = useState(policy);
+  if (base !== policy) {
+    setBase(policy);
+    if (sameForm(form, formOf(base))) setForm(formOf(policy));
+  }
+  const dirty = !sameForm(form, formOf(policy));
+
+  /** Sends `update`; on success the fields take the saved part and `onDone` clears the errors. */
+  const save = async (update: Omit<PolicyUpdate, 'version'>, onDone: () => void) => {
+    setBusy(true);
+    try {
+      const saved = await api().automation.updatePolicy({ ...update, version });
+      setForm(formOf(partOf(saved)));
+      onDone();
+      onSaved(saved, `Сохранено, версия ${saved.version}.`);
+    } catch (cause) {
+      if (isConflict(cause)) await onConflict('Не сохранено');
+      else onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const reset = () => setForm(formOf(policy));
+
+  return { form, setForm, busy, dirty, save, reset };
 }
 
 interface SensorsForm {
@@ -567,36 +638,14 @@ const sensorsForm = (policy: SensorsPolicy): SensorsForm => ({
  * The courier as the desk's eyes: what their weighing report does by itself, and how much of
  * «Покажите товар» it already takes off the desk.
  */
-function Sensors({
-  policy,
-  version,
-  stats,
-  canEdit,
-  onSaved,
-  onConflict,
-  onNote,
-}: {
-  policy: SensorsPolicy;
-  /** The policy version on screen, sent with the save so a newer one is not written over. */
-  version: number;
-  stats: AutomationStatsDto | null;
-  canEdit: boolean;
-  onSaved: (saved: AutomationPolicyDto, note: string) => void;
-  /** The save was refused as stale: the page reloads the policy and tells the desk. */
-  onConflict: (what: string) => Promise<void>;
-  onNote: (note: string) => void;
-}) {
-  const [form, setForm] = useState(() => sensorsForm(policy));
+function Sensors(props: PolicyCardProps<SensorsPolicy>) {
+  const { stats, canEdit, onNote } = props;
+  const { form, setForm, busy, dirty, save, reset } = usePolicyCard(
+    props,
+    sensorsForm,
+    (saved) => saved.sensors,
+  );
   const [errors, setErrors] = useState<Errors<SensorsField>>({});
-  const [busy, setBusy] = useState(false);
-  // A new saved policy (this card's own save, the rules' save, a reload) replaces the fields only
-  // when nobody is editing them: a save elsewhere on the page must not wipe edits made here.
-  const [base, setBase] = useState(policy);
-  if (base !== policy) {
-    setBase(policy);
-    if (sameForm(form, sensorsForm(base))) setForm(sensorsForm(policy));
-  }
-  const dirty = !sameForm(form, sensorsForm(policy));
 
   const set = (key: SensorsField, text: string) => {
     setForm({ ...form, [key]: text });
@@ -607,7 +656,7 @@ function Sensors({
     setErrors(({ [key]: _gone, ...rest }) => (result.ok ? rest : { ...rest, [key]: result.error }));
   };
 
-  const save = async () => {
+  const submit = async () => {
     const hide = SENSOR_CHECK.hideMissingHours(form.hideMissingHours);
     const photo = SENSOR_CHECK.scalePhotoMinutes(form.scalePhotoMinutes);
     if (!hide.ok || !photo.ok) {
@@ -618,26 +667,16 @@ function Sensors({
       onNote('Проверьте отмеченные поля — ничего не сохранено');
       return;
     }
-    setBusy(true);
-    try {
-      const saved = await api().automation.updatePolicy({
+    await save(
+      {
         sensors: {
           hideMissingHours: hide.value,
           scalePhotoMinutes: photo.value,
           courierLooks: form.courierLooks,
         },
-        version,
-      });
-      setForm(sensorsForm(saved.sensors));
-      setErrors({});
-      onSaved(saved, `Сохранено, версия ${saved.version}.`);
-    } catch (cause) {
-      // The edits stay on screen to be fixed or tried again.
-      if (isConflict(cause)) await onConflict('Не сохранено');
-      else onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
-    } finally {
-      setBusy(false);
-    }
+      },
+      () => setErrors({}),
+    );
   };
 
   const answered = stats?.sensors.looksAnswered;
@@ -655,25 +694,25 @@ function Sensors({
       </p>
       {stats ? (
         <div className="mt-3 grid gap-3 sm:grid-cols-4">
-          {(
-            [
-              [
-                '«Покажите товар» без диспетчера',
-                percent(withoutDesk),
-                answered
-                  ? `весы ${answered.scale}, курьер ${answered.courier}, диспетчер ${answered.desk}`
-                  : '',
-              ],
-              ['Остались без ответа', String(stats.sensors.looksLapsed), 'запрос истёк'],
-              ['Сейчас снято с продажи', String(stats.sensors.hiddenNow), 'по отчёту курьера'],
-            ] as const
-          ).map(([title, value, caption]) => (
-            <div key={title} className="card p-4">
-              <span className="eyebrow">{title}</span>
-              <span className="font-display block text-headline font-extrabold">{value}</span>
-              <span className="block text-xs text-ink-muted">{caption}</span>
-            </div>
-          ))}
+          <StatTile
+            title="«Покажите товар» без диспетчера"
+            value={percent(withoutDesk)}
+            caption={
+              answered
+                ? `весы ${answered.scale}, курьер ${answered.courier}, диспетчер ${answered.desk}`
+                : ''
+            }
+          />
+          <StatTile
+            title="Остались без ответа"
+            value={String(stats.sensors.looksLapsed)}
+            caption="запрос истёк"
+          />
+          <StatTile
+            title="Сейчас снято с продажи"
+            value={String(stats.sensors.hiddenNow)}
+            caption="по отчёту курьера"
+          />
         </div>
       ) : null}
       <div className="card mt-3 grid gap-4 p-4 sm:grid-cols-2">
@@ -714,29 +753,15 @@ function Sensors({
           </span>
         </label>
         {canEdit ? (
-          <div className="flex items-center gap-3 sm:col-span-2">
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={!dirty || busy}
-              onClick={() => void save()}
-            >
-              Сохранить
-            </button>
-            {dirty ? (
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={busy}
-                onClick={() => {
-                  setForm(sensorsForm(policy));
-                  setErrors({});
-                }}
-              >
-                Отменить изменения
-              </button>
-            ) : null}
-          </div>
+          <SaveButtons
+            dirty={dirty}
+            busy={busy}
+            onSave={() => void submit()}
+            onReset={() => {
+              reset();
+              setErrors({});
+            }}
+          />
         ) : null}
       </div>
     </>
@@ -765,58 +790,26 @@ const checkAskMinutes = (text: string) =>
  * «Нет у продавца» on an order where the customer chose «Позвонить мне»: the courier asks in the
  * app instead of anyone phoning, and the clock settles what nobody answers.
  */
-function Substitutions({
-  policy,
-  version,
-  stats,
-  canEdit,
-  onSaved,
-  onConflict,
-  onNote,
-}: {
-  policy: SubstitutionsPolicy;
-  /** The policy version on screen, sent with the save so a newer one is not written over. */
-  version: number;
-  stats: AutomationStatsDto | null;
-  canEdit: boolean;
-  onSaved: (saved: AutomationPolicyDto, note: string) => void;
-  /** The save was refused as stale: the page reloads the policy and tells the desk. */
-  onConflict: (what: string) => Promise<void>;
-  onNote: (note: string) => void;
-}) {
-  const [form, setForm] = useState(() => substitutionsForm(policy));
+function Substitutions(props: PolicyCardProps<SubstitutionsPolicy>) {
+  const { stats, canEdit, onNote } = props;
+  const { form, setForm, busy, dirty, save, reset } = usePolicyCard(
+    props,
+    substitutionsForm,
+    (saved) => saved.substitutions,
+  );
   const [error, setError] = useState<string | undefined>();
-  const [busy, setBusy] = useState(false);
-  // As in the sensors card: a policy saved elsewhere replaces the fields only when they are untouched.
-  const [base, setBase] = useState(policy);
-  if (base !== policy) {
-    setBase(policy);
-    if (sameForm(form, substitutionsForm(base))) setForm(substitutionsForm(policy));
-  }
-  const dirty = !sameForm(form, substitutionsForm(policy));
 
-  const save = async () => {
+  const submit = async () => {
     const minutesResult = checkAskMinutes(form.askMinutes);
     if (!minutesResult.ok || minutesResult.value === null) {
       setError(minutesResult.ok ? 'Впишите число' : minutesResult.error);
       onNote('Проверьте отмеченные поля — ничего не сохранено');
       return;
     }
-    setBusy(true);
-    try {
-      const saved = await api().automation.updatePolicy({
-        substitutions: { askMinutes: minutesResult.value, unanswered: form.unanswered },
-        version,
-      });
-      setForm(substitutionsForm(saved.substitutions));
-      setError(undefined);
-      onSaved(saved, `Сохранено, версия ${saved.version}.`);
-    } catch (cause) {
-      if (isConflict(cause)) await onConflict('Не сохранено');
-      else onNote(apiErrorText(cause, 'Не сохранилось — проверьте связь и права'));
-    } finally {
-      setBusy(false);
-    }
+    await save(
+      { substitutions: { askMinutes: minutesResult.value, unanswered: form.unanswered } },
+      () => setError(undefined),
+    );
   };
 
   const counts = stats?.substitutions;
@@ -837,23 +830,17 @@ function Substitutions({
       </p>
       {counts ? (
         <div className="mt-3 grid gap-3 sm:grid-cols-4">
-          {(
-            [
-              ['Спросили', String(counts.asked), 'за период'],
-              [
-                'Ответил покупатель',
-                percent(byCustomer),
-                `покупатель ${counts.answeredBy.customer}, диспетчер ${counts.answeredBy.desk}`,
-              ],
-              ['Решило время', String(counts.answeredBy.timeout), 'никто не ответил в срок'],
-            ] as const
-          ).map(([title, value, caption]) => (
-            <div key={title} className="card p-4">
-              <span className="eyebrow">{title}</span>
-              <span className="font-display block text-headline font-extrabold">{value}</span>
-              <span className="block text-xs text-ink-muted">{caption}</span>
-            </div>
-          ))}
+          <StatTile title="Спросили" value={String(counts.asked)} caption="за период" />
+          <StatTile
+            title="Ответил покупатель"
+            value={percent(byCustomer)}
+            caption={`покупатель ${counts.answeredBy.customer}, диспетчер ${counts.answeredBy.desk}`}
+          />
+          <StatTile
+            title="Решило время"
+            value={String(counts.answeredBy.timeout)}
+            caption="никто не ответил в срок"
+          />
         </div>
       ) : null}
       <div className="card mt-3 grid gap-4 p-4 sm:grid-cols-2">
@@ -893,29 +880,15 @@ function Substitutions({
           </span>
         </fieldset>
         {canEdit ? (
-          <div className="flex items-center gap-3 sm:col-span-2">
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={!dirty || busy}
-              onClick={() => void save()}
-            >
-              Сохранить
-            </button>
-            {dirty ? (
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={busy}
-                onClick={() => {
-                  setForm(substitutionsForm(policy));
-                  setError(undefined);
-                }}
-              >
-                Отменить изменения
-              </button>
-            ) : null}
-          </div>
+          <SaveButtons
+            dirty={dirty}
+            busy={busy}
+            onSave={() => void submit()}
+            onReset={() => {
+              reset();
+              setError(undefined);
+            }}
+          />
         ) : null}
       </div>
     </>
@@ -923,7 +896,7 @@ function Substitutions({
 }
 
 /** How far the machine can be trusted, in the numbers the switch to live should rest on. */
-function Record({
+function TrackRecord({
   stats,
   days,
   setDays,
@@ -933,17 +906,6 @@ function Record({
   setDays: (days: number) => void;
 }) {
   if (!stats) return null;
-  const tiles: [string, string, string][] = [
-    ['Подтвердил бы сам', percent(stats.coverage), 'из заказов, готовых к работе'],
-    [
-      'Согласие с диспетчером',
-      percent(stats.precision),
-      `проверено ${stats.checkedConfirms}, ошибок ${stats.falseConfirms}`,
-    ],
-    ['Лишние проверки', String(stats.needlessReviews), 'отправил человеку, а тот подтвердил'],
-    ['Ответ диспетчера', minutes(stats.medianAnswerSeconds), 'медиана'],
-    ['Просрочено', String(stats.escalated), 'не ответили в срок'],
-  ];
   return (
     <>
       <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -963,13 +925,27 @@ function Record({
         </select>
       </div>
       <div className="mt-3 grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        {tiles.map(([title, value, caption]) => (
-          <div key={title} className="card p-4">
-            <span className="eyebrow">{title}</span>
-            <span className="font-display block text-headline font-extrabold">{value}</span>
-            <span className="block text-xs text-ink-muted">{caption}</span>
-          </div>
-        ))}
+        <StatTile
+          title="Подтвердил бы сам"
+          value={percent(stats.coverage)}
+          caption="из заказов, готовых к работе"
+        />
+        <StatTile
+          title="Согласие с диспетчером"
+          value={percent(stats.precision)}
+          caption={`проверено ${stats.checkedConfirms}, ошибок ${stats.falseConfirms}`}
+        />
+        <StatTile
+          title="Лишние проверки"
+          value={String(stats.needlessReviews)}
+          caption="отправил человеку, а тот подтвердил"
+        />
+        <StatTile
+          title="Ответ диспетчера"
+          value={minutes(stats.medianAnswerSeconds)}
+          caption="медиана"
+        />
+        <StatTile title="Просрочено" value={String(stats.escalated)} caption="не ответили в срок" />
       </div>
       <p className="mt-3 text-sm">
         {stats.readyForLive

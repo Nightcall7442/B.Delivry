@@ -19,9 +19,9 @@ import { WebsocketGateway } from '../../src/websocket/gateway.js';
 import { createRoomGuards } from '../../src/websocket/guards.js';
 import { WS_LIMITS } from '../../src/websocket/rate-limit.js';
 import { parseRoom } from '../../src/websocket/rooms.js';
+import { silentLogger } from '../support/index.js';
 
 const NOW = new Date('2026-10-01T10:00:00.000Z');
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 const userOf = (
   roles: Role[],
@@ -123,7 +123,7 @@ function harness(roomGuards = guards(), options: { expiryJitterMs?: number } = {
       },
       publish: async () => {},
     } as never,
-    logger: logger as never,
+    logger: silentLogger,
     expiryJitterMs: options.expiryJitterMs ?? 0,
     ...roomGuards,
   });
@@ -162,31 +162,13 @@ afterEach(async () => {
 // ---------------------------------------------------------------- joins
 
 describe('joining a store room', () => {
-  it('keeps the desk to the stores of its own tenant', async () => {
-    const { gateway, connect } = harness();
-    const { connection } = connect(userOf([ROLE.ADMIN], 't1'));
-
-    expect(await gateway.requestJoin(connection, 'store:store-a1')).toBe(true);
-    expect(await gateway.requestJoin(connection, 'store:store-a2')).toBe(true);
-    // The other tenant's stall: same permission, someone else's business.
-    expect(await gateway.requestJoin(connection, 'store:store-b1')).toBe(false);
-    expect(await gateway.requestJoin(connection, 'store:no-such-store')).toBe(false);
-  });
-
-  it('keeps an operator of another tenant out of the same stalls', async () => {
-    const { gateway, connect } = harness();
-    const { connection } = connect(userOf([ROLE.OPERATOR], 't2'));
-
-    expect(await gateway.requestJoin(connection, 'store:store-a1')).toBe(false);
-    expect(await gateway.requestJoin(connection, 'store:store-b1')).toBe(true);
-  });
-
-  it('refuses everyone who is not the desk, the stall’s own vendor included', async () => {
+  it('is refused to everyone, the desk included: there is no such room', async () => {
     const { gateway, connect } = harness();
     for (const who of [
+      userOf([ROLE.ADMIN], 't1'),
+      userOf([ROLE.OPERATOR], 't1'),
       userOf([ROLE.VENDOR], 't1'),
       userOf([ROLE.CUSTOMER], 't1', { customerId: 'cust-1' }),
-      userOf([ROLE.COURIER], 't1', { courierId: 'courier-1' }),
     ]) {
       const { connection } = connect(who);
       expect(await gateway.requestJoin(connection, 'store:store-a1')).toBe(false);
@@ -502,7 +484,7 @@ describe('a socket and its credential', () => {
   });
 
   it('is swept on the heartbeat, not only when someone remembers to call revalidate', async () => {
-    const { gateway, connect } = harness();
+    const { connect } = harness();
     const { socket } = connect(customer, {
       revalidate: async () => {
         throw new UnauthorizedError('Session revoked');

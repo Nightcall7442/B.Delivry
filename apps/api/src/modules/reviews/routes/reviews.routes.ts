@@ -32,8 +32,8 @@ export function reviewsRoutes(controller: ReviewsController) {
       controller.create,
     );
 
-    // Replies come from the vendor or courier being reviewed; the service
-    // checks which, and falls back to the moderation permission.
+    // Replies come from the courier being reviewed, or from the desk's moderation (which answers
+    // for the stalls); the service checks which.
     app.post(
       '/:id/reply',
       {

@@ -19,9 +19,9 @@ import type { EventName } from '../../src/events/event-types.js';
 import { registerOrderGuaranteeHandlers } from '../../src/events/handlers/order-guarantee.handler.js';
 import { ORDER_EVENT } from '../../src/modules/orders/domain/order.events.js';
 import { PaymentsService } from '../../src/modules/payments/service/payments.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const asPlatform = systemContext(TENANT, 'job', 'uz');
 
 // ---------------------------------------------------------------- PaymentsService
@@ -39,7 +39,7 @@ function payments(rows: Omit<Row, 'id'>[], orderTotal: { value: number }) {
   const credits: number[] = [];
   const published: { name: string; payload: Record<string, unknown> }[] = [];
   const svc = new PaymentsService({
-    logger,
+    logger: silentLogger,
     events: {
       async publish(event: { name: string; payload: Record<string, unknown> }) {
         published.push(event);

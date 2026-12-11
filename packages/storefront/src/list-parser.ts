@@ -185,14 +185,14 @@ function score(fragmentWords: string[], keywords: Set<string>): number {
 }
 
 /** Splits "2 кг помидор и пучок зелени, 3 non" into fragments. */
-export function splitList(text: string): string[] {
+function splitList(text: string): string[] {
   return text
     .split(/[\n,;]+|\s+(?:и|va|hamda|and)\s+/i)
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
 }
 
-export function parseFragment(fragment: string, products: readonly ProductDto[]): ListLine {
+function parseFragment(fragment: string, products: readonly ProductDto[]): ListLine {
   const words = normalize(fragment).split(' ').filter(Boolean);
   let quantity: number | null = null;
   let unit: 'KG' | 'PCS' | null = null;

@@ -6,21 +6,20 @@
  * Only the camera: the customer is told the photo is live, so a picture from the gallery — taken
  * who knows when — never goes out as one.
  */
-import { WS_EVENT, type ProductLookDto } from '@bazar/types';
-import { isApiError } from '@bazar/api-client';
+import { WS_EVENT, type DeliveryDto, type ProductLookDto } from '@bazar/types';
+import { isApiError, isNetworkError } from '@bazar/api-client';
 import { Text, api, color, radius } from '@bazar/mobile';
 import { tr } from '@bazar/storefront';
-import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, StyleSheet, View } from 'react-native';
+
+import { captureFromCamera, uploadShot, type Shot } from '@/features/camera';
 
 /**
  * A shot that did not reach the customer: kept so a retry sends it again instead of sending the
  * courier back to the counter. Once uploaded, only the answer is left to send.
  */
-interface Kept {
-  uri: string;
-  mimeType: string | undefined;
+interface Kept extends Shot {
   uploadedUrl: string | null;
 }
 
@@ -29,11 +28,11 @@ const SENT_NOTE_MS = 4000;
 
 /** The send refused or lost, in the courier's words; `keep` when the same shot may be retried. */
 function sendFailure(cause: unknown): { note: string; keep: boolean } {
+  if (isNetworkError(cause)) {
+    return { note: 'Нет связи — фото сохранили, нажмите ещё раз, чтобы отправить', keep: true };
+  }
   if (!isApiError(cause)) {
     return { note: 'Не получилось отправить — нажмите ещё раз', keep: true };
-  }
-  if (cause.status === 0 || cause.code === 'NETWORK') {
-    return { note: 'Нет связи — фото сохранили, нажмите ещё раз, чтобы отправить', keep: true };
   }
   if (cause.status === 403) {
     return { note: 'На этот запрос отвечает курьер у того прилавка или оператор', keep: false };
@@ -47,15 +46,28 @@ function sendFailure(cause: unknown): { note: string; keep: boolean } {
   return { note: 'Не получилось отправить — нажмите ещё раз', keep: true };
 }
 
-export function StallLooks({ severalStalls = false }: { severalStalls?: boolean }) {
+/** How many different stalls one trip buys at: one order per stall, or several from one. */
+const stallCount = (trip: readonly DeliveryDto[]): number =>
+  new Set(trip.map((row) => row.storeId ?? row.pickupAddress)).size;
+
+/** The stalls of the trip by id, with their names, to say whose counter an ask is about. */
+const stallNames = (trip: readonly DeliveryDto[]): Map<string, string> =>
+  new Map(
+    trip.flatMap((row) =>
+      row.storeId !== null && row.storeName !== null
+        ? [[row.storeId, tr(row.storeName, 'ru')] as const]
+        : [],
+    ),
+  );
+
+/** The customers' asks at the counters of this trip: `trip` is the courier's deliveries on it. */
+export function StallLooks({ trip }: { trip: readonly DeliveryDto[] }) {
   const [asks, setAsks] = useState<ProductLookDto[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   /** The camera was refused: nothing is sent until it is allowed. */
   const [denied, setDenied] = useState(false);
-  const [names, setNames] = useState<Record<string, string>>({});
   const [kept, setKept] = useState<Record<string, Kept>>({});
-  const asked = useRef(new Set<string>());
   // A second tap lands before `busy` re-renders: this stops a second camera or a second send.
   const sending = useRef(false);
 
@@ -91,21 +103,9 @@ export function StallLooks({ severalStalls = false }: { severalStalls?: boolean 
     return () => clearTimeout(timer);
   }, [asks.length, note]);
 
-  // Buying at several stalls, each ask says whose counter it is about. The trip's deliveries carry
-  // the stalls' names but not their ids, so the name is looked up by the ask's store, once.
-  const labelled = severalStalls || new Set(asks.map((ask) => ask.storeId)).size > 1;
-  useEffect(() => {
-    if (!labelled) return;
-    for (const storeId of new Set(asks.map((ask) => ask.storeId))) {
-      if (asked.current.has(storeId)) continue;
-      asked.current.add(storeId);
-      api()
-        .stores.get(storeId)
-        .then((store) => setNames((before) => ({ ...before, [storeId]: tr(store.name, 'ru') })))
-        // Without the name the ask still works; it just keeps the generic label.
-        .catch(() => asked.current.delete(storeId));
-    }
-  }, [asks, labelled]);
+  // Buying at several stalls, each ask says whose counter it is about.
+  const labelled = stallCount(trip) > 1 || new Set(asks.map((ask) => ask.storeId)).size > 1;
+  const names = labelled ? stallNames(trip) : null;
 
   const forget = (id: string) =>
     setKept((before) => {
@@ -116,21 +116,10 @@ export function StallLooks({ severalStalls = false }: { severalStalls?: boolean 
 
   /** Takes a new shot; null when the camera was refused, failed or the courier backed out. */
   const takePhoto = async (): Promise<Kept | null> => {
-    try {
-      const permission = await ImagePicker.requestCameraPermissionsAsync();
-      if (!permission.granted) {
-        setDenied(true);
-        return null;
-      }
-      setDenied(false);
-      const picked = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.6 });
-      const asset = picked.assets?.[0];
-      if (picked.canceled || !asset) return null;
-      return { uri: asset.uri, mimeType: asset.mimeType, uploadedUrl: null };
-    } catch {
-      setNote('Камера не открылась — попробуйте ещё раз');
-      return null;
-    }
+    const capture = await captureFromCamera();
+    setDenied(capture.kind === 'denied');
+    if (capture.kind === 'failed') setNote('Камера не открылась — попробуйте ещё раз');
+    return capture.kind === 'shot' ? { ...capture.shot, uploadedUrl: null } : null;
   };
 
   /** A kept shot is sent again as it is; `fresh` asks the camera for a new one. */
@@ -144,12 +133,7 @@ export function StallLooks({ severalStalls = false }: { severalStalls?: boolean 
       if (photo === null) return;
       let uploadedUrl = photo.uploadedUrl;
       try {
-        if (uploadedUrl === null) {
-          const blob = await fetch(photo.uri).then((response) => response.blob());
-          uploadedUrl = (
-            await api().uploads.image('weighing', blob, photo.mimeType ?? blob.type ?? 'image/jpeg')
-          ).url;
-        }
+        if (uploadedUrl === null) uploadedUrl = await uploadShot(photo);
         await api().looks.answer(ask.id, { photoUrl: uploadedUrl });
         forget(ask.id);
         setNote('Отправили покупателю');
@@ -173,8 +157,8 @@ export function StallLooks({ severalStalls = false }: { severalStalls?: boolean 
       {asks.length > 0 ? <Text role="section">Покупатели просят фото</Text> : null}
       {asks.map((ask) => {
         const product = tr(ask.productName, 'ru');
-        // Until the stall's name comes in, the ask still says it is not necessarily this counter.
-        const stall = labelled ? (names[ask.storeId] ?? 'другой прилавок') : null;
+        // A stall the trip does not name: the ask still says it is not necessarily this counter.
+        const stall = names ? (names.get(ask.storeId) ?? 'другой прилавок') : null;
         const inFlight = busy === ask.id;
         const retry = kept[ask.id] !== undefined;
         return (

@@ -1,5 +1,5 @@
 /**
- * Room naming: order:{id}, courier:{id}, customer:{id}, operator:{city}, store:{id}.
+ * Room naming: order:{id}, courier:{id}, customer:{id}, user:{id}, operator:{city}.
  */
 
 /**
@@ -12,7 +12,6 @@ export const room = {
   courier: (courierId: string): string => `courier:${courierId}`,
   customer: (customerId: string): string => `customer:${customerId}`,
   user: (userId: string): string => `user:${userId}`,
-  store: (storeId: string): string => `store:${storeId}`,
   /** Operators watch a whole city, not a single order. */
   operator: (cityId: string): string => `operator:${cityId}`,
 } as const;
@@ -24,7 +23,7 @@ export interface ParsedRoom {
   id: string;
 }
 
-const KINDS = new Set<string>(['order', 'courier', 'customer', 'user', 'store', 'operator']);
+const KINDS = new Set<string>(['order', 'courier', 'customer', 'user', 'operator']);
 
 /** Every id the platform issues is a uuid; anything else is a client making names up. */
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;

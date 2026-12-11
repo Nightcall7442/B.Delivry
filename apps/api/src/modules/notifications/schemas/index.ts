@@ -2,7 +2,12 @@
  * Notifications request/response Zod schemas (reuse @bazar/validation where shared).
  */
 import { NOTIFICATION_CHANNEL } from '@bazar/constants';
-import { cursorPaginationSchema, idSchema, queryBoolean } from '@bazar/validation';
+import {
+  cursorPaginationSchema,
+  idSchema,
+  pushRegistrationSchema,
+  queryBoolean,
+} from '@bazar/validation';
 import { z } from 'zod';
 
 export const notificationListQuerySchema = cursorPaginationSchema.extend({
@@ -22,11 +27,7 @@ export const preferencesSchema = z.object({
   marketing: z.boolean().optional(),
 });
 
-export const pushTokenSchema = z.object({
-  token: z.string().trim().min(10).max(512),
-  platform: z.enum(['ios', 'android', 'web']),
-  deviceId: z.string().trim().max(128).optional(),
-});
+export const pushTokenSchema = pushRegistrationSchema;
 
 /** Signing out of a shared phone: the token is enough, it is unique to the device. */
 export const pushTokenRemovalSchema = pushTokenSchema.pick({ token: true });

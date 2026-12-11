@@ -76,6 +76,6 @@ export function createApiClient(options: ApiClientOptions) {
 export type ApiClient = ReturnType<typeof createApiClient>;
 
 export { Http } from './client.js';
-export { ApiError, isApiError } from './errors.js';
+export { ApiError, isApiError, isNetworkError } from './errors.js';
 export * from './types.js';
 export { RealtimeClient, room } from './ws.js';

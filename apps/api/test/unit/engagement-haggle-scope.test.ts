@@ -14,24 +14,15 @@ import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
+import type { RequestContext } from '../../src/common/types/request-context.js';
 import { registerErrorHandler } from '../../src/middleware/error-handler.middleware.js';
 import { purchasableStoreWhere } from '../../src/modules/catalog/domain/visibility.js';
 import { HaggleService } from '../../src/modules/haggle/service/haggle.service.js';
 import { storesRoutes } from '../../src/modules/stores/routes/stores.routes.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
 const as = (tenantId: string) =>
-  ({
-    ...systemContext(tenantId, 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: 'user-cust-1',
-      tenantId,
-      roles: ['CUSTOMER'],
-      permissions: effectivePermissions(['CUSTOMER']),
-      customerId: 'cust-1',
-    },
-  }) as never;
+  contextAs(['CUSTOMER'], { customerId: 'cust-1' }, { tenantId, userId: 'user-cust-1' });
 
 const asCustomer = as('t1');
 
@@ -134,13 +125,13 @@ function service() {
         emitted.push(args);
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, lookups, created, told, emitted };
 }
 
-const ask = (svc: HaggleService, productId: string, who: never = asCustomer) =>
+const ask = (svc: HaggleService, productId: string, who: RequestContext = asCustomer) =>
   runWithContext(who, () => svc.ask({ productId, askedPrice: 8_000 }));
 
 describe('asking a stall for a discount', () => {

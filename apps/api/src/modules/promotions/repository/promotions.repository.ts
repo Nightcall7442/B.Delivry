@@ -3,6 +3,7 @@
  */
 import type { Coupon, Prisma, Promotion } from '@prisma/client';
 import { BaseRepository, type PrismaTransaction } from '../../../common/base/base.repository.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 import { ConflictError, CouponError } from '../../../common/errors/domain.errors.js';
 import { ERROR_CODE } from '../../../common/errors/error-codes.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
@@ -124,7 +125,7 @@ export class PromotionsRepository extends BaseRepository {
       return await this.prisma.coupon.create({ data });
     } catch (error) {
       // (tenantId, code) is unique: a taken code is the admin's to change, not a server error.
-      if ((error as { code?: string } | null)?.code === 'P2002') {
+      if (isUniqueViolation(error)) {
         throw new ConflictError('A coupon with this code already exists');
       }
       throw error;

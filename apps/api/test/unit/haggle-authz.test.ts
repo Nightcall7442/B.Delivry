@@ -4,31 +4,17 @@
  * are refused, and nothing reaches the customer on a refusal. The desk's queue (`open`) lists
  * the asks still waiting across the tenant's stalls.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { HaggleService } from '../../src/modules/haggle/service/haggle.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
 /** The vendor the stall pays out to: holds the role, runs nothing. */
-const asVendor = as(['VENDOR']);
+const asVendor = contextAs(['VENDOR']);
 
 function service() {
   const answered: { id: string; status: string }[] = [];
@@ -109,7 +95,7 @@ function service() {
         told.push(args);
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, answered, told, listed, rows, stored };

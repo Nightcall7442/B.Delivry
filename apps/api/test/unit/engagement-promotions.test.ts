@@ -23,6 +23,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext, type RequestContext } from '../../src/common/types/request-context.js';
 import { PromotionsRepository } from '../../src/modules/promotions/repository/promotions.repository.js';
 import { PromotionsService } from '../../src/modules/promotions/service/promotions.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -143,7 +144,7 @@ function world(coupons: Coupon[] = [coupon()], opts: { now?: () => number } = {}
   const svc = new PromotionsService({
     repository,
     ...(opts.now !== undefined ? { now: opts.now } : {}),
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, listed, created, updated, looked, knownPromotions };

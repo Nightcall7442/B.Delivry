@@ -1,8 +1,7 @@
 /**
- * What a stall's Goods screen rests on — the desk keeps every stall's shelf now (the file keeps its
- * name from when the seller did): the shelf as the API hands it over, the order the goods are shown
- * in, the search over them, the two numbers edited there — price and stock — and the desk's
- * counter price on a customer's «попросить скидку».
+ * What a stall's Goods screen rests on — the desk keeps every stall's shelf: the shelf as the API
+ * hands it over, the order the goods are shown in, the search over them, the two numbers edited
+ * there — price and stock — and the desk's counter price on a customer's «попросить скидку».
  *
  * Money crosses the wire as integer tiyin; the desk reads and types soum: «12 500» on the screen
  * is 1 250 000 in the request.
@@ -26,7 +25,7 @@ import {
   type PriceTier,
 } from './tiers.js';
 
-/** A `ProductDto` cut down to what the shelf shows and the seller edits. */
+/** A `ProductDto` cut down to what the shelf shows and the desk edits. */
 export interface StallProduct {
   id: string;
   storeId: string;
@@ -41,7 +40,7 @@ export interface StallProduct {
   minQuantity: number;
   /** The «В наличии» switch: off = the customer does not see the good at all. */
   available: boolean;
-  /** null = the seller does not count this good (the normal case at a bazaar). */
+  /** null = the stall does not count this good (the normal case at a bazaar). */
   stock: number | null;
   imageUrl: string | null;
   arrivedAt: string | null;
@@ -108,7 +107,7 @@ function toStallProduct(row: unknown): StallProduct | null {
 }
 
 /**
- * The seller's own list (`GET /products`) answers database rows, not `ProductDto`s: the price is a
+ * The goods list (`GET /products`) answers database rows, not `ProductDto`s: the price is a
  * bare integer beside its `currency`, the stock a decimal string. Both shapes are read, so the day
  * that route starts answering DTOs nothing here changes. Rows that are not goods are dropped, and a
  * good that two pages both carried (one was created between the requests) counts once.
@@ -145,7 +144,7 @@ export function sortStallProducts(products: readonly StallProduct[]): StallProdu
   );
 }
 
-/** Case, «ё» and the Uzbek apostrophes (oʻ, gʻ) must not stand between a seller and a good. */
+/** Case, «ё» and the Uzbek apostrophes (oʻ, gʻ) must not stand between the desk and a good. */
 const fold = (text: string): string =>
   text
     .toLowerCase()
@@ -249,7 +248,7 @@ const FRACTIONAL: readonly ProductUnit[] = [
 /** Goods that are weighed or poured can be half-stocked; pieces, packs and boxes cannot. */
 export const isFractionalUnit = (unit: ProductUnit): boolean => FRACTIONAL.includes(unit);
 
-/** Empty = the seller does not count this good: the value is null. */
+/** Empty = the stall does not count this good: the value is null. */
 export function parseStockInput(text: string, unit: ProductUnit): InputResult<number | null> {
   const cleaned = squeeze(text);
   if (cleaned === '') return { ok: true, value: null };
@@ -274,7 +273,7 @@ export interface ProductEditInput {
 export type ProductEditResult =
   | {
       ok: true;
-      /** False when the seller opened the sheet and saved it as it was: nothing to send. */
+      /** False when the desk opened the sheet and saved it as it was: nothing to send. */
       changed: boolean;
       update: Required<Pick<UpdateProductDto, 'price'>> & Pick<UpdateProductDto, 'stock'>;
     }
@@ -313,7 +312,7 @@ export function validateProductEdit(
 
 // ---- quantity prices ----------------------------------------------------------------------------
 
-/** One step of the ladder as the seller types it: how much, and for what. */
+/** One step of the ladder as the desk types it: how much, and for what. */
 export interface TierRow {
   quantity: string;
   /** Weighed goods: the price of a kilo (a litre…). Counted goods: the price of the whole set. */
@@ -323,7 +322,7 @@ export interface TierRow {
 /** Counted goods are sold «N шт за X» — the set's price is typed; weighed ones by the kilo. */
 export const isSetPriced = (unit: ProductUnit): boolean => !isFractionalUnit(unit);
 
-/** The sheet opens on the steps the good has, as the seller typed them, then blank rows to three. */
+/** The sheet opens on the steps the good has, as the desk typed them, then blank rows to three. */
 export function tierRowsOf(product: Pick<StallProduct, 'tiers' | 'unit' | 'price'>): TierRow[] {
   const currency = product.price.currency as Currency;
   const rows = product.tiers.map((tier) => ({

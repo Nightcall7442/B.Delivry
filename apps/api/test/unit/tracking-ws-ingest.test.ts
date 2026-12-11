@@ -24,6 +24,7 @@ import { WebsocketGateway } from '../../src/websocket/gateway.js';
 import { handleLocation } from '../../src/websocket/handlers/courier-location.handler.js';
 import { handleMessage } from '../../src/websocket/handlers/index.js';
 import { WS_LIMITS } from '../../src/websocket/rate-limit.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 const NOW = new Date('2026-10-01T10:00:00.000Z');
@@ -80,7 +81,7 @@ function build(carried: Record<string, string> = {}) {
         emitted.push({ rooms, event, data });
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
   } as never);
   return { service, emitted, saved, asked };
 }
@@ -324,19 +325,16 @@ class FakeSocket extends EventEmitter {
   terminate() {}
 }
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
-
 function gatewayWith() {
   const guards = {
     ownsOrder: async () => false,
     ownsStore: async () => false,
-    storeInTenant: async () => false,
     cityInTenant: async () => false,
   };
   const gateway = new WebsocketGateway({
     expiryJitterMs: 0,
     pubsub: { subscribe: async () => {}, publish: async () => {} } as never,
-    logger: logger as never,
+    logger: silentLogger,
     ...guards,
   });
   const connect = (ids: Record<string, string>, roles: Role[] = [ROLE.COURIER]) => {
@@ -405,7 +403,7 @@ describe('the command budget of one socket', () => {
   it('answers a burst of pings up to the budget and then says nothing, not even an error', async () => {
     const { gateway, connect } = gatewayWith();
     const { connection, socket } = connect({ courierId: 'courier-1' });
-    const deps = { gateway, tracking: {} as never, logger: logger as never };
+    const deps = { gateway, tracking: {} as never, logger: silentLogger };
 
     for (let i = 0; i < 150; i += 1) {
       await handleMessage(connection, JSON.stringify({ action: 'ping' }), deps);
@@ -418,7 +416,7 @@ describe('the command budget of one socket', () => {
   it('is closed with 4429 when it keeps hammering after the budget ran dry', async () => {
     const { gateway, connect } = gatewayWith();
     const { connection, socket } = connect({ courierId: 'courier-1' });
-    const deps = { gateway, tracking: {} as never, logger: logger as never };
+    const deps = { gateway, tracking: {} as never, logger: silentLogger };
 
     for (let i = 0; i < WS_LIMITS.COMMAND_BURST + WS_LIMITS.MAX_DROPPED_PER_SWEEP + 5; i += 1) {
       await handleMessage(connection, 'garbage', deps);
@@ -431,7 +429,7 @@ describe('the command budget of one socket', () => {
   it('refills: the steady pace of the real clients is never refused', async () => {
     const { gateway, connect } = gatewayWith();
     const { connection, socket } = connect({ courierId: 'courier-1' });
-    const deps = { gateway, tracking: {} as never, logger: logger as never };
+    const deps = { gateway, tracking: {} as never, logger: silentLogger };
 
     // A courier phone: a ping every 20 s and a fix every 4 s, for ten minutes.
     for (let second = 0; second < 600; second += 4) {

@@ -45,7 +45,7 @@ export class ProductsRepository extends BaseRepository {
       ...this.tenantScope(),
       deletedAt: null,
       // What the viewer may see is the floor; `storeId`, `availableOnly` and the rest only narrow
-      // it. The seller's own shelf (every good, sold out too) is the owner's alone.
+      // it. The full shelf (every good, sold out too) is the desk's alone.
       AND: [visibleProductWhere(currentViewer(), { soldOutToo: false })],
       ...(filters.storeId !== undefined ? { storeId: filters.storeId } : {}),
       ...(filters.categoryId !== undefined ? { categoryId: filters.categoryId } : {}),
@@ -192,7 +192,7 @@ export class ProductsRepository extends BaseRepository {
 
   /**
    * Ends those sales: the price stays, the struck one goes. The condition is checked again in the
-   * write, so a cut the seller made in between stands.
+   * write, so a cut the desk made in between stands.
    */
   async endStaleSales(ids: string[], since: Date): Promise<number> {
     if (ids.length === 0) return 0;

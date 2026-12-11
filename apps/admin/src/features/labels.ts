@@ -2,8 +2,9 @@
  * Operational wording. The customer apps say "Принимаем заказ"; the desk says
  * what the row is waiting for.
  */
-import { DEFAULT_TIMEZONE, type OrderStatus } from '@bazar/constants';
-import type { CourierStatus, DeliveryStatus } from '@bazar/constants';
+import type { CourierStatus, DeliveryStatus, OrderStatus } from '@bazar/constants';
+
+import { DAY_MS, DESK_ZONE, deskDay, deskShortDate } from '@/lib/desk-day';
 
 // Ochre does not read as text on paper (2.8:1): its stamps keep the ochre rim and ink letters.
 export const ORDER_LABEL: Record<OrderStatus, { text: string; tone: string }> = {
@@ -68,12 +69,10 @@ export const VEHICLE_LABEL: Record<string, string> = {
   VAN: 'фургон',
 };
 
-/** The bazaar's clock, not the browser's: a desk abroad or a laptop on UTC still reads Tashkent. */
-const ZONE = DEFAULT_TIMEZONE;
-
+/** «12 дек., 09:00» in Tashkent: when something happened, to the minute. */
 export const when = (iso: string): string =>
   new Date(iso).toLocaleString('ru-RU', {
-    timeZone: ZONE,
+    timeZone: DESK_ZONE,
     day: 'numeric',
     month: 'short',
     hour: '2-digit',
@@ -83,16 +82,11 @@ export const when = (iso: string): string =>
 /** «12 декабря 2026 г.» in Tashkent: a day, without the hour. */
 export const deskDate = (iso: string): string =>
   new Date(iso).toLocaleDateString('ru-RU', {
-    timeZone: ZONE,
+    timeZone: DESK_ZONE,
     day: 'numeric',
     month: 'long',
     year: 'numeric',
   });
-
-/** «2026-12-10» in Tashkent: which local day an instant falls on. */
-const localDay = (date: Date): string => date.toLocaleDateString('en-CA', { timeZone: ZONE });
-
-const DAY_MS = 86_400_000;
 
 /**
  * A moment the desk acts by — a deadline, «снято до» — in Tashkent time: «09:00» today, «завтра,
@@ -102,16 +96,15 @@ const DAY_MS = 86_400_000;
 export function deskTime(iso: string, now: Date = new Date()): string {
   const at = new Date(iso);
   const time = at.toLocaleTimeString('ru-RU', {
-    timeZone: ZONE,
+    timeZone: DESK_ZONE,
     hour: '2-digit',
     minute: '2-digit',
   });
-  const day = localDay(at);
-  if (day === localDay(now)) return time;
-  if (day === localDay(new Date(now.getTime() + DAY_MS))) return `завтра, ${time}`;
-  if (day === localDay(new Date(now.getTime() - DAY_MS))) return `вчера, ${time}`;
-  const date = at.toLocaleDateString('ru-RU', { timeZone: ZONE, day: 'numeric', month: 'short' });
-  return `${date}, ${time}`;
+  const day = deskDay(at);
+  if (day === deskDay(now)) return time;
+  if (day === deskDay(new Date(now.getTime() + DAY_MS))) return `завтра, ${time}`;
+  if (day === deskDay(new Date(now.getTime() - DAY_MS))) return `вчера, ${time}`;
+  return `${deskShortDate(at)}, ${time}`;
 }
 
 export const ago = (iso: string | null): string => {

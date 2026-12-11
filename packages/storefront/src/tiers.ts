@@ -76,7 +76,7 @@ const thousandths = (quantity: number): number => Math.round(quantity * 1000);
  * Why a set of tiers cannot stand, or null when it can: at most three, each from more than the
  * smallest order — in whole units for counted goods, to the thousandth for weighed ones, as the
  * database keeps it — prices falling as the quantity grows, all below the list price. The API
- * refuses on the same answer the seller's sheet shows.
+ * refuses on the same answer the desk's sheet shows.
  */
 export function tierProblem(
   tiers: readonly PriceTier[],
@@ -115,14 +115,14 @@ export function tierProblem(
 export const MAX_SET_PIECES = 100;
 
 /**
- * Counted goods are sold «N шт за X»: the seller types the price of the set, the tier keeps the
+ * Counted goods are sold «N шт за X»: the desk types the price of the set, the tier keeps the
  * price of a piece, rounded down so the set never costs more than the label says.
  */
 export const piecePriceOfSet = (setPrice: number, pieces: number): number =>
   Math.floor(setPrice / pieces);
 
 /**
- * And back, for the label: the price of the set as the seller typed it. A piece was rounded down
+ * And back, for the label: the price of the set as the desk typed it. A piece was rounded down
  * by less than a tiyin a piece, so the set is rounded up to the whole sum it was typed in.
  */
 export const setPriceOf = (tier: PriceTier, minorDigits = 2): number => {

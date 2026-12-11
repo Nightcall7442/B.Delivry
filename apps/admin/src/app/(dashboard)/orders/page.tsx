@@ -4,13 +4,16 @@ import { isTerminalOrderStatus, type OrderStatus } from '@bazar/constants';
 import { tr } from '@bazar/storefront';
 import { WS_EVENT, type OrderDto, type OrderListQuery } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
+import { formatUzPhone } from '@bazar/utils/phone';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ORDER_LABEL, deskTime, when } from '@/features/labels';
 import { api } from '@/lib/api';
 import { coalesce } from '@/lib/coalesce';
-import { formatUzPhone } from '@bazar/utils/phone';
+import { collectPages } from '@/lib/collect-pages';
+import { daysBefore } from '@/lib/desk-day';
+import { joinOperatorRooms } from '@/lib/operator-rooms';
 
 type Filter = 'active' | 'attention' | 'all';
 
@@ -34,21 +37,10 @@ const EVENT_GATHER_MS = 500;
  * Every order matching `query`, page after page. The API sorts newest first, so one page of a long
  * board would drop the oldest waiting orders — the ones that need the desk most.
  */
-async function listAll(query: OrderListQuery): Promise<{ items: OrderDto[]; complete: boolean }> {
-  const items: OrderDto[] = [];
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const { items: rows, pagination } = await api().orders.list({
-      ...query,
-      page,
-      pageSize: PAGE_SIZE,
-    });
-    items.push(...rows);
-    if (!pagination.hasNext || rows.length === 0) return { items, complete: true };
-  }
-  return { items, complete: false };
-}
+const listAll = (query: OrderListQuery) =>
+  collectPages((page) => api().orders.list({ ...query, page, pageSize: PAGE_SIZE }), MAX_PAGES);
 
-const failedSince = () => new Date(Date.now() - FAILED_WINDOW_DAYS * 86_400_000).toISOString();
+const failedSince = () => daysBefore(FAILED_WINDOW_DAYS).toISOString();
 
 /** How many orders the «Внимание» tab holds, whatever tab is open: two counts, no rows. */
 async function attentionCount(): Promise<number> {
@@ -181,7 +173,6 @@ export default function OrdersPage() {
   // board loads, so reloads never pile up: one at a time, one more queued behind it, and the
   // socket's events gathered for a moment first.
   useEffect(() => {
-    let cancelled = false;
     const reload = coalesce(() => loadRef.current());
     let gathering: ReturnType<typeof setTimeout> | undefined;
     const reloadSoon = () => {
@@ -212,18 +203,11 @@ export default function OrdersPage() {
     });
     // Moves made while the socket was down are not replayed.
     const offReconnect = realtime.onReconnect(reload);
-    void realtime.connect();
-    api()
-      .geo.cities()
-      .then((cities) => {
-        if (cancelled) return;
-        for (const city of cities) realtime.join(`operator:${city.id}`);
-      })
-      .catch(() => undefined);
+    const stopJoining = joinOperatorRooms();
     // Sockets miss things across restarts; a slow poll keeps the board honest.
     const timer = setInterval(reload, 30_000);
     return () => {
-      cancelled = true;
+      stopJoining();
       off();
       offOverdue();
       offReconnect();
@@ -235,8 +219,6 @@ export default function OrdersPage() {
   // What the loaded orders say themselves (`review` survives a reload), then what the socket said
   // since.
   const banner = { ...overdueOf(orders, Date.now()), ...overdue };
-
-  const rows = orders;
 
   return (
     <div>
@@ -340,7 +322,7 @@ export default function OrdersPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
-            {rows.map((order) => {
+            {orders.map((order) => {
               const label = ORDER_LABEL[order.status];
               return (
                 <tr key={order.id} className="hover:bg-sand-50">
@@ -377,7 +359,7 @@ export default function OrdersPage() {
                 </tr>
               );
             })}
-            {!loading && !failed && rows.length === 0 ? (
+            {!loading && !failed && orders.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-4 py-12 text-center text-ink-muted">
                   {query.trim()

@@ -5,7 +5,7 @@ import type { ApiFailure } from '@bazar/types';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 import { AppError, InternalError, isAppError } from '../common/errors/app.error.js';
-import { ERROR_CODE } from '../common/errors/error-codes.js';
+import { ERROR_CODE, type ErrorCode } from '../common/errors/error-codes.js';
 import { RateLimitedError, ValidationError } from '../common/errors/domain.errors.js';
 import {
   reportError,
@@ -15,7 +15,7 @@ import {
 import { toFieldErrors } from './validation.middleware.js';
 
 /** Prisma error codes that mean something specific to a client. */
-const PRISMA_CODES: Record<string, { status: number; code: string; message: string }> = {
+const PRISMA_CODES: Record<string, { status: number; code: ErrorCode; message: string }> = {
   P2002: { status: 409, code: ERROR_CODE.CONFLICT, message: 'Resource already exists' },
   P2025: { status: 404, code: ERROR_CODE.NOT_FOUND, message: 'Resource not found' },
   P2003: { status: 409, code: ERROR_CODE.CONFLICT, message: 'Referenced resource is missing' },
@@ -102,7 +102,7 @@ function normalize(error: unknown): AppError {
   const code = prismaCode(error);
   if (code !== null && PRISMA_CODES[code] !== undefined) {
     const mapped = PRISMA_CODES[code];
-    return new AppError(mapped.code as never, mapped.status, mapped.message, { cause: error });
+    return new AppError(mapped.code, mapped.status, mapped.message, { cause: error });
   }
 
   // Fastify's own errors carry a statusCode; body-too-large and malformed JSON

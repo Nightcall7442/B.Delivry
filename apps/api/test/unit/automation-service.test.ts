@@ -4,29 +4,17 @@
  * one clock, started once; when it runs out the policy's fallback runs — and a run that comes early,
  * or finds the order already answered, does nothing. A person's call is set beside the machine's.
  */
-import { effectivePermissions } from '@bazar/auth';
 import type { OrderConfirmPolicy } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
+import type { RequestContext } from '../../src/common/types/request-context.js';
 import { MemoryCache } from '../../src/infrastructure/redis/cache.js';
 import { AutomationService } from '../../src/modules/automation/index.js';
 import type { OrderSnapshot } from '../../src/modules/automation/repository/automation.repository.js';
+import { contextAs, platform, silentLogger } from '../support/index.js';
 
 const NOW = new Date(Date.UTC(2026, 11, 10, 9, 0));
-const system = systemContext('t1', 'r1', 'ru');
-const as = (roles: string[]) =>
-  ({
-    ...system,
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-    },
-  }) as never;
 
 interface World {
   policy?: Partial<OrderConfirmPolicy>;
@@ -162,7 +150,7 @@ function setup(world: World = {}) {
   };
 
   const service = new AutomationService({
-    logger: { error() {}, warn() {}, info() {}, debug() {} } as never,
+    logger: silentLogger as never,
     events: { async publish() {} } as never,
     repository: repository as never,
     cache: new MemoryCache(),
@@ -184,7 +172,7 @@ function setup(world: World = {}) {
     },
     now: () => NOW,
   });
-  const run = <T>(fn: () => Promise<T>, context: never = system as never) =>
+  const run = <T>(fn: () => Promise<T>, context: RequestContext = platform()) =>
     runWithContext(context, fn);
   const later = (minutes: number) => {
     (service as unknown as { now: () => Date }).now = () =>
@@ -452,16 +440,16 @@ describe('how a live confirm turned out', () => {
 describe('the policy', () => {
   it('is read by the desk and changed only by those who configure the platform', async () => {
     const { service, run, saved } = setup();
-    expect((await run(() => service.getPolicy(), as(['OPERATOR']))).orderConfirm.mode).toBe(
+    expect((await run(() => service.getPolicy(), contextAs(['OPERATOR']))).orderConfirm.mode).toBe(
       'shadow',
     );
     await expect(
       run(
         () => service.updatePolicy({ orderConfirm: { mode: 'live' } as OrderConfirmPolicy }),
-        as(['OPERATOR']),
+        contextAs(['OPERATOR']),
       ),
     ).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(run(() => service.getPolicy(), as(['CUSTOMER']))).rejects.toBeInstanceOf(
+    await expect(run(() => service.getPolicy(), contextAs(['CUSTOMER']))).rejects.toBeInstanceOf(
       ForbiddenError,
     );
     expect(saved).toHaveLength(0);
@@ -474,7 +462,7 @@ describe('the policy', () => {
         service.updatePolicy({
           orderConfirm: { mode: 'live', maxTotal: null } as OrderConfirmPolicy,
         }),
-      as(['ADMIN']),
+      contextAs(['ADMIN']),
     );
     expect(saved[0]).toMatchObject({
       orderConfirm: { mode: 'live', maxTotal: null, reviewMinutes: 5 },
@@ -490,7 +478,7 @@ describe('the policy', () => {
         service.updatePolicy({
           sensors: { hideMissingHours: null, scalePhotoMinutes: 30, courierLooks: false },
         }),
-      as(['ADMIN']),
+      contextAs(['ADMIN']),
     );
     expect(saved[0]).toMatchObject({
       orderConfirm: { mode: 'live', maxItems: 12 },
@@ -505,7 +493,7 @@ describe('the policy', () => {
     });
     await run(
       () => service.updatePolicy({ orderConfirm: { mode: 'live' } as OrderConfirmPolicy }),
-      as(['ADMIN']),
+      contextAs(['ADMIN']),
     );
     expect(saved[0]).toMatchObject({
       orderConfirm: { mode: 'live', maxTotal: 5_000_000, methods: ['CASH'], fallback: 'cancel' },
@@ -525,22 +513,25 @@ describe('the policy', () => {
       return row;
     };
     await expect(
-      run(() => service.updatePolicy({ sensors: { courierLooks: false } as never }), as(['ADMIN'])),
+      run(
+        () => service.updatePolicy({ sensors: { courierLooks: false } as never }),
+        contextAs(['ADMIN']),
+      ),
     ).rejects.toBeInstanceOf(ConflictError);
   });
 
   it('refuses a save made from an older page than the stored rules', async () => {
     const { service, run, saved } = setup({ policy: { mode: 'off' } });
-    const { version } = await run(() => service.getPolicy(), as(['ADMIN']));
+    const { version } = await run(() => service.getPolicy(), contextAs(['ADMIN']));
     // Somebody else switched the autopilot off meanwhile; this tab still shows the old version.
     await run(
       () => service.updatePolicy({ sensors: { courierLooks: false } as never }),
-      as(['ADMIN']),
+      contextAs(['ADMIN']),
     );
     await expect(
       run(
         () => service.updatePolicy({ orderConfirm: { mode: 'live' } as never, version }),
-        as(['ADMIN']),
+        contextAs(['ADMIN']),
       ),
     ).rejects.toBeInstanceOf(ConflictError);
     expect(saved).toHaveLength(1);
@@ -548,7 +539,7 @@ describe('the policy', () => {
 
   it('reads a stored part that no longer parses as its defaults, without failing', async () => {
     const { service, run } = setup({ policy: { mode: 'bogus' } as never });
-    expect((await run(() => service.getPolicy(), as(['OPERATOR']))).orderConfirm.mode).toBe(
+    expect((await run(() => service.getPolicy(), contextAs(['OPERATOR']))).orderConfirm.mode).toBe(
       'shadow',
     );
   });

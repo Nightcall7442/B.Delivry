@@ -7,6 +7,7 @@ import type {
   SubstitutionAnswer,
   SubstitutionAnsweredBy,
 } from '@bazar/constants';
+import type { MissingLine } from './order-weighing.js';
 
 export const ORDER_EVENT = {
   CREATED: 'order.created',
@@ -26,13 +27,28 @@ export const ORDER_EVENT = {
 export type OrderEventName = (typeof ORDER_EVENT)[keyof typeof ORDER_EVENT];
 
 /** Common shape: every consumer needs the id, the number and who it belongs to. */
-interface OrderRef {
+export interface OrderRef {
   orderId: string;
   number: string;
   customerId: string;
   storeId: string;
   cityId: string;
 }
+
+/** The `OrderRef` of an order row: the city is the delivery address's, frozen at checkout. */
+export const orderRef = (order: {
+  id: string;
+  number: string;
+  customerId: string;
+  storeId: string;
+  addressCityId: string;
+}): OrderRef => ({
+  orderId: order.id,
+  number: order.number,
+  customerId: order.customerId,
+  storeId: order.storeId,
+  cityId: order.addressCityId,
+});
 
 export interface OrderEventPayloads {
   'order.created': OrderRef & {
@@ -74,13 +90,7 @@ export interface OrderEventPayloads {
     previousTotal: number;
     total: number;
     currency: string;
-    missing: {
-      orderItemId: string;
-      /** The good, when it still exists: what the stall ran out of. */
-      productId: string | null;
-      name: Record<string, string>;
-      quantity: number;
-    }[];
+    missing: MissingLine[];
     /** Scale photos taken in this report, of goods bought (some left on the line). */
     photos: { productId: string; url: string }[];
   };

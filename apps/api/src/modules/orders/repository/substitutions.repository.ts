@@ -5,6 +5,7 @@
 import type { SubstitutionAnswer, SubstitutionAnsweredBy } from '@bazar/constants';
 import type { SubstitutionAsk } from '@prisma/client';
 import { BaseRepository } from '../../../common/base/base.repository.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 
 export interface NewSubstitutionAsk {
   orderId: string;
@@ -34,7 +35,7 @@ export class SubstitutionsRepository extends BaseRepository {
         data: { ...data, tenantId: this.tenantScope().tenantId },
       });
     } catch (error) {
-      if ((error as { code?: string } | null)?.code === 'P2002') return null;
+      if (isUniqueViolation(error)) return null;
       throw error;
     }
   }

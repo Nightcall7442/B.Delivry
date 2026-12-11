@@ -15,6 +15,7 @@ import { activeProfileIds } from '../../src/modules/auth/guards/profile-access.j
 import { hashOtp, hashPassword, verifyPassword } from '../../src/modules/auth/guards/index.js';
 import { AuthRepository } from '../../src/modules/auth/repository/auth.repository.js';
 import { AuthService, TokenService } from '../../src/modules/auth/service/auth.service.js';
+import { silentLogger } from '../support/index.js';
 
 vi.mock('../../src/modules/auth/guards/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/modules/auth/guards/index.js')>();
@@ -177,7 +178,7 @@ function world(users: Row[] = [userRow()]) {
     notifications: {},
     telegramBot: { setLoginHandler() {} },
     telegramUsers: {},
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
 

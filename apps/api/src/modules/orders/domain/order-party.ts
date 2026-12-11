@@ -2,7 +2,7 @@
  * Which side of an order the caller is on.
  */
 import type { AuthenticatedUser } from '@bazar/auth';
-import { PERMISSION } from '@bazar/constants';
+import { isDesk } from '../../../common/base/desk.js';
 
 /**
  * What a caller is to one order: its customer, or the desk. The stall the order was placed with is
@@ -21,7 +21,7 @@ export interface OrderStanding {
  */
 export function standingOn(user: AuthenticatedUser, order: { customerId: string }): OrderStanding {
   return {
-    staff: user.permissions.includes(PERMISSION.ORDER_READ_ANY),
+    staff: isDesk(user),
     customer: user.customerId !== undefined && user.customerId === order.customerId,
   };
 }

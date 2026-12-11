@@ -69,6 +69,7 @@ const CODE_TEXT: Record<string, string> = {
   ORDER_CHANGED: CHANGED,
   WEIGHING_CLOSED: 'Курьер уже закончил покупку',
   BILL_LIMIT: 'Сумма выйдет за предел, на который согласился покупатель',
+  ASK_SETTLED: 'Уже ответили',
   INSUFFICIENT_BALANCE: 'На балансе не хватает денег',
   PAYMENT_FAILED: 'Оплата не прошла',
   PAYMENT_NOT_REFUNDABLE: 'Этот платёж нельзя вернуть',

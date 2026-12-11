@@ -10,6 +10,8 @@ import {
 import { money } from '@bazar/payments';
 import { startOfLocalDay } from '@bazar/utils';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
+import { isDesk } from '../../../common/base/desk.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -21,9 +23,14 @@ import { courierMayWork } from '../../auth/guards/profile-access.js';
 import type { AuthService } from '../../auth/service/auth.service.js';
 import type { DeliveryService } from '../../delivery/service/delivery.service.js';
 import type { PaymentsService } from '../../payments/service/payments.service.js';
-import { assertMayManageAccount, isDesk } from '../../users/domain/account-rank.js';
+import { assertMayManageAccount } from '../../users/domain/account-rank.js';
 import type { CouriersRepository, CourierWithUser } from '../repository/couriers.repository.js';
-import type { CourierListFilters, CourierShift, RegisterCourierInput } from '../types/index.js';
+import type {
+  CourierListFilters,
+  CourierShift,
+  RegisterCourierInput,
+  UpdateCourierInput,
+} from '../types/index.js';
 
 export interface CouriersServiceDeps extends ServiceDeps {
   repository: CouriersRepository;
@@ -145,19 +152,19 @@ export class CouriersService extends BaseService {
    */
   async applyNeighbour(addressId: string): Promise<CourierWithUser> {
     const user = this.currentUser();
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
+    const customerId = this.callerCustomerId();
     const existing = await this.repository.findByUserId(user.id);
     if (existing !== null) return existing;
     try {
       return await this.repository.createNeighbour({
         userId: user.id,
-        customerId: user.customerId,
+        customerId,
         addressId,
         radiusMeters: NEIGHBOUR_COURIER.HOME_RADIUS_METERS,
       });
     } catch (error) {
       // A double tap: the first request made the profile (one per user), this one is the same ask.
-      if ((error as { code?: string }).code !== 'P2002') throw error;
+      if (!isUniqueViolation(error)) throw error;
       const created = await this.repository.findByUserId(user.id);
       if (created === null) throw error;
       return created;
@@ -178,7 +185,7 @@ export class CouriersService extends BaseService {
    * once is the desk's call, or anyone could raise it for themselves. Everyone else's record is the
    * desk's (courier:write), and only inside this tenant: the row is looked up scoped first.
    */
-  async update(id: string, data: Record<string, unknown>): Promise<CourierWithUser> {
+  async update(id: string, data: UpdateCourierInput): Promise<CourierWithUser> {
     const courier = await this.find(id);
     const user = this.currentUser();
 
@@ -203,10 +210,10 @@ export class CouriersService extends BaseService {
     }
 
     return this.repository.update(id, {
-      ...(data.vehicleType !== undefined ? { vehicleType: data.vehicleType as never } : {}),
-      ...(data.plateNumber !== undefined ? { plateNumber: data.plateNumber as string } : {}),
+      ...(data.vehicleType !== undefined ? { vehicleType: data.vehicleType } : {}),
+      ...(data.plateNumber !== undefined ? { plateNumber: data.plateNumber } : {}),
       ...(data.maxConcurrentOrders !== undefined
-        ? { maxConcurrentOrders: data.maxConcurrentOrders as number }
+        ? { maxConcurrentOrders: data.maxConcurrentOrders }
         : {}),
     });
   }

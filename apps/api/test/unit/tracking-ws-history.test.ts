@@ -15,6 +15,7 @@ import { requireContext, runWithContext } from '../../src/common/tenant/tenant-c
 import { systemContext } from '../../src/common/types/request-context.js';
 import { TrackingRepository } from '../../src/modules/tracking/repository/tracking.repository.js';
 import { TrackingService } from '../../src/modules/tracking/service/tracking.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -77,7 +78,7 @@ function build() {
     delivery: {},
     eta: {},
     realtime: {},
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
   } as never);
   return { service, historyCalls };
 }
@@ -192,7 +193,7 @@ describe('the live map', () => {
       delivery: {},
       eta: {},
       realtime: {},
-      logger: { error() {}, warn() {}, info() {}, debug() {} },
+      logger: silentLogger,
     } as never);
     return runWithContext(as(roles, { courierId: 'c', customerId: 'k', vendorId: 'v' }), () =>
       service.liveMap('city-1'),

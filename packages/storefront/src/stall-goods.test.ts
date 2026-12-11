@@ -17,7 +17,7 @@ import {
   toStallProducts,
   validateProductEdit,
   type StallProduct,
-} from './vendor-goods.js';
+} from './stall-goods.js';
 
 const product = (over: Partial<StallProduct> = {}): StallProduct => ({
   id: 'p1',

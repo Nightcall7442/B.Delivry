@@ -17,9 +17,9 @@ import type { EventName } from '../../src/events/event-types.js';
 import { registerFavoritesSaleHandlers } from '../../src/events/handlers/favorites-sale.handler.js';
 import { PRODUCT_EVENT } from '../../src/modules/products/domain/product.events.js';
 import { ProductsService } from '../../src/modules/products/service/products.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 /** The desk keeps the shelf: switching a good back on and counting its stock are its edits. */
 const owner: RequestContext = {
@@ -96,7 +96,7 @@ function world(shelf: Shelf, options: { publicStall?: boolean } = {}) {
       },
     },
     cache: { async invalidateByTag() {} },
-    logger,
+    logger: silentLogger,
     events: {
       async publish(event: DomainEvent) {
         published.push(event);
