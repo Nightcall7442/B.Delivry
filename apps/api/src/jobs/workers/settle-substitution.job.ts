@@ -1,7 +1,6 @@
 /**
  * A substitution question's time is up: the desk's fallback stands, unless the customer or the desk
- * answered meanwhile. A run that comes early (an inline queue in dev) does nothing; the minute sweep
- * comes back for it.
+ * answered meanwhile. A run that comes early does nothing; the minute sweep comes back for it.
  */
 import { systemContext } from '../../common/types/request-context.js';
 import { runWithContext } from '../../common/tenant/tenant-context.js';

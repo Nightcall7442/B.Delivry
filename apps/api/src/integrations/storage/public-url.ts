@@ -15,12 +15,13 @@ export function storageEndpoint(config: StorageConfig): string {
 
 /**
  * What every public upload's URL starts with, exactly as the providers write it (before
- * `/<folder>/<key>`): the configured public URL, else the S3 endpoint, else the API's own
+ * `/<folder>/<key>`): the configured public URL, else this bucket on the S3 endpoint (path-style,
+ * where the object really is — and a shared host's other buckets are not ours), else the API's own
  * `/storage` route (relative — the local provider in development).
  */
 export function uploadBase(config: StorageConfig): string {
   if (config.publicUrl !== undefined) return config.publicUrl.replace(/\/$/, '');
-  return config.provider === 's3' ? storageEndpoint(config) : '/storage';
+  return config.provider === 's3' ? `${storageEndpoint(config)}/${config.bucket}` : '/storage';
 }
 
 /** A file name the upload route generates: `<uuid>.<ext>`, nothing that walks out of its folder. */

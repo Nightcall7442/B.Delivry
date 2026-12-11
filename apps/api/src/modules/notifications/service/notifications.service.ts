@@ -418,6 +418,16 @@ export class NotificationsService extends BaseService implements NotificationSen
     this.logger.debug({ userId: user.id, platform }, 'push token registered');
   }
 
+  /**
+   * Sign-out on this device: its pushes stop reaching the phone, which may be in someone else's
+   * hands next. Only the caller's own token goes; one that is not theirs (or no longer) is left.
+   */
+  async unregisterPushToken(token: string): Promise<void> {
+    const user = this.currentUser();
+    await this.repository.deletePushToken(user.id, token);
+    this.logger.debug({ userId: user.id }, 'push token unregistered');
+  }
+
   /** Called by the push provider when a token is rejected as gone. */
   async invalidatePushToken(token: string): Promise<void> {
     await this.repository.invalidatePushToken(token);

@@ -224,8 +224,9 @@ export function useLiveOrder(orderId: string): LiveOrder {
         current ? { ...current, courierPoint: event.point, courierUpdatedAt: event.at } : current,
       );
     });
-    // Events sent while the socket was down are not replayed: read the order again.
-    const offReconnect = realtime.onReconnect(reload);
+    // The room hears nothing before it is joined, and events sent while the socket was down are
+    // not replayed: each open, the first one included, reads the order again.
+    const offOpen = realtime.onOpen(reload);
     // The app was in the background: the socket may have missed a transition.
     const appState = AppState.addEventListener('change', (state) => {
       if (state === 'active') reload();
@@ -238,7 +239,7 @@ export function useLiveOrder(orderId: string): LiveOrder {
       offSubstitution();
       offEta();
       offLocation();
-      offReconnect();
+      offOpen();
       realtime.leave(room.order(orderId));
       appState.remove();
     };

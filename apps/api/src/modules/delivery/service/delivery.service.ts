@@ -8,6 +8,7 @@ import {
   ORDER_STATUS_TRANSITIONS,
   PERMISSION,
   SEARCH_RADIUS,
+  WEIGHING_STATUSES,
   isTerminalOrderStatus,
   type Currency,
   type DeliveryStatus,
@@ -542,12 +543,12 @@ export class DeliveryService extends BaseService {
   /** Goods are in the bag and the courier is leaving the stall. */
   async pickedUp(deliveryId: string): Promise<Delivery> {
     const owned = await this.assertOwnDelivery(deliveryId);
-    const { delivery, order, moved } = await this.step(
-      owned,
-      'PICKED_UP',
-      ORDER_STATUS.IN_DELIVERY,
-      { pickedUpAt: new Date() },
-    );
+    // Lines the customer took out leave the bill before the bag leaves the stall, reported or not.
+    const order = await this.orders.get(owned.orderId);
+    if (WEIGHING_STATUSES.includes(order.status)) await this.orders.reprice(owned.orderId, []);
+    const { delivery, moved } = await this.step(owned, 'PICKED_UP', ORDER_STATUS.IN_DELIVERY, {
+      pickedUpAt: new Date(),
+    });
     if (moved) {
       await this.publish(
         createEvent(DELIVERY_EVENT.PICKED_UP, {

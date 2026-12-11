@@ -9,11 +9,11 @@
  * Two of the customer's own answers bind the sheet: the bill limit they agreed at checkout (the
  * scale may not go past it), and — when they asked to be called — their answer to «Спросить
  * покупателя» about a missing line, given in their app within minutes instead of on the phone.
- * A third binds it once they have paid: money already taken is not taken again, so the bill may
- * only go down.
+ * A third binds it once their money is held or taken: a hold covers no more than was held, and
+ * what went back is not taken again, so the bill may only go down.
  */
 import {
-  PAYMENT_STATUS,
+  BILL_CAPPED_PAYMENT_STATUSES,
   WEIGHING_STATUSES,
   WEIGHTED_UNITS,
   type OrderStatus,
@@ -107,10 +107,8 @@ const ANSWER_TEXT: Record<SubstitutionAnswer, string> = {
 /** What the line comes to: nothing when missing, else the scale or the count. */
 const boughtOf = (line: Line) => (line.missing ? 0 : line.weighed ? weightOf(line) : line.count);
 
-/** Paid already: what went back cannot be taken again, so the bill may only go down. */
-const isPaid = (order: OrderDto) =>
-  order.paymentStatus === PAYMENT_STATUS.CAPTURED ||
-  order.paymentStatus === PAYMENT_STATUS.PARTIALLY_REFUNDED;
+/** The money is held or taken: the bill may only go down. */
+const isPaid = (order: OrderDto) => BILL_CAPPED_PAYMENT_STATUSES.includes(order.paymentStatus);
 
 const ENDED_STATUSES: readonly OrderStatus[] = ['CANCELLED', 'FAILED', 'REFUNDED'];
 /** The order left the stall under the sheet: said once, then the shift is read again. */

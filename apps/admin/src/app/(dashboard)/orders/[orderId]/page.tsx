@@ -66,6 +66,15 @@ const MANUAL_CONFIRM: Partial<Record<OrderStatus, string>> = {
   DELIVERED: 'Отметить заказ доставленным? Заказ закроется, как будто курьер его вручил.',
 };
 
+/**
+ * Why the courier was taken off: the API wants at least three letters, so a shorter note (or none)
+ * goes out as the desk's plain default rather than as a refusal.
+ */
+const RELEASE_REASON_MIN = 3;
+const RELEASE_REASON_DEFAULT = 'Снят диспетчером';
+const releaseReasonOf = (typed: string) =>
+  typed.trim().length >= RELEASE_REASON_MIN ? typed.trim() : RELEASE_REASON_DEFAULT;
+
 export default function OrderPage() {
   const { orderId } = useParams<{ orderId: string }>();
   const [order, setOrder] = useState<OrderDto | null>(null);
@@ -399,10 +408,7 @@ export default function OrderPage() {
                           return;
                         }
                         void run(async () => {
-                          await api().delivery.release(
-                            delivery.id,
-                            releaseReason.trim() || 'Снят диспетчером',
-                          );
+                          await api().delivery.release(delivery.id, releaseReasonOf(releaseReason));
                           setReleaseReason('');
                         });
                       }}

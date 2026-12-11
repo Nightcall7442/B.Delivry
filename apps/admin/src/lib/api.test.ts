@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 import { apiErrorText } from './api';
 
-const refused = (status: number, code: string) =>
-  new ApiError(status, { code, message: 'The rules were changed meanwhile' });
+const refused = (status: number, code: string, message = 'The rules were changed meanwhile') =>
+  new ApiError(status, { code, message });
 
 describe('what the desk reads when the API refuses', () => {
   it('says the refusal in Russian by its code, never the English message', () => {
@@ -17,10 +17,39 @@ describe('what the desk reads when the API refuses', () => {
     expect(apiErrorText(ApiError.network(new Error('offline')), 'x')).toBe('Нет связи с сервером');
   });
 
-  it('falls back to the status for a code the panel does not know', () => {
-    expect(apiErrorText(refused(409, 'SOMETHING_NEW'), 'x')).toBe(
-      'Уже изменилось — обновите страницу и попробуйте снова',
+  it('says «уже изменилось» only for a race, and what was refused otherwise', () => {
+    expect(
+      apiErrorText(refused(409, 'CONFLICT', 'Order status changed concurrently, retry'), 'x'),
+    ).toBe('Уже изменилось — обновите страницу и попробуйте снова');
+    expect(apiErrorText(refused(409, 'CONFLICT', 'The courier is not on shift'), 'x')).toBe(
+      'Курьер не на смене',
     );
+    expect(apiErrorText(refused(409, 'CONFLICT', 'Already paid'), 'x')).toBe('Уже оплачено');
+    expect(apiErrorText(refused(409, 'CONFLICT', 'Something the desk never met'), 'x')).toBe(
+      'Сейчас это сделать нельзя',
+    );
+  });
+
+  it('names the fields a validation refusal names', () => {
+    const invalid = (details?: Record<string, string[]>) =>
+      new ApiError(422, {
+        code: 'VALIDATION',
+        message: 'Validation failed',
+        ...(details ? { details } : {}),
+      });
+    expect(apiErrorText(invalid({ reason: ['Too short'] }), 'x')).toBe('Проверьте поле: причина');
+    expect(
+      apiErrorText(
+        invalid({ 'schedule.0.opensAt': ['x'], 'schedule.1.closesAt': ['x'], slug: ['x'] }),
+        'x',
+      ),
+    ).toBe('Проверьте поля: часы работы, slug');
+    expect(apiErrorText(invalid({ _: ['Bad request'] }), 'x')).toBe('Проверьте введённые данные');
+    expect(apiErrorText(invalid(), 'x')).toBe('Проверьте введённые данные');
+  });
+
+  it('falls back to the status for a code the panel does not know', () => {
+    expect(apiErrorText(refused(409, 'SOMETHING_NEW'), 'x')).toBe('Сейчас это сделать нельзя');
     expect(apiErrorText(refused(418, 'SOMETHING_NEW'), 'Не сохранилось')).toBe('Не сохранилось');
   });
 

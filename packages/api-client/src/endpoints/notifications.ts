@@ -10,4 +10,7 @@ export const notificationsApi = (http: Http) => ({
     platform: 'ios' | 'android' | 'web';
     deviceId?: string;
   }) => http.request<void>('POST', '/notifications/push-tokens', { body }),
+  /** Sign-out on this device: the next person to use the phone gets none of the caller's news. */
+  unregisterPushToken: (token: string) =>
+    http.request<void>('DELETE', '/notifications/push-tokens', { body: { token } }),
 });

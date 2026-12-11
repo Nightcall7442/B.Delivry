@@ -2,7 +2,7 @@
  * Automation persistence: the tenant's policy row, the decision log, and the few facts about an
  * order and its customer the rules look at. Tenant-scoped like every repository.
  */
-import { AUTOMATION, ORDER_STATUS } from '@bazar/constants';
+import { AUTOMATION, AUTOMATION_MODE, DECISION_VERDICT, ORDER_STATUS } from '@bazar/constants';
 import type { AutomationDecision, AutomationPolicy, Prisma } from '@prisma/client';
 import type { DecisionReasonDto } from '@bazar/types';
 import { BaseRepository } from '../../../common/base/base.repository.js';
@@ -215,25 +215,65 @@ export class AutomationRepository extends BaseRepository {
     });
   }
 
-  /** The clock starts once: a re-decision does not give the desk a fresh five minutes. */
-  async markReady(subjectId: string, readyAt: Date, dueAt: Date | null): Promise<void> {
+  /**
+   * The clock starts once: a re-decision does not give the desk a fresh five minutes. `readyAt` is
+   * the desk's turn beginning; it stays empty when the autopilot confirms itself, and the deadline
+   * is written all the same — the net for a confirm that fails.
+   */
+  async startClock(subjectId: string, readyAt: Date | null, dueAt: Date | null): Promise<void> {
     await this.prisma.automationDecision.updateMany({
-      where: this.scoped({ kind: ORDER_CONFIRM, subjectId, readyAt: null }),
+      // The desk's turn may begin after a net was set (a confirm that failed); a net never
+      // replaces a running turn.
+      where: this.scoped({
+        kind: ORDER_CONFIRM,
+        subjectId,
+        readyAt: null,
+        ...(readyAt === null ? { dueAt: null } : {}),
+      }),
       data: { readyAt, dueAt },
     });
   }
 
-  async markEscalated(subjectId: string, at: Date): Promise<void> {
+  /** The order left the wait some other way (the customer cancelled): its deadline means nothing. */
+  async stopClock(subjectId: string): Promise<void> {
     await this.prisma.automationDecision.updateMany({
+      where: this.scoped({ kind: ORDER_CONFIRM, subjectId, escalatedAt: null }),
+      data: { dueAt: null },
+    });
+  }
+
+  /** Whether this call marked it: only the first one past the deadline raises the alarm. */
+  async markEscalated(subjectId: string, at: Date): Promise<boolean> {
+    const { count } = await this.prisma.automationDecision.updateMany({
       where: this.scoped({ kind: ORDER_CONFIRM, subjectId, escalatedAt: null }),
       data: { escalatedAt: at },
     });
+    return count > 0;
   }
 
   /** The first person's call is the one that counts; later moves are a different question. */
   async recordHuman(subjectId: string, verdict: string, at: Date): Promise<boolean> {
     const { count } = await this.prisma.automationDecision.updateMany({
       where: this.scoped({ kind: ORDER_CONFIRM, subjectId, humanVerdict: null }),
+      data: { humanVerdict: verdict, humanAt: at },
+    });
+    return count > 0;
+  }
+
+  /**
+   * How an order the autopilot confirmed by itself in live mode turned out: delivered (it was
+   * right) or cancelled by the desk afterwards (a false confirm). Without this, live mode would
+   * never learn of its own mistakes.
+   */
+  async recordLiveOutcome(subjectId: string, verdict: string, at: Date): Promise<boolean> {
+    const { count } = await this.prisma.automationDecision.updateMany({
+      where: this.scoped({
+        kind: ORDER_CONFIRM,
+        subjectId,
+        mode: AUTOMATION_MODE.LIVE,
+        verdict: DECISION_VERDICT.CONFIRM,
+        humanVerdict: null,
+      }),
       data: { humanVerdict: verdict, humanAt: at },
     });
     return count > 0;
@@ -264,6 +304,14 @@ export class AutomationRepository extends BaseRepository {
     return this.prisma.automationDecision.findMany({
       where: this.scoped({ kind: ORDER_CONFIRM, subjectId: { in: orderIds } }),
       select: { subjectId: true, readyAt: true, dueAt: true, escalatedAt: true },
+    });
+  }
+
+  /** One order's clock, for its deadline: the stored due time is the truth, not the job's copy. */
+  clock(orderId: string) {
+    return this.prisma.automationDecision.findFirst({
+      where: this.scoped({ kind: ORDER_CONFIRM, subjectId: orderId }),
+      select: { dueAt: true, escalatedAt: true },
     });
   }
 

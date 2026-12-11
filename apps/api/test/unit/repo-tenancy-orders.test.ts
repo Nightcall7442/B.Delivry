@@ -287,13 +287,22 @@ describe('OrdersRepository.setEta and setPaymentStatus', () => {
 });
 
 describe('OrdersRepository.unpaidInvoiceTotal', () => {
-  it('adds up this tenant’s customer’s open invoices: unpaid, not cancelled or failed', async () => {
-    const { repo, calls } = orders({ 'order.aggregate': { _sum: { total: 125_000 } } });
+  it('adds up this tenant’s customer’s open invoices: at the limit while at the stall, else the bill', async () => {
+    const { repo, calls } = orders({
+      'order.findMany': [
+        // Still at the stall: the scale may take it to its limit.
+        { status: 'PICKING_UP', total: 30_000, maxTotal: 40_000 },
+        // Placed before limits existed: its bill.
+        { status: 'CONFIRMED', total: 25_000, maxTotal: null },
+        // On its way: the bill is what it is.
+        { status: 'DELIVERED', total: 100_000, maxTotal: 120_000 },
+      ],
+    });
 
-    await expect(inTenant(() => repo.unpaidInvoiceTotal('cust-1'))).resolves.toBe(125_000);
+    await expect(inTenant(() => repo.unpaidInvoiceTotal('cust-1'))).resolves.toBe(165_000);
 
-    expect(opsOf(calls)).toEqual(['order.aggregate']);
-    expect(calls[0]?.args).toEqual({
+    expect(opsOf(calls)).toEqual(['order.findMany']);
+    expect(calls[0]?.args).toMatchObject({
       where: {
         tenantId: TENANT,
         customerId: 'cust-1',
@@ -301,12 +310,11 @@ describe('OrdersRepository.unpaidInvoiceTotal', () => {
         paymentStatus: { not: 'CAPTURED' },
         status: { notIn: ['CANCELLED', 'FAILED'] },
       },
-      _sum: { total: true },
     });
   });
 
   it('owes nothing when there is nothing open', async () => {
-    const { repo } = orders({ 'order.aggregate': { _sum: { total: null } } });
+    const { repo } = orders({ 'order.findMany': [] });
 
     await expect(inTenant(() => repo.unpaidInvoiceTotal('cust-1'))).resolves.toBe(0);
   });
@@ -328,8 +336,8 @@ tenantFromTheRequest<OrdersRepository>('OrdersRepository', orders, [
   },
   {
     name: 'unpaidInvoiceTotal',
-    op: 'order.aggregate',
-    answers: { 'order.aggregate': { _sum: { total: null } } },
+    op: 'order.findMany',
+    answers: { 'order.findMany': [] },
     run: (repo) => repo.unpaidInvoiceTotal('cust-1'),
   },
 ]);

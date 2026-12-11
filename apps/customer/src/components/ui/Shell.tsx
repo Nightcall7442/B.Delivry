@@ -14,6 +14,7 @@ import { UI_LOCALES, type MessageKey } from '@bazar/i18n';
 import { ground } from '@/components/bazar';
 import { Page } from '@/components/ui/Page';
 import { useCartCount } from '@/features/cart/store';
+import { useSignOut } from '@/services/push.service';
 import {
   MapView,
   type MapViewProps,
@@ -50,7 +51,8 @@ export function Shell({ map, back, peek = 0.46, tint, children, ...sheet }: Shel
   const [menu, setMenu] = useState(false);
   const count = useCartCount();
   const { locale, t, setLocale } = useLocale();
-  const { user, ready, signOut } = useAuth();
+  const { user, ready } = useAuth();
+  const signOut = useSignOut();
   const brand = useBrand();
   // The map is light under the status bar; every other screen stands on the dark hall.
   const onMap = map !== undefined;

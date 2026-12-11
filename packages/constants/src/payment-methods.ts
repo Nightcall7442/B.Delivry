@@ -31,6 +31,16 @@ export const TERMINAL_PAYMENT_STATUSES: readonly PaymentStatus[] = [
   PAYMENT_STATUS.REFUNDED,
 ];
 
+/**
+ * The order's money is held or taken: the bill may only go down from here. A hold covers what was
+ * held and no more, and what went back cannot be taken again.
+ */
+export const BILL_CAPPED_PAYMENT_STATUSES: readonly PaymentStatus[] = [
+  PAYMENT_STATUS.AUTHORIZED,
+  PAYMENT_STATUS.CAPTURED,
+  PAYMENT_STATUS.PARTIALLY_REFUNDED,
+];
+
 /** Cash is settled by the courier on handover: no provider call, captured on delivery. */
 export const OFFLINE_PAYMENT_METHODS: readonly PaymentMethod[] = [
   PAYMENT_METHOD.CASH,

@@ -61,8 +61,6 @@ export type EndStaleSalesJob = TenantJob;
 /** An order's time with the desk ran out: escalate, or cancel, as the tenant's policy says. */
 export interface OrderReviewDeadlineJob extends TenantJob {
   orderId: string;
-  /** The deadline itself: an early run (an inline queue in dev) checks it and does nothing. */
-  dueAt: string;
 }
 
 /** A good taken off sale on a courier's report goes back on sale at `until`. */

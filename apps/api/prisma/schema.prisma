@@ -356,6 +356,8 @@ model AutomationDecision {
 
   @@unique([kind, subjectId])
   @@index([tenantId, kind, createdAt])
+  /// The minute sweep's overdue deadlines.
+  @@index([tenantId, dueAt])
   @@map("automation_decisions")
 }
 
@@ -1264,6 +1266,8 @@ model SubstitutionAsk {
 
   @@index([orderId])
   @@index([tenantId, createdAt])
+  /// The minute sweep's unanswered questions past their time.
+  @@index([tenantId, answer, dueAt])
   @@map("substitution_asks")
 }
 

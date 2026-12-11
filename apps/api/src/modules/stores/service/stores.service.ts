@@ -11,6 +11,7 @@ import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import {
+  ConflictError,
   ForbiddenError,
   NotFoundError,
   StoreClosedError,
@@ -462,7 +463,13 @@ export class StoresService extends BaseService {
       data.lng = point.lng;
     }
 
-    const updated = await this.repository.update(id, data);
+    // A status change is checked against the status read above, so the write lands only on that
+    // status: the desk opening a stall for the day must not lift a suspension made meanwhile.
+    const updated =
+      input.status !== undefined
+        ? await this.repository.updateWhileIn(id, store.status, data)
+        : await this.repository.update(id, data);
+    if (updated === null) throw new ConflictError('The stall changed meanwhile, refresh and retry');
 
     if (Array.isArray(input.schedule)) {
       await this.repository.replaceSchedule(id, input.schedule as ScheduleEntry[]);

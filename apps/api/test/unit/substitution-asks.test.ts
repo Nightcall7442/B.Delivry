@@ -283,6 +283,30 @@ describe('the clock', () => {
     expect(await run(platform, () => service.settleAllOverdue())).toBe(0);
     expect([...asks.values()].map((ask) => ask.answeredBy)).toEqual(['timeout', 'timeout']);
   });
+
+  it('lets a weighing settle what is due in the courier’s own request, before any timer', async () => {
+    // The timer is late (queue lag, a deploy): the courier's report must not be refused for it.
+    const { service, run, later, asks, published } = setup();
+    const ask = await run(courier, () => service.ask('o1', 'i1'));
+    later(4);
+    await run(courier, () => service.settleOverdueOf('o1'));
+    expect(asks.get(ask.id)).toMatchObject({ answer: 'REMOVE', answeredBy: 'timeout' });
+    expect(published.at(-1)?.name).toBe('order.substitution_answered');
+    // The clock's own entry point stays the platform's.
+    await expect(run(courier, () => service.settleDue(ask.id))).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+  });
+
+  it('tells the courier again when the same answer is sent twice', async () => {
+    const { service, run, published } = setup();
+    const ask = await run(courier, () => service.ask('o1', 'i1'));
+    await run(customer, () => service.answer('o1', ask.id, 'REPLACE'));
+    await run(customer, () => service.answer('o1', ask.id, 'REPLACE'));
+    expect(published.filter((event) => event.name === 'order.substitution_answered')).toHaveLength(
+      2,
+    );
+  });
 });
 
 describe('the time left, as the server tells it', () => {

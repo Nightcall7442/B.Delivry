@@ -15,6 +15,8 @@ import {
   AUTOMATION,
   AUTOMATION_MODE,
   DECISION_VERDICT,
+  HUMAN_VERDICT,
+  LOOK_SOURCE,
   PAYMENT_METHOD,
   PERMISSION,
   ORDER_STATUS,
@@ -75,11 +77,19 @@ export interface AutomationServiceDeps extends ServiceDeps {
   realtime: RealtimePublisher;
   /** The tenant's old switch: confirm cash orders without looking. Honoured unless live. */
   legacyAutoConfirm: (tenantId: string) => Promise<boolean>;
+  /**
+   * Cancel a waiting order the desk never answered, as the platform. False when someone moved it
+   * first — their call stands. Injected: the orders module depends on this one, not the reverse.
+   */
+  cancelUnanswered: (orderId: string) => Promise<boolean>;
   now?: () => Date;
 }
 
-/** What the deadline found, for the job to act on: only cancelling needs the orders module. */
-export type DeadlineOutcome = 'none' | 'escalated' | 'cancel';
+/** Stored on the order and shown to the customer beside the cancellation. */
+export const UNANSWERED_REASON = 'Не успели подтвердить заказ вовремя';
+
+/** What came of a deadline: nothing (answered, or not yet due), an alarm, or a cancellation. */
+export type DeadlineOutcome = 'none' | 'escalated' | 'cancelled';
 
 export class AutomationService extends BaseService {
   private readonly repository: AutomationRepository;
@@ -87,6 +97,7 @@ export class AutomationService extends BaseService {
   private readonly queue: JobQueue;
   private readonly realtime: RealtimePublisher;
   private readonly legacyAutoConfirm: (tenantId: string) => Promise<boolean>;
+  private readonly cancelUnanswered: (orderId: string) => Promise<boolean>;
   private readonly now: () => Date;
 
   constructor(deps: AutomationServiceDeps) {
@@ -96,6 +107,7 @@ export class AutomationService extends BaseService {
     this.queue = deps.queue;
     this.realtime = deps.realtime;
     this.legacyAutoConfirm = deps.legacyAutoConfirm;
+    this.cancelUnanswered = deps.cancelUnanswered;
     this.now = deps.now ?? (() => new Date());
   }
 
@@ -141,10 +153,14 @@ export class AutomationService extends BaseService {
     };
   }
 
-  /** The desk reads the rules it works under; only those who configure the platform change them. */
+  /**
+   * The desk reads the rules it works under; only those who configure the platform change them.
+   * Read from the table, not the cache: the editor saves against this version, and a cache filled
+   * just before a save could hand back the old one — every save would then conflict.
+   */
   async getPolicy(): Promise<AutomationPolicyDto> {
     this.authorize(PERMISSION.ORDER_READ_ANY);
-    return this.policy();
+    return this.read(await this.repository.policy());
   }
 
   /**
@@ -189,7 +205,7 @@ export class AutomationService extends BaseService {
       },
       'automation policy changed',
     );
-    return this.policy();
+    return this.read(await this.repository.policy());
   }
 
   /** The courier-as-sensor settings, for the handlers and services that act on a report. */
@@ -270,8 +286,9 @@ export class AutomationService extends BaseService {
   }
 
   /**
-   * The order is now a person's to answer: the clock starts, once. The deadline job carries its own
-   * due time, so a run that comes early (an inline queue) recognises itself and does nothing.
+   * The order is now a person's to answer: the clock starts, once. The deadline is written even
+   * when the queue is down — the minute sweep reads it from the table, so a lost job costs a minute
+   * at most, never the deadline.
    */
   private async startClock(
     order: OrderSnapshot,
@@ -283,41 +300,64 @@ export class AutomationService extends BaseService {
       policy.reviewMinutes === null
         ? null
         : new Date(now.getTime() + policy.reviewMinutes * 60_000);
-    if (logged) await this.repository.markReady(order.id, now, dueAt);
+    if (!logged && dueAt === null) return;
+    await this.repository.startClock(order.id, logged ? now : null, dueAt);
     if (dueAt === null) return;
     const payload: OrderReviewDeadlineJob = {
       tenantId: this.tenantId(),
       orderId: order.id,
-      dueAt: dueAt.toISOString(),
     };
-    await this.queue.enqueue(
-      JOB_QUEUE[JOB.ORDER_REVIEW_DEADLINE],
-      JOB.ORDER_REVIEW_DEADLINE,
-      payload,
-      {
-        // One clock per order: the second look at a paid order does not start another.
-        jobId: `review-deadline:${order.id}`,
-        delayMs: dueAt.getTime() - now.getTime(),
-      },
-    );
+    try {
+      await this.queue.enqueue(
+        JOB_QUEUE[JOB.ORDER_REVIEW_DEADLINE],
+        JOB.ORDER_REVIEW_DEADLINE,
+        payload,
+        {
+          // One clock per order: the second look at a paid order does not start another.
+          jobId: `review-deadline:${order.id}`,
+          delayMs: dueAt.getTime() - now.getTime(),
+        },
+      );
+    } catch (error) {
+      this.logger.error(
+        { err: error, orderId: order.id },
+        'deadline job not queued; sweep covers it',
+      );
+    }
   }
 
   /**
-   * The deadline passed. An order still waiting is either brought to everyone's attention, or —
-   * when the tenant would rather say no than keep a customer waiting — handed back to be cancelled.
+   * An order's deadline may have passed (its job fired, or the sweep found it). The stored clock is
+   * read again — a job can run early, or carry a deadline since replaced. An order still waiting is
+   * brought to everyone's attention or, where the tenant would rather say no than keep a customer
+   * waiting, cancelled. Whoever comes second (the job and the sweep, two instances) finds the work
+   * done: the alarm sounds once.
    */
-  async onDeadline(orderId: string, dueAt: Date): Promise<DeadlineOutcome> {
+  async onDeadline(orderId: string): Promise<DeadlineOutcome> {
     const now = this.now();
-    if (now.getTime() < dueAt.getTime()) return 'none';
+    const clock = await this.repository.clock(orderId);
+    if (clock?.dueAt == null || clock.escalatedAt !== null) return 'none';
+    if (now.getTime() < clock.dueAt.getTime()) return 'none';
     const order = await this.repository.order(orderId);
-    if (order === null || order.status !== ORDER_STATUS.PENDING) return 'none';
+    if (order === null || order.status !== ORDER_STATUS.PENDING) {
+      // Answered, or the customer changed their mind: the clock has nothing left to watch.
+      await this.repository.stopClock(orderId);
+      return 'none';
+    }
 
     const { orderConfirm: policy } = await this.policy();
-    automationDeadlines.labels(policy.fallback).inc();
-    // Written for either fallback: the record shows the deadline passed, whatever came of it.
-    await this.repository.markEscalated(order.id, now);
-    if (policy.fallback === REVIEW_FALLBACK.CANCEL) return 'cancel';
+    if (policy.fallback === REVIEW_FALLBACK.CANCEL) {
+      // Someone answered in the last second: their call stands.
+      if (!(await this.cancelUnanswered(order.id))) return 'none';
+      // The record shows the deadline passed, whatever came of it.
+      await this.repository.markEscalated(order.id, now);
+      automationDeadlines.labels(policy.fallback).inc();
+      this.logger.warn({ orderId, number: order.number }, 'unanswered order cancelled');
+      return 'cancelled';
+    }
 
+    if (!(await this.repository.markEscalated(order.id, now))) return 'none';
+    automationDeadlines.labels(policy.fallback).inc();
     await this.realtime.emit(room.operator(order.cityId), WS_EVENT.OPERATOR_ATTENTION, {
       kind: 'order.overdue',
       orderId: order.id,
@@ -336,23 +376,36 @@ export class AutomationService extends BaseService {
    * override alike — because it is read off the status change, not off one endpoint.
    */
   async recordMove(orderId: string, verdict: HumanVerdict, actorId: string | null): Promise<void> {
-    if (actorId === null) return;
-    if (await this.repository.isCustomerOf(orderId, actorId)) return;
+    if (!(await this.isDeskMove(orderId, actorId))) return;
     await this.repository.recordHuman(orderId, verdict, this.now());
   }
 
   /**
-   * The minute sweep: deadlines whose job was lost or ran early. Each order is handled on its own,
-   * so one failure does not hold up the rest. Returns the orders the caller must cancel.
+   * An order the autopilot confirmed by itself, later on: delivered (it was right), or cancelled by
+   * the desk (a false confirm — the number live mode is judged by). Nothing for other orders.
    */
-  async sweepDeadlines(): Promise<string[]> {
-    const toCancel: string[] = [];
+  async recordOutcome(
+    orderId: string,
+    verdict: HumanVerdict,
+    actorId: string | null,
+  ): Promise<void> {
+    if (verdict === HUMAN_VERDICT.CANCEL && !(await this.isDeskMove(orderId, actorId))) return;
+    await this.repository.recordLiveOutcome(orderId, verdict, this.now());
+  }
+
+  private async isDeskMove(orderId: string, actorId: string | null): Promise<boolean> {
+    return actorId !== null && !(await this.repository.isCustomerOf(orderId, actorId));
+  }
+
+  /**
+   * The minute sweep: deadlines whose job was lost or ran early. Each order is handled on its own,
+   * so one failure does not hold up the rest. Returns how many it acted on.
+   */
+  async sweepDeadlines(): Promise<number> {
+    let acted = 0;
     for (const row of await this.repository.overdueDecisions(this.now(), SWEEP_BATCH)) {
-      if (row.dueAt === null) continue;
       try {
-        if ((await this.onDeadline(row.subjectId, row.dueAt)) === 'cancel') {
-          toCancel.push(row.subjectId);
-        }
+        if ((await this.onDeadline(row.subjectId)) !== 'none') acted += 1;
       } catch (error) {
         this.logger.error(
           { err: error, orderId: row.subjectId },
@@ -360,7 +413,7 @@ export class AutomationService extends BaseService {
         );
       }
     }
-    return toCancel;
+    return acted;
   }
 
   // ------------------------------------------------------------------ reading
@@ -419,9 +472,9 @@ export class AutomationService extends BaseService {
     }
     const looksAnswered: Record<LookSource, number> = { desk: 0, scale: 0, courier: 0 };
     for (const row of counts.answered) {
-      if (row.source !== null && row.source in looksAnswered) {
-        looksAnswered[row.source as LookSource] += row.count;
-      }
+      // No source: answered by an instance from before sources existed — the desk's, as then.
+      const source = row.source ?? LOOK_SOURCE.DESK;
+      if (source in looksAnswered) looksAnswered[source as LookSource] += row.count;
     }
     return {
       ...agreementStats(pairs, since),

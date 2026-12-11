@@ -37,6 +37,8 @@ interface World {
   order?: Partial<OrderSnapshot>;
   delivered?: number;
   legacy?: boolean;
+  /** Someone moved the order just before the platform's cancel. */
+  cancelLost?: boolean;
 }
 
 function setup(world: World = {}) {
@@ -57,6 +59,7 @@ function setup(world: World = {}) {
   const decisions = new Map<string, Record<string, unknown>>();
   const enqueued: { name: string; payload: unknown; options: unknown }[] = [];
   const emitted: { room: string; event: string; data: unknown }[] = [];
+  const cancelled: string[] = [];
   const saved: unknown[] = [];
 
   const repository = {
@@ -112,13 +115,43 @@ function setup(world: World = {}) {
     async upsertDecision(input: { subjectId: string }) {
       decisions.set(input.subjectId, { ...decisions.get(input.subjectId), ...input });
     },
-    async markReady(subjectId: string, readyAt: Date, dueAt: Date | null) {
+    async startClock(subjectId: string, readyAt: Date | null, dueAt: Date | null) {
       const row = decisions.get(subjectId);
-      if (row !== undefined && row['readyAt'] === undefined) Object.assign(row, { readyAt, dueAt });
+      if (row === undefined || row['readyAt'] !== undefined) return;
+      if (readyAt === null && row['dueAt'] !== undefined) return;
+      Object.assign(row, readyAt === null ? { dueAt } : { readyAt, dueAt });
+    },
+    async stopClock(subjectId: string) {
+      const row = decisions.get(subjectId);
+      if (row !== undefined && row['escalatedAt'] === undefined) row['dueAt'] = null;
+    },
+    async clock(subjectId: string) {
+      const row = decisions.get(subjectId);
+      return row === undefined
+        ? null
+        : {
+            dueAt: (row['dueAt'] as Date | null | undefined) ?? null,
+            escalatedAt: (row['escalatedAt'] as Date | undefined) ?? null,
+          };
     },
     async markEscalated(subjectId: string, at: Date) {
       const row = decisions.get(subjectId);
-      if (row !== undefined && row['escalatedAt'] === undefined) row['escalatedAt'] = at;
+      if (row === undefined || row['escalatedAt'] !== undefined) return false;
+      row['escalatedAt'] = at;
+      return true;
+    },
+    async recordLiveOutcome(subjectId: string, verdict: string, at: Date) {
+      const row = decisions.get(subjectId);
+      if (
+        row === undefined ||
+        row['mode'] !== 'live' ||
+        row['verdict'] !== 'confirm' ||
+        row['humanVerdict'] !== undefined
+      ) {
+        return false;
+      }
+      Object.assign(row, { humanVerdict: verdict, humanAt: at });
+      return true;
     },
     async recordHuman(subjectId: string, verdict: string, at: Date) {
       const row = decisions.get(subjectId);
@@ -144,11 +177,20 @@ function setup(world: World = {}) {
       },
     } as never,
     legacyAutoConfirm: async () => world.legacy ?? false,
+    cancelUnanswered: async (orderId: string) => {
+      if (world.cancelLost === true) return false;
+      cancelled.push(orderId);
+      return true;
+    },
     now: () => NOW,
   });
   const run = <T>(fn: () => Promise<T>, context: never = system as never) =>
     runWithContext(context, fn);
-  return { service, run, order, decisions, enqueued, emitted, saved };
+  const later = (minutes: number) => {
+    (service as unknown as { now: () => Date }).now = () =>
+      new Date(NOW.getTime() + minutes * 60_000);
+  };
+  return { service, run, order, decisions, enqueued, emitted, saved, cancelled, later };
 }
 
 describe('deciding a new order', () => {
@@ -178,7 +220,7 @@ describe('deciding a new order', () => {
     expect(enqueued).toEqual([
       {
         name: 'order-review-deadline',
-        payload: { tenantId: 't1', orderId: 'o1', dueAt: '2026-12-10T09:05:00.000Z' },
+        payload: { tenantId: 't1', orderId: 'o1' },
         options: { jobId: 'review-deadline:o1', delayMs: 300_000 },
       },
     ]);
@@ -254,22 +296,36 @@ describe('deciding a new order', () => {
 });
 
 describe('the deadline', () => {
-  const due = new Date(NOW.getTime() - 1000);
-
-  it('does nothing when it comes early or the order was answered', async () => {
+  it('does nothing when it comes early or the order was answered, and stops the clock', async () => {
     const early = setup();
-    expect(
-      await early.run(() => early.service.onDeadline('o1', new Date(NOW.getTime() + 60_000))),
-    ).toBe('none');
-    const answered = setup({ order: { status: 'CONFIRMED' } });
-    expect(await answered.run(() => answered.service.onDeadline('o1', due))).toBe('none');
+    await early.run(() => early.service.decideOrder('o1'));
+    expect(await early.run(() => early.service.onDeadline('o1'))).toBe('none');
+
+    const answered = setup();
+    await answered.run(() => answered.service.decideOrder('o1'));
+    answered.order.status = 'CANCELLED';
+    answered.later(6);
+    expect(await answered.run(() => answered.service.onDeadline('o1'))).toBe('none');
+    expect(answered.decisions.get('o1')).toMatchObject({ dueAt: null });
     expect([...early.emitted, ...answered.emitted]).toHaveLength(0);
   });
 
-  it('escalate: alerts the city’s desk and marks the decision', async () => {
-    const { service, run, decisions, emitted } = setup();
+  it('reads the stored deadline, not the job’s: a replaced one is not run early', async () => {
+    const { service, run, decisions, emitted, later } = setup();
     await run(() => service.decideOrder('o1'));
-    expect(await run(() => service.onDeadline('o1', due))).toBe('escalated');
+    decisions.get('o1')!['dueAt'] = new Date(NOW.getTime() + 20 * 60_000);
+    later(6);
+    expect(await run(() => service.onDeadline('o1'))).toBe('none');
+    expect(emitted).toHaveLength(0);
+  });
+
+  it('escalate: alerts the city’s desk once and marks the decision', async () => {
+    const { service, run, decisions, emitted, later } = setup();
+    await run(() => service.decideOrder('o1'));
+    later(5);
+    expect(await run(() => service.onDeadline('o1'))).toBe('escalated');
+    // The job and the sweep both came: the second finds it done.
+    expect(await run(() => service.onDeadline('o1'))).toBe('none');
     expect(emitted).toEqual([
       {
         room: 'operator:tashkent',
@@ -279,39 +335,76 @@ describe('the deadline', () => {
           orderId: 'o1',
           number: 'B-1',
           cityId: 'tashkent',
-          waitedMinutes: 7,
+          waitedMinutes: 12,
         },
       },
     ]);
-    expect(decisions.get('o1')).toMatchObject({ escalatedAt: NOW });
+    expect(decisions.get('o1')).toMatchObject({
+      escalatedAt: new Date(NOW.getTime() + 5 * 60_000),
+    });
   });
 
-  it('cancel: hands the order back to be cancelled, alerting nobody, and marks it', async () => {
-    const { service, run, emitted, decisions } = setup({ policy: { fallback: 'cancel' } });
+  it('cancel: cancels the order, alerting nobody, and marks it', async () => {
+    const { service, run, emitted, decisions, cancelled, later } = setup({
+      policy: { fallback: 'cancel' },
+    });
     await run(() => service.decideOrder('o1'));
-    expect(await run(() => service.onDeadline('o1', due))).toBe('cancel');
+    later(5);
+    expect(await run(() => service.onDeadline('o1'))).toBe('cancelled');
+    expect(cancelled).toEqual(['o1']);
     expect(emitted).toHaveLength(0);
-    expect(decisions.get('o1')).toMatchObject({ escalatedAt: NOW });
+    expect(decisions.get('o1')?.['escalatedAt']).toBeInstanceOf(Date);
+  });
+
+  it('cancel: the desk answering in the last second wins, and nothing is marked', async () => {
+    const { service, run, decisions, later } = setup({
+      policy: { fallback: 'cancel' },
+      cancelLost: true,
+    });
+    await run(() => service.decideOrder('o1'));
+    later(5);
+    expect(await run(() => service.onDeadline('o1'))).toBe('none');
+    expect(decisions.get('o1')?.['escalatedAt']).toBeUndefined();
+  });
+
+  it('watches a confirm the autopilot is about to make, without calling it the desk’s turn', async () => {
+    const { service, run, decisions, enqueued } = setup({ policy: { mode: 'live' } });
+    expect(await run(() => service.decideOrder('o1'))).toBe(true);
+    expect(decisions.get('o1')).toMatchObject({ dueAt: new Date(NOW.getTime() + 5 * 60_000) });
+    expect(decisions.get('o1')?.['readyAt']).toBeUndefined();
+    expect(enqueued).toHaveLength(1);
+  });
+
+  it('writes the deadline even when the queue is down: the sweep finds it', async () => {
+    const { service, run, decisions, emitted, later } = setup({ policy: { reviewMinutes: 1 } });
+    (service as unknown as { queue: { enqueue: () => never } }).queue.enqueue = () => {
+      throw new Error('redis gone');
+    };
+    expect(await run(() => service.decideOrder('o1'))).toBe(false);
+    expect(decisions.get('o1')?.['dueAt']).toBeInstanceOf(Date);
+    later(2);
+    expect(await run(() => service.sweepDeadlines())).toBe(1);
+    expect(emitted).toHaveLength(1);
   });
 
   it('the sweep finds deadlines whose job was lost, once', async () => {
-    const { service, run, emitted } = setup({ policy: { reviewMinutes: 1 } });
+    const { service, run, emitted, later } = setup({ policy: { reviewMinutes: 1 } });
     await run(() => service.decideOrder('o1'));
     // Not due yet: nothing. A minute past the deadline the job never ran: the sweep acts in its
     // place, and only once.
-    expect(await run(() => service.sweepDeadlines())).toEqual([]);
+    expect(await run(() => service.sweepDeadlines())).toBe(0);
     expect(emitted).toHaveLength(0);
-    (service as unknown as { now: () => Date }).now = () => new Date(NOW.getTime() + 2 * 60_000);
-    expect(await run(() => service.sweepDeadlines())).toEqual([]);
+    later(2);
+    expect(await run(() => service.sweepDeadlines())).toBe(1);
     expect(emitted.map((entry) => entry.event)).toEqual(['operator.attention']);
-    expect(await run(() => service.sweepDeadlines())).toEqual([]);
+    expect(await run(() => service.sweepDeadlines())).toBe(0);
     expect(emitted).toHaveLength(1);
 
     const cancelling = setup({ policy: { reviewMinutes: 1, fallback: 'cancel' } });
     await cancelling.run(() => cancelling.service.decideOrder('o1'));
-    (cancelling.service as unknown as { now: () => Date }).now = () =>
-      new Date(NOW.getTime() + 2 * 60_000);
-    expect(await cancelling.run(() => cancelling.service.sweepDeadlines())).toEqual(['o1']);
+    cancelling.later(2);
+    expect(await cancelling.run(() => cancelling.service.sweepDeadlines())).toBe(1);
+    expect(cancelling.cancelled).toEqual(['o1']);
   });
 });
 
@@ -330,6 +423,29 @@ describe('a person’s call', () => {
     await run(() => service.recordMove('o1', 'confirm', null));
     await run(() => service.recordMove('o1', 'cancel', 'customer-user'));
     expect(decisions.get('o1')?.['humanVerdict']).toBeUndefined();
+  });
+});
+
+describe('how a live confirm turned out', () => {
+  it('a desk cancel after the autopilot confirmed is a false confirm; a delivery, a right one', async () => {
+    const wrong = setup({ policy: { mode: 'live' } });
+    await wrong.run(() => wrong.service.decideOrder('o1'));
+    await wrong.run(() => wrong.service.recordOutcome('o1', 'cancel', 'customer-user'));
+    expect(wrong.decisions.get('o1')?.['humanVerdict']).toBeUndefined();
+    await wrong.run(() => wrong.service.recordOutcome('o1', 'cancel', 'operator-user'));
+    expect(wrong.decisions.get('o1')).toMatchObject({ humanVerdict: 'cancel' });
+
+    const right = setup({ policy: { mode: 'live' } });
+    await right.run(() => right.service.decideOrder('o1'));
+    await right.run(() => right.service.recordOutcome('o1', 'confirm', null));
+    expect(right.decisions.get('o1')).toMatchObject({ humanVerdict: 'confirm' });
+  });
+
+  it('leaves orders the desk confirmed, and shadow decisions, alone', async () => {
+    const shadow = setup();
+    await shadow.run(() => shadow.service.decideOrder('o1'));
+    await shadow.run(() => shadow.service.recordOutcome('o1', 'cancel', 'operator-user'));
+    expect(shadow.decisions.get('o1')?.['humanVerdict']).toBeUndefined();
   });
 });
 

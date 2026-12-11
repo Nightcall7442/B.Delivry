@@ -162,6 +162,7 @@ function service(w: World, groupOrders: unknown[] = []) {
       return true;
     },
   };
+  const repriced: unknown[][] = [];
   const orders = {
     async get() {
       return w.order;
@@ -172,6 +173,10 @@ function service(w: World, groupOrders: unknown[] = []) {
       }
       orderMoves.push({ to, actor });
       w.order.status = to;
+      return w.order;
+    },
+    async reprice(_id: string, actuals: unknown[]) {
+      repriced.push(actuals);
       return w.order;
     },
     async assignCourier(_id: string, courierId: string) {
@@ -204,7 +209,7 @@ function service(w: World, groupOrders: unknown[] = []) {
     },
   } as never);
   // The fakes are handed back so that a test can make one read go stale (see `successively`).
-  return { svc, log, published, orderMoves, repository, orders };
+  return { svc, log, published, orderMoves, repository, orders, repriced };
 }
 
 /** A read that answers differently each time it is asked, then keeps giving the last answer. */
@@ -605,7 +610,7 @@ describe('driving a trip forward', () => {
       delivery: { ...world().delivery, status: 'ASSIGNED' },
       order: { ...world().order, status: ORDER_STATUS.COURIER_ASSIGNED },
     });
-    const { svc, orderMoves, published } = service(w);
+    const { svc, orderMoves, published, repriced } = service(w);
     await runWithContext(asCourier, () => svc.arrivedAtPickup('d1'));
     await runWithContext(asCourier, () => svc.arrivedAtPickup('d1'));
     expect(w.delivery.status).toBe('AT_PICKUP');
@@ -614,8 +619,10 @@ describe('driving a trip forward', () => {
     expect(published).toEqual([]);
 
     // The first tap is the one that announces it; the second changes nothing and says nothing.
+    // Before the bag leaves, lines the customer took out leave the bill (an empty report).
     await runWithContext(asCourier, () => svc.pickedUp('d1'));
     expect(published).toEqual(['delivery.picked_up']);
+    expect(repriced).toEqual([[]]);
     const movesAfterFirst = orderMoves.length;
     await runWithContext(asCourier, () => svc.pickedUp('d1'));
     expect(published).toEqual(['delivery.picked_up']);

@@ -158,6 +158,19 @@ export class StoresRepository extends BaseRepository {
     return this.prisma.store.update({ where: { id }, data, include: STORE_INCLUDE });
   }
 
+  /** The same write, only while the stall still has the status the caller read; null if not. */
+  async updateWhileIn(
+    id: string,
+    status: Store['status'],
+    data: Prisma.StoreUpdateInput,
+  ): Promise<StoreWithSchedule | null> {
+    const { count } = await this.prisma.store.updateMany({
+      where: this.scopedAlive({ id, status }),
+      data: data as Prisma.StoreUpdateManyMutationInput,
+    });
+    return count === 0 ? null : this.findById(id);
+  }
+
   async softDelete(id: string): Promise<void> {
     await this.prisma.store.update({
       where: { id },

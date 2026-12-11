@@ -1,6 +1,6 @@
 /**
  * The hours a courier's «нет у продавца» took a good off sale are up: back on sale, unless the desk
- * set it by hand meanwhile. A run that comes early (an inline queue in dev) does nothing.
+ * set it by hand meanwhile. A run that comes early does nothing.
  */
 import { systemContext } from '../../common/types/request-context.js';
 import { runWithContext } from '../../common/tenant/tenant-context.js';

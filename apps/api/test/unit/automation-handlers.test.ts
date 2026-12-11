@@ -1,8 +1,9 @@
 /**
  * The autopilot's ears: held money for a waiting order lets it decide again and, if its rules pass,
  * confirm — losing the race to a person is fine; a person's confirm or the desk's cancel is set
- * beside the machine's verdict, a customer's own cancel and the machine's own confirm are not; and
- * the deadline job cancels only when the policy says so, quietly when someone answered meanwhile.
+ * beside the machine's verdict, a customer's own cancel and the machine's own confirm are not; how
+ * an order the machine confirmed ended is passed on too; and the deadline job hands the order to
+ * the autopilot.
  */
 import { describe, expect, it } from 'vitest';
 import { ConflictError } from '../../src/common/errors/index.js';
@@ -11,7 +12,7 @@ import { registerAutomationHandlers } from '../../src/events/handlers/automation
 import { orderReviewDeadlineJob } from '../../src/jobs/workers/order-review-deadline.job.js';
 import { ORDER_EVENT } from '../../src/modules/orders/domain/order.events.js';
 import { PAYMENT_EVENT } from '../../src/modules/payments/domain/payment.events.js';
-import { runWithContext } from '../../src/common/tenant/tenant-context.js';
+import { getContext, runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 
 const logger = { error() {}, warn() {}, info() {}, debug() {} };
@@ -28,6 +29,9 @@ function setup(decides: boolean, confirmFails = false) {
       },
       async recordMove(...args: unknown[]) {
         calls.push(['human', ...args]);
+      },
+      async recordOutcome(...args: unknown[]) {
+        calls.push(['outcome', ...args]);
       },
     } as never,
     orders: {
@@ -69,7 +73,7 @@ describe('automation handlers', () => {
     expect(calls.at(-1)).toEqual(['confirm', 'o1', true]);
   });
 
-  it('passes every move out of «waiting» on, with who made it, and nothing else', async () => {
+  it('passes moves out of «waiting» on, and how a confirmed order ended', async () => {
     const { calls, publish } = setup(false);
     const moved = (from: string, to: string, actorId: string | null) =>
       createEvent(ORDER_EVENT.STATUS_CHANGED, {
@@ -79,54 +83,41 @@ describe('automation handlers', () => {
         actorId,
         comment: null,
       } as never);
-    // Later moves answer a different question; a waiting order moving elsewhere is no verdict.
-    await publish(() => moved('CONFIRMED', 'CANCELLED', 'desk-user'));
+    // A waiting order moving elsewhere is no verdict, nor is an order on its way.
     await publish(() => moved('PENDING', 'SEARCHING_COURIER', 'desk-user'));
+    await publish(() => moved('CONFIRMED', 'SEARCHING_COURIER', null));
     expect(calls).toEqual([]);
     // Whoever moved it is the service's question (the platform and the customer are not verdicts).
     await publish(() => moved('PENDING', 'CONFIRMED', 'desk-user'));
     await publish(() => moved('PENDING', 'CANCELLED', null));
+    // Later: an order cancelled after confirming, or delivered — whether the machine confirmed it
+    // is the service's question.
+    await publish(() => moved('COURIER_ASSIGNED', 'CANCELLED', 'desk-user'));
+    await publish(() => moved('DELIVERING', 'DELIVERED', 'courier-user'));
     expect(calls).toEqual([
       ['human', 'o1', 'confirm', 'desk-user'],
       ['human', 'o1', 'cancel', null],
+      ['outcome', 'o1', 'cancel', 'desk-user'],
+      ['outcome', 'o1', 'confirm', 'courier-user'],
     ]);
   });
 });
 
 describe('the deadline job', () => {
-  const job = (outcome: string, cancel: () => Promise<void>) => {
-    const cancelled: string[] = [];
+  it('hands the order to the autopilot, in the platform’s name', async () => {
+    const seen: unknown[] = [];
     const handler = orderReviewDeadlineJob({
       logger,
       services: {
-        automation: { onDeadline: async () => outcome },
-        orders: {
-          async cancelBySystem(orderId: string, reason: string) {
-            cancelled.push(`${orderId}: ${reason}`);
-            await cancel();
+        automation: {
+          async onDeadline(orderId: string) {
+            seen.push(orderId, getContext()?.system);
+            return 'cancelled';
           },
         },
       },
     } as never);
-    return {
-      cancelled,
-      run: () => handler({ tenantId: 't1', orderId: 'o1', dueAt: '2026-12-10T09:05:00Z' }),
-    };
-  };
-
-  it('cancels only when the policy hands the order back', async () => {
-    const escalated = job('escalated', async () => {});
-    await escalated.run();
-    expect(escalated.cancelled).toEqual([]);
-    const cancel = job('cancel', async () => {});
-    await cancel.run();
-    expect(cancel.cancelled).toEqual(['o1: Не успели подтвердить заказ вовремя']);
-  });
-
-  it('lets a last-second answer from the desk stand', async () => {
-    const raced = job('cancel', async () => {
-      throw new ConflictError('moved');
-    });
-    await expect(raced.run()).resolves.toBeUndefined();
+    await handler({ tenantId: 't1', orderId: 'o1' });
+    expect(seen).toEqual(['o1', true]);
   });
 });

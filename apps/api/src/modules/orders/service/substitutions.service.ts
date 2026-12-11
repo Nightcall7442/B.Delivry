@@ -158,8 +158,12 @@ export class SubstitutionsService extends BaseService {
 
     const ask = await this.repository.byId(askId);
     if (ask === null || ask.orderId !== orderId) throw new NotFoundError('SubstitutionAsk', askId);
-    // A second tap of the same button is not an error; changing a settled answer is.
-    if (ask.answer === answer) return ask;
+    // A second tap of the same button is not an error; changing a settled answer is. It is told
+    // again: the first tap may have been written and then lost before the courier heard of it.
+    if (ask.answer === answer) {
+      await this.announce(order, ask);
+      return ask;
+    }
     if (ask.answer !== null) throw settledError(ask);
     if (!WEIGHING_STATUSES.includes(order.status)) {
       throw new ConflictError('The courier has finished buying', ERROR_CODE.WEIGHING_CLOSED);
@@ -174,16 +178,46 @@ export class SubstitutionsService extends BaseService {
       if (current?.answer === answer) return current;
       throw current === null ? new ConflictError(TIME_IS_UP) : settledError(current);
     }
+    substitutionAsks.labels(`answered_${answeredBy}`).inc();
     await this.announce(order, settled);
     return settled;
   }
 
   /**
    * The clock's answer for one question, from its timer. Nothing when it was answered meanwhile,
-   * or when the timer fired early (an inline queue in dev): the sweep comes back for it.
+   * or when the timer fired early: the sweep comes back for it.
    */
   async settleDue(askId: string): Promise<boolean> {
     this.assertSystem();
+    return this.settleByClock(askId);
+  }
+
+  /** Every overdue question of the tenant; the minute sweep, for timers that were lost. */
+  async settleAllOverdue(): Promise<number> {
+    this.assertSystem();
+    let count = 0;
+    for (const ask of await this.repository.allOverdue(this.now(), SWEEP_BATCH)) {
+      try {
+        if (await this.settleByClock(ask.id)) count += 1;
+      } catch (error) {
+        this.logger.error({ err: error, askId: ask.id }, 'substitution question not settled');
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Before the bill changes: whatever the clock should have answered on this order, it does. Runs
+   * inside the courier's own request — the clock's answer is the same whoever notices it is due.
+   */
+  async settleOverdueOf(orderId: string): Promise<void> {
+    for (const ask of await this.repository.overdue(orderId, this.now())) {
+      await this.settleByClock(ask.id);
+    }
+  }
+
+  /** The fallback written as the clock's answer, unless someone answered first. */
+  private async settleByClock(askId: string): Promise<boolean> {
     const ask = await this.repository.byId(askId);
     if (ask === null || ask.answer !== null) return false;
     const settled = await this.repository.settle(
@@ -193,33 +227,12 @@ export class SubstitutionsService extends BaseService {
       this.now(),
     );
     if (settled === null) return false;
+    substitutionAsks.labels(`answered_${SUBSTITUTION_ANSWERED_BY.TIMEOUT}`).inc();
     await this.announce(await this.orders.get(settled.orderId), settled);
     return true;
   }
 
-  /** Every overdue question of the tenant; the minute sweep, for timers that were lost. */
-  async settleAllOverdue(): Promise<number> {
-    this.assertSystem();
-    let count = 0;
-    for (const ask of await this.repository.allOverdue(this.now(), SWEEP_BATCH)) {
-      try {
-        if (await this.settleDue(ask.id)) count += 1;
-      } catch (error) {
-        this.logger.error({ err: error, askId: ask.id }, 'substitution question not settled');
-      }
-    }
-    return count;
-  }
-
-  /** Before the bill changes: whatever the clock should have answered on this order, it does. */
-  async settleOverdueOf(orderId: string): Promise<void> {
-    for (const ask of await this.repository.overdue(orderId, this.now())) {
-      await this.settleDue(ask.id);
-    }
-  }
-
   private async announce(order: OrderWithRelations, ask: SubstitutionAsk): Promise<void> {
-    substitutionAsks.labels(`answered_${ask.answeredBy ?? 'unknown'}`).inc();
     await this.publish(
       createEvent(ORDER_EVENT.SUBSTITUTION_ANSWERED, {
         ...refOf(order),

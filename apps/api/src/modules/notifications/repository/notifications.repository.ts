@@ -278,6 +278,11 @@ export class NotificationsRepository extends BaseRepository {
     });
   }
 
+  /** The owner signed out on that device. By owner too: naming a token is no claim to it. */
+  async deletePushToken(userId: string, token: string): Promise<void> {
+    await this.prisma.pushToken.deleteMany({ where: { token, userId } });
+  }
+
   /** Provider reported the token as dead; stop trying it. */
   async invalidatePushToken(token: string): Promise<void> {
     await this.prisma.pushToken.updateMany({

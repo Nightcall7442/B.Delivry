@@ -39,6 +39,8 @@ export class RealtimeClient {
   private socket: WebSocket | null = null;
   private readonly rooms = new Set<string>();
   private readonly listeners = new Map<WsEventName, Set<Listener<WsEventName>>>();
+  /** Told whenever a socket opens, the first time included: its rooms are joined from then on. */
+  private readonly openListeners = new Set<() => void>();
   /** Told when a socket opens again after one was lost: whatever was sent meanwhile is missed. */
   private readonly reconnectListeners = new Set<() => void>();
   /** A socket has been open before: the next open is a reconnect. */
@@ -72,6 +74,7 @@ export class RealtimeClient {
       for (const room of this.rooms) socket.send(JSON.stringify({ action: 'join', room }));
       const again = this.wasOpen;
       this.wasOpen = true;
+      for (const listener of this.openListeners) listener();
       if (again) for (const listener of this.reconnectListeners) listener();
     };
     socket.onmessage = (message: MessageEvent) => {
@@ -179,6 +182,18 @@ export class RealtimeClient {
     if (this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify({ action: 'location', ...fix }));
     }
+  }
+
+  /**
+   * Called each time a socket opens and its rooms are joined, the first open included. A room hears
+   * nothing before it is joined, so a screen that read its state over HTTP before the very first
+   * open (or while the socket was down) reads it again here. Returns the unsubscribe.
+   */
+  onOpen(listener: () => void): () => void {
+    this.openListeners.add(listener);
+    return () => {
+      this.openListeners.delete(listener);
+    };
   }
 
   /**

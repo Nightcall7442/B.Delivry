@@ -263,6 +263,7 @@ export function CheckoutScreen({
     if (!user || !store || !address || items.length === 0) {
       // Nothing to quote: an earlier refusal must not outlive the basket it was about.
       setQuote(null);
+      setStallQuotes([]);
       setError(null);
       setOtherCity(false);
       setQuoting(false);
@@ -278,20 +279,20 @@ export function CheckoutScreen({
               stores: groupStores,
               ...(slot ? { scheduledFor: slot } : {}),
             })
-            .then((quotes) => {
-              if (alive) setStallQuotes(quotes);
-              return combineQuotes(quotes);
+            .then((quotes) => ({ combined: combineQuotes(quotes), parts: quotes }))
+        : api()
+            .orders.quote({
+              storeId: store.id,
+              point: address.point,
+              items,
+              ...(slot ? { scheduledFor: slot } : {}),
             })
-        : api().orders.quote({
-            storeId: store.id,
-            point: address.point,
-            items,
-            ...(slot ? { scheduledFor: slot } : {}),
-          });
+            .then((single) => ({ combined: single, parts: [single] }));
     request
       .then((result) => {
         if (!alive) return;
-        setQuote(result);
+        setQuote(result.combined);
+        setStallQuotes(result.parts);
         setError(null);
         setOtherCity(false);
       })
@@ -299,6 +300,7 @@ export function CheckoutScreen({
         if (!alive) return;
         // A refused re-quote must not leave the last deliverable quote enabling the button.
         setQuote(null);
+        setStallQuotes([]);
         setError(describeOrderError(e, locale));
         setOtherCity(isOtherCityRefusal(e));
       })

@@ -35,6 +35,7 @@ import {
 import { createMapProvider } from '../integrations/maps/index.js';
 import { createStorageProvider, type StorageProvider } from '../integrations/storage/index.js';
 import { STORAGE_FOLDER } from '../config/storage.config.js';
+import { isLostRace } from '../common/errors/index.js';
 import { isOwnUpload } from '../integrations/storage/public-url.js';
 import { buildJobHandlers } from '../jobs/index.js';
 import { reportJobFailure } from '../jobs/report-failure.js';
@@ -93,6 +94,7 @@ import {
   AutomationController,
   AutomationRepository,
   AutomationService,
+  UNANSWERED_REASON,
 } from '../modules/automation/index.js';
 import { RegularsController, RegularsService } from '../modules/regulars/index.js';
 import {
@@ -403,6 +405,16 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     queue,
     realtime,
     legacyAutoConfirm: (tenantId) => admin.autoConfirm(tenantId),
+    // Wired late: the orders module is built on this one.
+    cancelUnanswered: async (orderId) => {
+      try {
+        await orders.cancelBySystem(orderId, UNANSWERED_REASON);
+        return true;
+      } catch (error) {
+        if (isLostRace(error)) return false;
+        throw error;
+      }
+    },
   });
   const orders: OrdersService = new OrdersService({
     ...deps,

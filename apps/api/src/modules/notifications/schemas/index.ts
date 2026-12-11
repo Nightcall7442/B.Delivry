@@ -28,6 +28,10 @@ export const pushTokenSchema = z.object({
   deviceId: z.string().trim().max(128).optional(),
 });
 
+/** Signing out of a shared phone: the token is enough, it is unique to the device. */
+export const pushTokenRemovalSchema = pushTokenSchema.pick({ token: true });
+
 export type NotificationListQuery = z.infer<typeof notificationListQuerySchema>;
 export type PreferencesInput = z.infer<typeof preferencesSchema>;
 export type PushTokenInput = z.infer<typeof pushTokenSchema>;
+export type PushTokenRemovalInput = z.infer<typeof pushTokenRemovalSchema>;

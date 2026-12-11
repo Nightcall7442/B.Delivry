@@ -9,7 +9,7 @@
  */
 import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
-import { ForbiddenError } from '../../src/common/errors/index.js';
+import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { StoresService, reportWindow } from '../../src/modules/stores/service/stores.service.js';
@@ -63,6 +63,12 @@ function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {})
         return store;
       },
       async update(_id: string, data: Record<string, unknown>) {
+        updates.push(data);
+        return { ...store, ...data };
+      },
+      async updateWhileIn(_id: string, status: string, data: Record<string, unknown>) {
+        // The stall as the write sees it: `movedTo` stands for a change made meanwhile.
+        if ((extra['movedTo'] ?? store.status) !== status) return null;
         updates.push(data);
         return { ...store, ...data };
       },
@@ -191,6 +197,14 @@ describe('editing a stall', () => {
     const reopening = service('CLOSED');
     await runWithContext(asOperator, () => reopening.svc.update('st1', { status: 'ACTIVE' }));
     expect(reopening.updates[0]).toMatchObject({ status: 'ACTIVE' });
+  });
+
+  it('does not let the desk’s reopening lift a suspension made meanwhile', async () => {
+    const raced = service('CLOSED', { movedTo: 'SUSPENDED' });
+    await expect(
+      runWithContext(asOperator, () => raced.svc.update('st1', { status: 'ACTIVE' })),
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect(raced.updates).toEqual([]);
   });
 
   it('is refused to the stall’s own vendor and to a customer, whatever they send', async () => {

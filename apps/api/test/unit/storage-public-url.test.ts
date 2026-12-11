@@ -24,12 +24,14 @@ const check = (url: string, config: StorageConfig) =>
   });
 
 describe('the platform’s own uploads', () => {
-  it('start where the providers write them: the public URL, the S3 endpoint, or /storage', () => {
+  it('start where the providers write them: the public URL, the bucket on S3, or /storage', () => {
     expect(uploadBase(storage({ publicUrl: 'https://cdn.bazar.uz/' }))).toBe(
       'https://cdn.bazar.uz',
     );
-    expect(uploadBase(storage({ endpoint: 'https://s3.example/' }))).toBe('https://s3.example');
-    expect(uploadBase(storage({}))).toBe('https://s3.auto.amazonaws.com');
+    expect(uploadBase(storage({ endpoint: 'https://s3.example/' }))).toBe(
+      'https://s3.example/bazar',
+    );
+    expect(uploadBase(storage({}))).toBe('https://s3.auto.amazonaws.com/bazar');
     expect(uploadBase(storage({ provider: 'local' }))).toBe('/storage');
   });
 
@@ -63,5 +65,11 @@ describe('the platform’s own uploads', () => {
     ]) {
       expect(check(url, cdn), url).toBe(false);
     }
+  });
+
+  it('on a shared S3 host, are this bucket’s only', () => {
+    const s3 = storage({ endpoint: 'https://s3.example' });
+    expect(check('https://s3.example/bazar/weighing/a.jpg', s3)).toBe(true);
+    expect(check('https://s3.example/someone-else/weighing/a.jpg', s3)).toBe(false);
   });
 });

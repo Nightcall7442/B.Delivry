@@ -26,7 +26,7 @@ export type JobHandler = (payload: never) => Promise<void>;
 
 /**
  * The full map of job name to handler. Used by the worker process to build
- * BullMQ workers, and by the inline queue so a Redis-less dev run still
+ * BullMQ workers, and by the in-memory queue so a Redis-less dev run still
  * exercises the same code.
  */
 export function buildJobHandlers(

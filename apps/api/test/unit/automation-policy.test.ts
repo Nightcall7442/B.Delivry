@@ -10,7 +10,10 @@ import {
   evaluateOrder,
   paymentReady,
 } from '../../src/modules/automation/index.js';
-import { orderConfirmPolicySchema } from '../../src/modules/automation/schemas/index.js';
+import {
+  orderConfirmPolicySchema,
+  updatePolicySchema,
+} from '../../src/modules/automation/schemas/index.js';
 import type { OrderFacts } from '../../src/modules/automation/domain/order-policy.js';
 import type { DecisionPair } from '../../src/modules/automation/domain/agreement.js';
 
@@ -115,6 +118,15 @@ describe('the stored policy', () => {
     expect(() => orderConfirmPolicySchema.parse({ mode: 'yolo' })).toThrow();
     expect(() => orderConfirmPolicySchema.parse({ reviewMinutes: 0 })).toThrow();
     expect(() => orderConfirmPolicySchema.parse({ methods: ['BITCOIN'] })).toThrow();
+  });
+
+  it('takes a change as sent: a rule left out of a request is not filled with its default', () => {
+    // Filled in, «switch to live» would quietly reset the limits and the fallback the desk set.
+    expect(updatePolicySchema.parse({ orderConfirm: { mode: 'live' } })).toEqual({
+      orderConfirm: { mode: 'live' },
+    });
+    expect(updatePolicySchema.parse({ sensors: {} })).toEqual({ sensors: {} });
+    expect(() => updatePolicySchema.parse({ orderConfirm: { reviewMinutes: 0 } })).toThrow();
   });
 });
 

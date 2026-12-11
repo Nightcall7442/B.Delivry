@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ORDER_LABEL, deskTime, when } from '@/features/labels';
 import { api } from '@/lib/api';
+import { coalesce } from '@/lib/coalesce';
 import { formatUzPhone } from '@bazar/utils/phone';
 
 type Filter = 'active' | 'attention' | 'all';
@@ -26,6 +27,8 @@ const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
 /** The search box asks the API once typing pauses, not on every key. */
 const SEARCH_DEBOUNCE_MS = 300;
+/** Socket events within this long of the first one cost one reload between them. */
+const EVENT_GATHER_MS = 500;
 
 /**
  * Every order matching `query`, page after page. The API sorts newest first, so one page of a long
@@ -116,8 +119,9 @@ export default function OrdersPage() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  // The socket, the poll, the filter and the search each start a load; only the newest may write,
-  // or a slow «Все» answer landing after a switch to «Активные» would fill the wrong board.
+  // The filter and the search start a load at once, and the socket and the poll start one when none
+  // is running; only the newest may write, or a slow «Все» answer landing after a switch to
+  // «Активные» would fill the wrong board.
   const latest = useRef(0);
 
   const load = useCallback(async () => {
@@ -172,17 +176,26 @@ export default function OrdersPage() {
     loadRef.current = load;
   }, [load]);
 
-  // The operator room carries every status change in the city; one event is
-  // one reload, which at this scale is cheaper than merging rows by hand.
+  // The operator room carries every status change in the city, and a change means a reload, which
+  // at this scale is cheaper than merging rows by hand. A busy city sends them faster than a whole
+  // board loads, so reloads never pile up: one at a time, one more queued behind it, and the
+  // socket's events gathered for a moment first.
   useEffect(() => {
     let cancelled = false;
-    const reload = () => void loadRef.current();
+    const reload = coalesce(() => loadRef.current());
+    let gathering: ReturnType<typeof setTimeout> | undefined;
+    const reloadSoon = () => {
+      gathering ??= setTimeout(() => {
+        gathering = undefined;
+        reload();
+      }, EVENT_GATHER_MS);
+    };
     const realtime = api().realtime;
     const off = realtime.on(WS_EVENT.OPERATOR_ORDER_UPSERT, (event) => {
       if (event.status !== 'PENDING') {
         setOverdue(({ [event.orderId]: _gone, ...rest }) => rest);
       }
-      reload();
+      reloadSoon();
     });
     const offOverdue = realtime.on(WS_EVENT.OPERATOR_ATTENTION, (event) => {
       if (event.kind === 'order.overdue') {
@@ -215,6 +228,7 @@ export default function OrdersPage() {
       offOverdue();
       offReconnect();
       clearInterval(timer);
+      clearTimeout(gathering);
     };
   }, []);
 

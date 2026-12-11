@@ -89,28 +89,3 @@ export class BullQueue implements JobQueue {
     this.queues.clear();
   }
 }
-
-/** Runs jobs inline. Lets tests and a Redis-less dev run exercise job code. */
-export class InlineQueue implements JobQueue {
-  constructor(
-    private readonly handlers: Map<string, (payload: unknown) => Promise<void>>,
-    private readonly logger: Logger,
-  ) {}
-
-  async enqueue<T>(queueName: string, name: string, payload: T): Promise<void> {
-    const handler = this.handlers.get(name);
-    if (handler === undefined) {
-      this.logger.warn({ queue: queueName, name }, 'no inline handler for job');
-      return;
-    }
-    await handler(payload);
-  }
-
-  async schedule(): Promise<void> {
-    // Cron makes no sense inline; schedulers are a no-op here.
-  }
-
-  async close(): Promise<void> {
-    // Nothing to close.
-  }
-}

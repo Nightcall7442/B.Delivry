@@ -43,6 +43,8 @@ import {
 } from '@bazar/mobile';
 import { formatUzPhone } from '@bazar/utils/phone';
 
+import { useSignOut } from '@/services/push.service';
+
 type IconComponent = ComponentType<{ size?: number; color?: string; strokeWidth?: number }>;
 interface Item {
   key: MessageKey;
@@ -71,7 +73,8 @@ const MORE: Item[] = [
 export function ProfileScreen() {
   const router = useRouter();
   const { locale, t, setLocale } = useLocale();
-  const { user, ready, signOut } = useAuth();
+  const { user, ready } = useAuth();
+  const signOut = useSignOut();
   const [balance, setBalance] = useState<number | null>(null);
   useEffect(() => {
     if (!user) return setBalance(null);

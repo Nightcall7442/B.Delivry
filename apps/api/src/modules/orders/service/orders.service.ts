@@ -11,13 +11,11 @@ import {
   ORDER_STATUS,
   type OrderStatus,
   PAYMENT_METHOD,
-  PAYMENT_STATUS,
   PERMISSION,
   type PaymentMethod,
   type PaymentStatus,
   SAME_BAZAAR_METERS,
   OVERRUN_PERCENT_DEFAULT,
-  SUBSTITUTION_ANSWER,
   SUBSTITUTION_POLICY,
   VEHICLE_AVG_SPEED_KMH,
   STORE_TYPE,
@@ -67,7 +65,6 @@ import {
   isBuyableQuantity,
   WEIGHING_STATUSES,
 } from '../domain/order-weighing.js';
-import { effectiveAnswer } from '../domain/substitution.js';
 import type { OrdersRepository, OrderWithRelations } from '../repository/orders.repository.js';
 import type {
   ActualQuantity,
@@ -773,6 +770,8 @@ export class OrdersService extends BaseService {
    * It changes what the customer owes, so it is the courier carrying this order, at the stall, on
    * lines of this order, with numbers a scale or a count could show — and something must be left
    * to deliver: an empty bag is a failed order (`POST /delivery/:id/fail`), not a repriced one.
+   * Lines the customer (or the clock) took out are written off with any report, even an empty one:
+   * that is how pickup makes sure none of them leaves the stall on the bill.
    */
   async reprice(orderId: string, actuals: ActualQuantity[]): Promise<OrderWithRelations> {
     const carried = await this.getOrThrow(orderId);
@@ -794,6 +793,8 @@ export class OrdersService extends BaseService {
     if (new Set(actuals.map((actual) => actual.orderItemId)).size !== actuals.length) {
       throw new ConflictError('Each item may be weighed once');
     }
+    // The report's own mistakes. The rest — the customer's answers, the money, the limit, something
+    // left to deliver — is the order's state, checked on the row the write locks (the repository).
     for (const actual of actuals) {
       const item = lines.get(actual.orderItemId);
       if (item === undefined) throw new ConflictError('Only items of this order can be repriced');
@@ -803,28 +804,6 @@ export class OrdersService extends BaseService {
       if (actual.photoUrl !== undefined && !this.isWeighingPhoto(actual.photoUrl)) {
         throw new ConflictError('The scale photo must be one uploaded through the app');
       }
-    }
-    // The customer's answer binds: a line they (or the clock) took out is not bought after all. A
-    // question still open says nothing yet — the courier may report what the counter has.
-    const now = new Date();
-    for (const actual of actuals) {
-      const ask = order.substitutionAsks.find((entry) => entry.orderItemId === actual.orderItemId);
-      if (
-        ask !== undefined &&
-        actual.actualQuantity > 0 &&
-        effectiveAnswer(ask, now) === SUBSTITUTION_ANSWER.REMOVE
-      ) {
-        throw new ConflictError(
-          'The customer asked to leave this line out',
-          ERROR_CODE.LINE_REMOVED,
-        );
-      }
-    }
-    // What each line ends up as: this report, else an earlier one, else what was ordered.
-    const bought = (item: (typeof order.items)[number]) =>
-      actuals.find((actual) => actual.orderItemId === item.id)?.actualQuantity ?? boughtSoFar(item);
-    if (order.items.every((item) => bought(item) === 0)) {
-      throw new ConflictError('Nothing is left to deliver: fail the order instead');
     }
     // Newly not there, or counted goods newly short — what the customer has not been told yet; a
     // lighter weighing is the scale, not a shortage.
@@ -859,17 +838,10 @@ export class OrdersService extends BaseService {
         : [{ productId: item.productId, url: actual.photoUrl }];
     });
 
-    // Paid already: what goes back cannot be taken again, so from here the bill only goes down — a
-    // line found after all, or a heavier weighing, is not handed over for money that is not there.
-    // That, and the customer's own limit, are checked inside the write (see the repository).
-    const onlyDown =
-      order.paymentStatus === PAYMENT_STATUS.CAPTURED ||
-      order.paymentStatus === PAYMENT_STATUS.PARTIALLY_REFUNDED;
     const { previousTotal, total } = await runInTransaction(this.prisma, (tx) =>
       this.repository.applyActualQuantities(orderId, actuals, tx, {
         courierId: order.courierId as string,
         statuses: WEIGHING_STATUSES,
-        onlyDown,
       }),
     ).catch((error: unknown) => {
       if (error instanceof AppError && error.code === ERROR_CODE.BILL_LIMIT) {
@@ -877,6 +849,8 @@ export class OrdersService extends BaseService {
       }
       throw error;
     });
+    // An empty report only writes off what the customer took out: news only if that moved the bill.
+    if (actuals.length === 0 && total === previousTotal) return this.getOrThrow(orderId);
 
     await this.publish(
       createEvent(ORDER_EVENT.REPRICED, {

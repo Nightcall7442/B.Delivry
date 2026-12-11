@@ -71,12 +71,16 @@ export const substitutionsPolicySchema = z.object({
   unanswered: z.enum(values(SUBSTITUTION_ANSWER)).default(Q.unanswered),
 });
 
-/** Any part may come alone: what is not sent is kept as it is. */
+/**
+ * Any part may come alone, and any rule within a part: what is not sent is kept as it is. The parts
+ * are partial here — their defaults are for reading a stored row, and filling a request with them
+ * would reset every rule the editor did not send.
+ */
 export const updatePolicySchema = z
   .object({
-    orderConfirm: orderConfirmPolicySchema.optional(),
-    sensors: sensorsPolicySchema.optional(),
-    substitutions: substitutionsPolicySchema.optional(),
+    orderConfirm: orderConfirmPolicySchema.partial().optional(),
+    sensors: sensorsPolicySchema.partial().optional(),
+    substitutions: substitutionsPolicySchema.partial().optional(),
     /**
      * The version the editor was looking at. Sent, a save over anyone else's newer one is refused
      * instead of quietly undoing it (a mode switched off in an incident must stay off).

@@ -190,13 +190,18 @@ const weekForm = (schedule: readonly StoreScheduleDto[]): DayForm[] =>
       : { weekday, opens: '08:00', closes: '20:00', closed: true };
   });
 
-/** A sum in soum as typed («50 000», «12500,5») → tiyin; empty — the tariff's own. */
+/**
+ * A sum in soum as typed («50 000», «12500,5») → tiyin; empty — the tariff's own. Zero is a rule
+ * of its own (no minimum, delivery free from the first soum) and the API keeps it, so it is taken
+ * here too, though a price would refuse it.
+ */
 function parseSum(text: string): InputResult<number | null> {
   if (text.trim() === '') return { ok: true, value: null };
+  if (/^\s*0+([.,]0*)?\s*$/.test(text)) return { ok: true, value: 0 };
   const parsed = parsePriceInput(text);
   if (parsed.ok) return parsed;
   if (parsed.error.startsWith('Слишком')) return { ok: false, error: 'Слишком большая сумма' };
-  return { ok: false, error: 'Сумма больше нуля, например 50 000 — или пусто: по тарифу' };
+  return { ok: false, error: 'Сумма числом, например 50 000 или 0, — или пусто: по тарифу' };
 }
 
 const CHAIN_SLUG = /^[a-z0-9-]{2,40}$/;
@@ -252,8 +257,11 @@ function Shop({
   };
 
   const save = async () => {
-    const min = parseSum(minOrder);
-    const free = parseSum(freeFrom);
+    // The money rules are read only from those who may change them: for anyone else the fields
+    // are not on the form, and whatever the store holds must not keep the hours from saving.
+    const keep = (value: number | null): InputResult<number | null> => ({ ok: true, value });
+    const min = canPricing ? parseSum(minOrder) : keep(store.minOrder);
+    const free = canPricing ? parseSum(freeFrom) : keep(store.freeDeliveryThreshold);
     const slug = chain.trim() || null;
     const found: typeof errors = {
       ...(min.ok ? {} : { minOrder: min.error }),
@@ -551,7 +559,10 @@ function ImportCsv({
   );
 }
 
-/** Paid placement: a week on top of the home list, paid like Plus — Payme/Click or the wallet. */
+/**
+ * Paid placement: a week on top of the home list, paid like Plus through Payme or Click. Not from
+ * the wallet: a balance is spent only by its owner, and the desk is never the vendor.
+ */
 function Promotion({
   store,
   onChange,
@@ -563,23 +574,12 @@ function Promotion({
 }) {
   const [busy, setBusy] = useState(false);
   const live = store.promotedUntil !== null && Date.parse(store.promotedUntil) > Date.now();
-  const buy = async (method: 'BALANCE' | 'ONLINE', provider?: 'payme' | 'click') => {
-    // The wallet is the vendor's money, charged by the desk on their behalf: name the sum and whose
-    // money it is before it moves. A provider checkout asks the payer itself.
-    if (
-      method === 'BALANCE' &&
-      !window.confirm(
-        `Списать ${formatMoney(PROMOTION.PRICE_MINOR)} с баланса продавца этой точки за ${PROMOTION.DAYS} дней рекламы? ` +
-          'Платит кошелёк продавца, не платформа.',
-      )
-    ) {
-      return;
-    }
+  const buy = async (provider: 'payme' | 'click') => {
     setBusy(true);
     try {
       const payment = await api().payments.promote(store.id, {
-        method,
-        ...(provider ? { provider } : {}),
+        method: 'ONLINE',
+        provider,
         returnUrl: window.location.href,
       });
       if (payment.confirmationUrl) window.location.href = payment.confirmationUrl;
@@ -606,17 +606,9 @@ function Promotion({
       </div>
       <button
         type="button"
-        className="btn-secondary"
-        disabled={busy}
-        onClick={() => void buy('BALANCE')}
-      >
-        С баланса
-      </button>
-      <button
-        type="button"
         className="btn-primary"
         disabled={busy}
-        onClick={() => void buy('ONLINE', 'payme')}
+        onClick={() => void buy('payme')}
       >
         Payme
       </button>
@@ -624,7 +616,7 @@ function Promotion({
         type="button"
         className="btn-primary"
         disabled={busy}
-        onClick={() => void buy('ONLINE', 'click')}
+        onClick={() => void buy('click')}
       >
         Click
       </button>

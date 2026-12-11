@@ -2,11 +2,12 @@
  * The autopilot's ears:
  *   the money for a waiting order arrived → decide it again (it may confirm itself now)
  *   the desk confirmed or declined a waiting order → set its call beside the machine's
+ *   an order the autopilot confirmed itself was delivered, or cancelled by the desk → how it was
  * The first look, at placement, happens inside order creation, so the customer's own response
  * already carries a confirmed order.
  */
 import { HUMAN_VERDICT, ORDER_STATUS, PAYMENT_STATUS, type PaymentStatus } from '@bazar/constants';
-import { ConflictError, InvalidStateTransitionError } from '../../common/errors/domain.errors.js';
+import { isLostRace } from '../../common/errors/index.js';
 import { systemContext } from '../../common/types/request-context.js';
 import { runWithContext } from '../../common/tenant/tenant-context.js';
 import type { Logger } from '../../infrastructure/logger/index.js';
@@ -37,7 +38,7 @@ export function registerAutomationHandlers(events: EventBus, deps: AutomationHan
           } catch (error) {
             // A person (or a second payment event) got there first: the order moved on, which is
             // what the autopilot wanted anyway.
-            if (error instanceof ConflictError || error instanceof InvalidStateTransitionError) {
+            if (isLostRace(error)) {
               deps.logger.info({ orderId }, 'autopilot confirm lost the race; order already moved');
               return;
             }
@@ -50,19 +51,22 @@ export function registerAutomationHandlers(events: EventBus, deps: AutomationHan
   events.on(PAYMENT_EVENT.CAPTURED, onPaid(PAYMENT_STATUS.CAPTURED));
 
   // A waiting order confirmed or cancelled: the desk's call is set beside the machine's, from any
-  // path that moved it (buttons, the status override). Later moves answer a different question.
+  // path that moved it (buttons, the status override). Later, an order the autopilot confirmed
+  // itself is judged by how it ended: delivered, or cancelled by the desk.
   events.on(ORDER_EVENT.STATUS_CHANGED, async (event) => {
     const { orderId, from, to, actorId } = event.payload;
-    if (from !== ORDER_STATUS.PENDING) return;
+    const waiting = from === ORDER_STATUS.PENDING;
     const verdict =
-      to === ORDER_STATUS.CONFIRMED
-        ? HUMAN_VERDICT.CONFIRM
-        : to === ORDER_STATUS.CANCELLED
-          ? HUMAN_VERDICT.CANCEL
+      to === ORDER_STATUS.CANCELLED
+        ? HUMAN_VERDICT.CANCEL
+        : to === (waiting ? ORDER_STATUS.CONFIRMED : ORDER_STATUS.DELIVERED)
+          ? HUMAN_VERDICT.CONFIRM
           : null;
     if (verdict === null) return;
     await runWithContext(systemContext(event.tenantId, `human:${event.id}`, 'uz'), () =>
-      deps.automation.recordMove(orderId, verdict, actorId),
+      waiting
+        ? deps.automation.recordMove(orderId, verdict, actorId)
+        : deps.automation.recordOutcome(orderId, verdict, actorId),
     );
   });
 }
