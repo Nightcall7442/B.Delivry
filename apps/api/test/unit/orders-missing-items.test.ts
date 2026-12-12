@@ -205,6 +205,7 @@ const repriced = (
     total: 85_000_00,
     currency: 'UZS',
     missing: missing.map((line) => ({ productId: null, ...line })),
+    replaced: [],
     photos: [],
   },
 });

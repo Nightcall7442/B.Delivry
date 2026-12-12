@@ -18,9 +18,18 @@ export function lateMinutes(order: Timed): number {
   );
 }
 
-/** The late promise kicked in: the delivery fee went back to the balance. */
-export const lateRefundDue = (order: Timed): boolean =>
-  lateMinutes(order) > GUARANTEE.LATE_TOLERANCE_MINUTES;
+/** What the late promise pays back: the delivery fee, in minor units. */
+interface Charged {
+  totals: { deliveryFee: { amount: number } };
+}
+
+/**
+ * The late promise kicked in: the delivery fee went back to the balance. A free delivery (Plus,
+ * a free-delivery coupon, a big basket) has nothing to give back, and the API refunds nothing —
+ * the screen must not promise a refund that never comes.
+ */
+export const lateRefundDue = (order: Timed & Charged): boolean =>
+  order.totals.deliveryFee.amount > 0 && lateMinutes(order) > GUARANTEE.LATE_TOLERANCE_MINUTES;
 
 /** Freshness complaints are accepted this long after the door. */
 export function freshnessDeadline(order: Timed): Date | null {

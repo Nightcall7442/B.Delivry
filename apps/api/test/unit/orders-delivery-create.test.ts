@@ -33,7 +33,11 @@ const input = {
   items: [{ productId: 'p1', quantity: 1 }],
 };
 
-function service(customer: { blockedAt: Date | null } | null) {
+function service(
+  customer: { blockedAt: Date | null } | null,
+  /** The order being repeated, over the default one. */
+  previous: Record<string, unknown> = {},
+) {
   const lookups: Record<string, unknown>[] = [];
   const touched: string[] = [];
   const stall = (lat: number) => ({ type: STORE_TYPE.BAZAAR_STALL, lat, lng: 60.6 });
@@ -58,6 +62,7 @@ function service(customer: { blockedAt: Date | null } | null) {
           paymentMethod: PAYMENT_METHOD.CASH,
           store: { vendorId: 'vendor-stall' },
           items: [],
+          ...previous,
         };
       },
       async create() {
@@ -206,6 +211,25 @@ describe('repeating an order', () => {
       REACHED_THE_STORE,
     );
     expect(touched).toContain('defaultFor:cust-1');
+  });
+
+  it('keeps the bill-limit choice of the order, and the default for an order from before it', async () => {
+    const placed = async (previous: Record<string, unknown>) => {
+      const { svc } = service({ blockedAt: null }, previous);
+      const inputs: Record<string, unknown>[] = [];
+      (svc as unknown as { create: (input: Record<string, unknown>) => Promise<never> }).create =
+        async (input) => {
+          inputs.push(input);
+          throw REACHED_THE_STORE;
+        };
+      await expect(runWithContext(asCustomer, () => svc.repeat('o1'))).rejects.toBe(
+        REACHED_THE_STORE,
+      );
+      return inputs[0];
+    };
+    // «Не дороже» stays «Не дороже», not the +10% default.
+    expect(await placed({ overrunPercent: 0 })).toMatchObject({ overrunPercent: 0 });
+    expect(await placed({ overrunPercent: null })).not.toHaveProperty('overrunPercent');
   });
 });
 

@@ -1,15 +1,16 @@
 /**
  * The desk's autopilot for new orders.
  *
- * Every order is decided twice at most — when it is placed, and again when its money arrives — by
- * the pure rules in `domain/order-policy`. The decision is written down with its reasons. What
- * happens next depends on the tenant's mode:
+ * Every order is decided once, when it is placed, by the pure rules in `domain/order-policy`. No
+ * method waits for its money first: all of them are collected after the order is confirmed. The
+ * decision is written down with its reasons. What happens next depends on the tenant's mode:
  *   off    — nothing is written; the old cash switch still confirms cash orders;
  *   shadow — a person still confirms; their call is set beside the machine's (`recordHuman`), and
  *            the agreement is what tells the desk when the rules can be trusted;
  *   live   — a «confirm» verdict confirms the order; the rest go to a person, reasons attached.
  * An order that is a person's to answer gets a deadline (shadow and live; off neither decides nor
- * watches); when it passes, the policy's fallback runs.
+ * watches) — for a later slot, not before the slot is near; when it passes, the policy's fallback
+ * runs, in shadow as in live.
  */
 import {
   AUTOMATION,
@@ -24,7 +25,6 @@ import {
   SUBSTITUTION_ANSWERED_BY,
   type HumanVerdict,
   type PaymentMethod,
-  type PaymentStatus,
 } from '@bazar/constants';
 import {
   WS_EVENT,
@@ -50,7 +50,7 @@ import {
 import { JOB, JOB_QUEUE, type OrderReviewDeadlineJob } from '../../../jobs/queues.js';
 import { room } from '../../../websocket/rooms.js';
 import { agreementStats, type DecisionPair } from '../domain/agreement.js';
-import { evaluateOrder, paymentReady } from '../domain/order-policy.js';
+import { evaluateOrder } from '../domain/order-policy.js';
 import { readReasons, tally } from '../domain/stored.js';
 import type {
   AutomationRepository,
@@ -220,30 +220,27 @@ export class AutomationService extends BaseService {
   // ------------------------------------------------------------------ deciding
 
   /**
-   * Decides a waiting order and reports whether to confirm it now. Called when the order is placed
-   * and again when its money arrives — then with the payment event's status, which is newer than the
-   * order row (both react to the same event). Anything but a waiting order is left alone. Never throws for
-   * want of a decision: a broken rule must not cost a customer their order, so a failure is logged
-   * and the order goes to a person, as it would have before there was an autopilot.
+   * Decides a waiting order and reports whether to confirm it now. Called when the order is placed;
+   * anything but a waiting order is left alone. Never throws for want of a decision: a broken rule
+   * must not cost a customer their order, so a failure is logged and the order goes to a person, as
+   * it would have before there was an autopilot.
    */
-  async decideOrder(orderId: string, paymentStatus?: PaymentStatus): Promise<boolean> {
+  async decideOrder(orderId: string): Promise<boolean> {
     try {
-      return await this.decide(orderId, paymentStatus);
+      return await this.decide(orderId);
     } catch (error) {
       this.logger.error({ err: error, orderId }, 'automation could not decide; left to the desk');
       return false;
     }
   }
 
-  private async decide(orderId: string, paymentStatus?: PaymentStatus): Promise<boolean> {
+  private async decide(orderId: string): Promise<boolean> {
     const order = await this.repository.order(orderId);
     if (order === null || order.status !== ORDER_STATUS.PENDING) return false;
-    const paid = paymentStatus ?? (order.paymentStatus as PaymentStatus);
 
     const now = this.now();
     const { orderConfirm: policy, version } = await this.policy();
     const method = order.paymentMethod as PaymentMethod;
-    const ready = paymentReady(method, paid);
     const legacy =
       method === PAYMENT_METHOD.CASH && (await this.legacyAutoConfirm(this.tenantId()));
 
@@ -256,7 +253,6 @@ export class AutomationService extends BaseService {
         total: order.total,
         itemCount: order.itemCount,
         paymentMethod: method,
-        paymentStatus: paid,
         deliveredOrders: record.delivered,
         recentProblems: record.problems,
         grouped: order.groupId !== null,
@@ -280,7 +276,7 @@ export class AutomationService extends BaseService {
       policy.mode === AUTOMATION_MODE.LIVE ? verdict === DECISION_VERDICT.CONFIRM : legacy;
     // A confirm the caller is about to make can still fail; the timer (not logged as the desk's
     // turn) is the net that brings such an order to a person. It does nothing once confirmed.
-    if (ready) await this.startClock(order, policy, now, !confirmNow);
+    await this.startClock(order, policy, now, !confirmNow);
     return confirmNow;
   }
 
@@ -295,10 +291,7 @@ export class AutomationService extends BaseService {
     now: Date,
     logged: boolean,
   ): Promise<void> {
-    const dueAt =
-      policy.reviewMinutes === null
-        ? null
-        : new Date(now.getTime() + policy.reviewMinutes * 60_000);
+    const dueAt = reviewDueAt(order, policy, now);
     if (!logged && dueAt === null) return;
     await this.repository.startClock(order.id, logged ? now : null, dueAt);
     if (dueAt === null) return;
@@ -312,7 +305,7 @@ export class AutomationService extends BaseService {
         JOB.ORDER_REVIEW_DEADLINE,
         payload,
         {
-          // One clock per order: the second look at a paid order does not start another.
+          // One clock per order: a second look (a retried placement) does not start another.
           jobId: `review-deadline:${order.id}`,
           delayMs: dueAt.getTime() - now.getTime(),
         },
@@ -381,7 +374,9 @@ export class AutomationService extends BaseService {
 
   /**
    * An order the autopilot confirmed by itself, later on: delivered (it was right), or cancelled by
-   * the desk (a false confirm — the number live mode is judged by). Nothing for other orders.
+   * the desk or failed on the courier's report (a false confirm — the number live mode is judged
+   * by). A customer's own cancel is them changing their mind, not the machine's mistake; the
+   * platform's own move (no actor) is not counted either. Nothing for other orders.
    */
   async recordOutcome(
     orderId: string,
@@ -474,6 +469,24 @@ export class AutomationService extends BaseService {
 }
 
 const iso = (date: Date | null): string | null => (date === null ? null : date.toISOString());
+
+/**
+ * By when a person must answer: the review minutes from now — but an order for a later slot has
+ * until shortly before its window, so tomorrow morning's order placed at night is not escalated or
+ * cancelled at night. Null: the tenant set no deadline.
+ */
+export function reviewDueAt(
+  order: Pick<OrderSnapshot, 'scheduledFor'>,
+  policy: Pick<OrderConfirmPolicy, 'reviewMinutes'>,
+  now: Date,
+): Date | null {
+  if (policy.reviewMinutes === null) return null;
+  const soon = now.getTime() + policy.reviewMinutes * 60_000;
+  if (order.scheduledFor === null) return new Date(soon);
+  const beforeSlot =
+    order.scheduledFor.getTime() - AUTOMATION.SCHEDULED_REVIEW_LEAD_MINUTES * 60_000;
+  return new Date(Math.max(soon, beforeSlot));
+}
 
 /** The rules that were sent: a missing key is "keep", an explicit null is "no limit". */
 const defined = <T extends object>(part: T | undefined): Partial<T> =>

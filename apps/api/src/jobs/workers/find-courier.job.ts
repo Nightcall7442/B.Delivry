@@ -13,8 +13,11 @@ import { courierSearchDuration } from '../../infrastructure/telemetry/metrics.js
  * re-enqueues itself with a wider radius rather than looping in place: a
  * worker holding a connection for ten minutes is a worker doing nothing.
  *
- * Gives up once the radius passes the maximum, and hands the order to an
- * operator through the search-exhausted event.
+ * At the widest radius it keeps going round — a courier coming online or
+ * finishing a trip is new in reach — until the search window
+ * (COURIER_SEARCH_TTL_SECONDS) is over, and only then hands the order to an
+ * operator through the search-exhausted event. Giving up the moment the radius
+ * ran out ended the search a couple of minutes in, with offers still open.
  */
 export function findCourierJob(container: Container) {
   return async (payload: FindCourierJob): Promise<void> => {
@@ -43,6 +46,12 @@ export function findCourierJob(container: Container) {
       // Idempotent: the first attempt opens the delivery, retries reuse it.
       await delivery.createForOrder(payload.orderId);
 
+      const startedAt = payload.startedAt ?? Date.now();
+      if (Date.now() - startedAt >= DELIVERY_TIMEOUTS.COURIER_SEARCH_TTL_SECONDS * 1000) {
+        await delivery.exhausted(payload.orderId, payload.attempt, payload.radiusMeters);
+        return;
+      }
+
       const started = Date.now();
       const offered = await delivery.runSearch(payload.orderId, payload.radiusMeters);
 
@@ -54,19 +63,16 @@ export function findCourierJob(container: Container) {
         'courier search round',
       );
 
-      const nextRadius = delivery.nextRadius(payload.radiusMeters);
-
-      if (nextRadius === null) {
-        await delivery.exhausted(payload.orderId, payload.attempt, payload.radiusMeters);
-        return;
-      }
+      // Past the widest radius it stays there: the window, not the map, ends the search.
+      const wider = delivery.nextRadius(payload.radiusMeters) ?? payload.radiusMeters;
 
       // Retry after the offers expire, so the next round does not compete with
       // couriers still looking at the current one.
       const next: FindCourierJob = {
         ...payload,
-        radiusMeters: offered.length > 0 ? payload.radiusMeters : nextRadius,
+        radiusMeters: offered.length > 0 ? payload.radiusMeters : wider,
         attempt: payload.attempt + 1,
+        startedAt,
       };
 
       await queue.enqueue(QUEUE.DELIVERY, JOB.FIND_COURIER, next, {

@@ -60,6 +60,8 @@ export const ERROR_CODE = {
   POLICY_NOT_CALL: 'POLICY_NOT_CALL',
   /** A substitution question already has its answer: a different one does not replace it. */
   ASK_SETTLED: 'ASK_SETTLED',
+  /** A substitution question is still waiting for the customer: the bag does not leave before it. */
+  ASK_OPEN: 'ASK_OPEN',
   ORDERS_DISABLED: 'ORDERS_DISABLED',
   CART_EMPTY: 'CART_EMPTY',
 
@@ -75,6 +77,10 @@ export const ERROR_CODE = {
   OFFER_EXPIRED: 'OFFER_EXPIRED',
   COURIER_BUSY: 'COURIER_BUSY',
   INVALID_HANDOVER_CODE: 'INVALID_HANDOVER_CODE',
+  /** The courier's position at the handover is too far from the customer's door. */
+  TOO_FAR_FROM_DROPOFF: 'TOO_FAR_FROM_DROPOFF',
+  /** The goods have not left the stall: the trip goes through pickup before anything after it. */
+  NOT_PICKED_UP: 'NOT_PICKED_UP',
 
   // payments
   PAYMENT_FAILED: 'PAYMENT_FAILED',

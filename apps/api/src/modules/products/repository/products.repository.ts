@@ -273,21 +273,33 @@ export class ProductsRepository extends BaseRepository {
   }
 
   /**
-   * Off sale until `until`, if it is on sale now. A good already off is not touched — switched off by
-   * the desk, or hidden by an earlier report — so a later report never moves the time on.
+   * Off sale until `until`: `hidden` if it was on sale. A good already off on an earlier courier
+   * report is `extended` to the later time — a fresh report says the stall is still out, so the hours
+   * run from it, never shorter. A good the desk switched off by hand (no `hiddenUntil`) is not
+   * touched: the desk's word stands.
    */
-  async hideUntil(id: string, until: Date): Promise<boolean> {
-    const { count } = await this.prisma.product.updateMany({
+  async hideUntil(id: string, until: Date): Promise<'hidden' | 'extended' | null> {
+    const hidden = await this.prisma.product.updateMany({
       where: this.scoped({ id, available: true, deletedAt: null }),
       data: { available: false, hiddenUntil: until },
     });
-    return count > 0;
+    if (hidden.count > 0) return 'hidden';
+    const extended = await this.prisma.product.updateMany({
+      where: this.scoped({
+        id,
+        available: false,
+        deletedAt: null,
+        hiddenUntil: { not: null, lt: until },
+      }),
+      data: { hiddenUntil: until },
+    });
+    return extended.count > 0 ? 'extended' : null;
   }
 
   /**
    * Back on sale once its time is up — only if it is still off on that report: the desk may have
-   * switched it by hand since, which cleared `hiddenUntil`. A later report cannot move the time on:
-   * `hideUntil` only hides a good that is on sale, so a second report while it is off changes nothing.
+   * switched it by hand since, which cleared `hiddenUntil`. A later report only ever moves the time
+   * on (`hideUntil`), so the restore queued for an earlier time finds it not due and leaves it.
    */
   async restoreIfDue(id: string, now: Date): Promise<boolean> {
     const { count } = await this.prisma.product.updateMany({

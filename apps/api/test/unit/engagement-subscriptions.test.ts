@@ -75,6 +75,8 @@ function service(existing = 0) {
           storeId: 'store-1',
           addressId: 'a1',
           paymentMethod: 'CASH',
+          // «Не дороже» at checkout.
+          overrunPercent: 0,
           items: [{ productId: 'p1', name: { ru: 'Помидоры' }, unit: 'KG', quantity: 2 }],
         };
       },
@@ -110,6 +112,15 @@ describe('starting a subscription', () => {
       items: [{ productId: 'p1', name: { ru: 'Помидоры' }, unit: 'KG', quantity: 2 }],
     });
     expect(JSON.stringify(created[0]?.['items'])).not.toMatch(/price/i);
+  });
+
+  it('keeps the order’s bill-limit choice, unless the request names another', async () => {
+    const { svc, created } = service();
+    await runWithContext(asCustomer, () => svc.create({ orderId: 'o1', weekday: 6, hour: 8 }));
+    await runWithContext(asCustomer, () =>
+      svc.create({ orderId: 'o1', weekday: 3, hour: 8, overrunPercent: 20 }),
+    );
+    expect(created.map((row) => row['overrunPercent'])).toEqual([0, 20]);
   });
 
   it('is not made from somebody else’s order, and not by a caller with no customer profile', async () => {

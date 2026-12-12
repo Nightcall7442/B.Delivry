@@ -37,7 +37,7 @@ interface Ask {
   createdAt: Date;
 }
 
-function setup(order: Record<string, unknown> = {}) {
+function setup(order: Record<string, unknown> = {}, logger: object = silentLogger) {
   let clock = NOW;
   const asks = new Map<string, Ask>();
   const published: { name: string; payload: Record<string, unknown> }[] = [];
@@ -94,7 +94,7 @@ function setup(order: Record<string, unknown> = {}) {
     },
   };
   const service = new SubstitutionsService({
-    logger: silentLogger as never,
+    logger: logger as never,
     events: {
       async publish(event: { name: string; payload: Record<string, unknown> }) {
         published.push(event);
@@ -287,6 +287,39 @@ describe('the clock', () => {
     await expect(run(courier, () => service.settleDue(ask.id))).rejects.toBeInstanceOf(
       ForbiddenError,
     );
+  });
+
+  it('settles a question that outlived the counter quietly: written, not announced', async () => {
+    for (const [status, warned] of [
+      [ORDER_STATUS.IN_DELIVERY, true],
+      [ORDER_STATUS.CANCELLED, false],
+    ] as const) {
+      const warnings: Record<string, unknown>[] = [];
+      const { service, run, later, asks, published, theOrder } = setup(
+        {},
+        { ...silentLogger, warn: (fields: Record<string, unknown>) => warnings.push(fields) },
+      );
+      const ask = await run(courier, () => service.ask('o1', 'i1'));
+      const before = published.length;
+      (theOrder as { status: string }).status = status;
+      later(4);
+      expect(await run(platform, () => service.settleDue(ask.id))).toBe(true);
+      expect(asks.get(ask.id)).toMatchObject({ answer: 'REMOVE', answeredBy: 'timeout' });
+      expect(published).toHaveLength(before);
+      // An open order past the stall with a question unanswered is a person's to look at.
+      expect(warnings).toEqual(warned ? [expect.objectContaining({ askId: ask.id })] : []);
+    }
+  });
+
+  it('tells the courier carrying the order now, not the one who asked', async () => {
+    const { service, run, published, theOrder } = setup();
+    const ask = await run(courier, () => service.ask('o1', 'i1'));
+    (theOrder as { courierId: string }).courierId = 'courier-2';
+    await run(customer, () => service.answer('o1', ask.id, 'REPLACE'));
+    expect(published.at(-1)?.payload).toMatchObject({
+      courierId: 'courier-1',
+      currentCourierId: 'courier-2',
+    });
   });
 
   it('tells the courier again when the same answer is sent twice', async () => {

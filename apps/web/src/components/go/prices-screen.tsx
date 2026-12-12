@@ -18,25 +18,9 @@ const HEADING =
 const TONE = { up: 'text-danger', down: 'text-ink', flat: 'text-ink-muted' } as const;
 const ARROW = { up: '▲ ', down: '▼ ', flat: '' } as const;
 
-/** The day and time in Tashkent, the same on the server and in any browser. */
+/** The day and time in Tashkent, the same on the server and in any browser: `t` reads its clock. */
 function asOfParts(t: T, iso: string): { date: string; time: string } {
-  const at = new Date(iso);
-  const zone = { timeZone: 'Asia/Tashkent' } as const;
-  const [y, m, d] = new Intl.DateTimeFormat('en-CA', {
-    ...zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  })
-    .format(at)
-    .split('-')
-    .map(Number);
-  const time = new Intl.DateTimeFormat('ru-RU', {
-    ...zone,
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(at);
-  return { date: t.date(new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1)), time };
+  return { date: t.date(iso), time: t.time(iso) };
 }
 
 // A phone narrower than 420 px gives the row's words the room: the arrow and the percent beside

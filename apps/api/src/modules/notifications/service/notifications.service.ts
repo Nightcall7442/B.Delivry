@@ -148,10 +148,20 @@ const CATALOG: Catalog = {
     ru: { title: 'Платёж принят', body: 'Платёж {amount} {currency} принят.' },
     en: { title: 'Payment received', body: 'Payment of {amount} {currency} received.' },
   },
+  // Sent when a BALANCE order's wallet is short at pickup: the two ways left are named.
   [TEMPLATE.PAYMENT_FAILED]: {
-    uz: { title: 'To‘lov amalga oshmadi', body: 'To‘lov amalga oshmadi, boshqa usulni tanlang.' },
-    ru: { title: 'Платёж не прошёл', body: 'Платёж не прошёл, выберите другой способ оплаты.' },
-    en: { title: 'Payment failed', body: 'The payment failed. Please try another method.' },
+    uz: {
+      title: 'To‘lov amalga oshmadi',
+      body: '{orderNumber}: balansda pul yetmadi. Buyurtmada onlayn yoki kuryerga qabul qilishda to‘lang.',
+    },
+    ru: {
+      title: 'Платёж не прошёл',
+      body: 'Заказ {orderNumber}: на балансе не хватило денег. Оплатите онлайн в заказе или курьеру при получении.',
+    },
+    en: {
+      title: 'Payment failed',
+      body: 'Order {orderNumber}: the balance was not enough. Pay online in the order, or the courier on delivery.',
+    },
   },
   [TEMPLATE.PAYMENT_REFUNDED]: {
     uz: { title: 'Pul qaytarildi', body: '{amount} {currency} qaytarildi.' },

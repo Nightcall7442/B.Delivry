@@ -3,7 +3,6 @@
  * the rest, and when a rule has earned the right to act. Numbers and names only; the rules
  * themselves are evaluated in the API's automation module.
  */
-import { PAYMENT_METHOD, type PaymentMethod } from './payment-methods.js';
 
 /**
  * off — the machine neither decides nor watches (the old blunt switch still applies);
@@ -18,7 +17,12 @@ export const AUTOMATION_MODE = {
 } as const;
 export type AutomationMode = (typeof AUTOMATION_MODE)[keyof typeof AUTOMATION_MODE];
 
-/** confirm — no rule objects; review — a rule wants a person; wait — the customer has not paid yet. */
+/**
+ * confirm — no rule objects; review — a rule wants a person.
+ * wait — no longer decided: every method is paid after the order is confirmed, so nothing waits
+ * for money first. Kept because decisions written before that hold it (and the table's check
+ * allows it); the statistics and the desk still read those rows.
+ */
 export const DECISION_VERDICT = {
   CONFIRM: 'confirm',
   REVIEW: 'review',
@@ -38,6 +42,7 @@ export type HumanVerdict = (typeof HUMAN_VERDICT)[keyof typeof HUMAN_VERDICT];
  * statistics count them.
  */
 export const DECISION_REASON = {
+  /** No longer given (see `wait` above); old decisions still carry it. */
   AWAITING_PAYMENT: 'awaiting_payment',
   METHOD_NOT_ALLOWED: 'method_not_allowed',
   TOTAL_ABOVE_LIMIT: 'total_above_limit',
@@ -71,13 +76,13 @@ export const AUTOMATION = {
   /** Bounds the desk may set. */
   REVIEW_MINUTES_MAX: 120,
   STATS_DAYS_MAX: 90,
+  /**
+   * An order for a later slot need not be answered within the review minutes: the desk has until
+   * this long before its window opens — time enough to find a courier and buy at the bazaar. So a
+   * night order for the morning is not escalated, or cancelled by the fallback, in the night.
+   */
+  SCHEDULED_REVIEW_LEAD_MINUTES: 120,
 } as const;
-
-/** Paid at the door or on credit: nothing to wait for before the order can go. */
-export const PAY_LATER_METHODS: readonly PaymentMethod[] = [
-  PAYMENT_METHOD.CASH,
-  PAYMENT_METHOD.INVOICE,
-];
 
 /**
  * Who answered a «Покажите товар»: the desk (an operator uploaded it), the scale (a courier's photo
@@ -103,6 +108,10 @@ export const SENSORS = {
 export const OVERRUN_PERCENT_CHOICES = [0, 10, 20] as const;
 export type OverrunPercent = (typeof OVERRUN_PERCENT_CHOICES)[number];
 export const OVERRUN_PERCENT_DEFAULT: OverrunPercent = 10;
+
+/** A stored or sent number that is one of the choices (a column is a plain integer). */
+export const isOverrunPercent = (value: unknown): value is OverrunPercent =>
+  (OVERRUN_PERCENT_CHOICES as readonly unknown[]).includes(value);
 
 /** What the customer said about a good the stall did not have, when asked in the app. */
 export const SUBSTITUTION_ANSWER = {

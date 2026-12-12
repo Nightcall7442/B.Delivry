@@ -6,7 +6,7 @@
  */
 'use client';
 
-import { ORDER_STATUS, isTerminalOrderStatus } from '@bazar/constants';
+import { ORDER_STATUS, PAYMENT_METHOD, isTerminalOrderStatus } from '@bazar/constants';
 import {
   ONLINE_PROVIDERS,
   SLOT_HOURS,
@@ -345,7 +345,14 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
         {payDue === 'due' ? (
           <section className={`${s.receipt} ${s.sheet}`}>
             <p className={s.rcName}>
-              {t('order.payNow', { amount: t.money(order.totals.total.amount) })}
+              {t(
+                order.paymentMethod === PAYMENT_METHOD.BALANCE
+                  ? 'order.payBalanceShort'
+                  : 'order.payNow',
+                {
+                  amount: t.money(order.totals.total.amount),
+                },
+              )}
             </p>
             <div className={s.chips}>
               {ONLINE_PROVIDERS.map((option) => (

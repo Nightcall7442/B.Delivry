@@ -5,6 +5,8 @@ import {
   type SubstitutionAnswer,
   ORDER_STATUS,
   ORDER_STATUS_TRANSITIONS,
+  PAYMENT_METHOD,
+  dueAtDoor,
   isTerminalOrderStatus,
   type OrderStatus,
 } from '@bazar/constants';
@@ -52,20 +54,43 @@ import { api, apiErrorText } from '@/lib/api';
 /**
  * Moves the desk may make by hand; courier steps stay with the courier app. REFUNDED is not one of
  * them: setting the status moves no money, and a «Вернуть деньги» that only relabels the order would
- * tell the customer a refund happened when it did not. Refunds go through payments.
+ * tell the customer a refund happened when it did not. Refunds go through payments. Delivered is
+ * not a status either: it is the trip's handover, which books the courier's pay and the money taken
+ * at the door (`HANDED_OVER_FROM` below).
  */
-const MANUAL: readonly OrderStatus[] = [
-  ORDER_STATUS.CANCELLED,
-  ORDER_STATUS.FAILED,
-  ORDER_STATUS.DELIVERED,
-];
+const MANUAL: readonly OrderStatus[] = [ORDER_STATUS.CANCELLED, ORDER_STATUS.FAILED];
 
 /** What each manual move does, asked before it is made: none of them can be taken back here. */
 const MANUAL_CONFIRM: Partial<Record<OrderStatus, string>> = {
   CANCELLED: 'Отменить заказ? Покупатель увидит причину.',
   FAILED: 'Отметить заказ как не доставленный? Заказ закроется, покупатель увидит причину.',
-  DELIVERED: 'Отметить заказ доставленным? Заказ закроется, как будто курьер его вручил.',
 };
+
+/**
+ * Where the desk may mark the handover for its courier (the app died at the door): the goods have
+ * left the stall. Before that there is nothing to hand over yet.
+ */
+const HANDED_OVER_FROM: readonly OrderStatus[] = [
+  ORDER_STATUS.PICKED_UP,
+  ORDER_STATUS.IN_DELIVERY,
+  ORDER_STATUS.COURIER_ARRIVED,
+];
+
+/** Asked before the desk marks the handover: what the courier should have taken at the door. */
+function handoverQuestion(order: OrderDto): string {
+  const due = dueAtDoor({
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    total: order.totals.total.amount,
+  });
+  const money =
+    due === null
+      ? 'Получать у двери было нечего.'
+      : due.method === PAYMENT_METHOD.CARD
+        ? `Курьер получил ${formatMoney(due.amount, order.totals.total.currency)} картой.`
+        : `Курьер получил ${formatMoney(due.amount, order.totals.total.currency)} наличными — они запишутся на него.`;
+  return `Отметить заказ доставленным за курьера? ${money} Заказ закроется, курьеру начислится оплата.`;
+}
 
 /**
  * Why the courier was taken off: the API wants at least three letters, so a shorter note (or none)
@@ -479,6 +504,20 @@ export default function OrderPage() {
                   Подтвердить
                 </button>
               ) : null}
+              {/* The handover is the trip's: only with its courier on it, once the goods left. */}
+              {delivery?.courierId && HANDED_OVER_FROM.includes(order.status) ? (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    if (!window.confirm(handoverQuestion(order))) return;
+                    void run(() => api().delivery.completeByDesk(delivery.id));
+                  }}
+                >
+                  {ORDER_ACTION[ORDER_STATUS.DELIVERED] ?? 'Отметить доставленным'}
+                </button>
+              ) : null}
               {legal.length > 0 ? (
                 <>
                   <input
@@ -487,8 +526,7 @@ export default function OrderPage() {
                     value={reason}
                     onChange={(event) => setReason(event.target.value)}
                   />
-                  {legal.some((status) => status !== ORDER_STATUS.DELIVERED) &&
-                  reason.trim().length < 3 ? (
+                  {reason.trim().length < 3 ? (
                     <p className="text-xs text-ink-muted">
                       Отмена и «не доставлен» — с причиной: её увидит клиент.
                     </p>
@@ -497,10 +535,8 @@ export default function OrderPage() {
                     <button
                       key={status}
                       type="button"
-                      className={status === ORDER_STATUS.DELIVERED ? 'btn-secondary' : 'btn-danger'}
-                      disabled={
-                        busy || (status !== ORDER_STATUS.DELIVERED && reason.trim().length < 3)
-                      }
+                      className="btn-danger"
+                      disabled={busy || reason.trim().length < 3}
                       onClick={() => {
                         const question = MANUAL_CONFIRM[status];
                         if (question && !window.confirm(question)) return;

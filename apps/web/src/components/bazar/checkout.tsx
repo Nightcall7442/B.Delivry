@@ -16,6 +16,7 @@ import {
 import {
   addressLabel,
   agreedLineTotal,
+  balanceCovers,
   checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
@@ -38,6 +39,7 @@ import {
   substitutionText,
   TOP_UP_KG,
   tr,
+  tripBillLimit,
   unitLabel,
 } from '@bazar/storefront';
 import type { HaggleDto, OrderQuoteDto, ProductDto } from '@bazar/types';
@@ -179,7 +181,7 @@ export function BazaarCheckout({
   const [forSomeone, setForSomeone] = useState(false);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
-  // Pay from balance: cashback, refunds, referral bonuses. Charged after weighing.
+  // Pay from balance: cashback, refunds, referral bonuses. Charged when the goods leave the stall.
   const [balance, setBalance] = useState(0);
   useEffect(() => {
     if (!user) return;
@@ -268,6 +270,15 @@ export function BazaarCheckout({
   const weighedGoods = hasWeighedLines(pricedLines);
   // One limit per stall with weighed goods, from that stall's own quote.
   const stallLimits = stallBillLimits(stalls, stallQuotes, overrun);
+  // The wallet has to cover the most the whole trip may come to, or the API refuses BALANCE.
+  const billLimit = tripBillLimit(stalls, stallQuotes, overrun);
+  const walletCovers = balanceCovers(balance, billLimit);
+  // A choice the wallet no longer covers (a bigger basket, a wider limit) falls back to cash.
+  useEffect(() => {
+    if (payment === PAYMENT_METHOD.BALANCE && billLimit !== null && !walletCovers) {
+      setPayment(PAYMENT_METHOD.CASH);
+    }
+  }, [payment, billLimit, walletCovers]);
   const deliverable = quote?.deliverable ?? false;
   // Why the order cannot be placed right now, in the customer's words.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -541,7 +552,7 @@ export function BazaarCheckout({
           <ul className={s.rcLines}>
             {[
               ...METHODS,
-              ...(balance > 0 ? [{ method: PAYMENT_METHOD.BALANCE, icon: <Card /> }] : []),
+              ...(walletCovers ? [{ method: PAYMENT_METHOD.BALANCE, icon: <Card /> }] : []),
               ...(business?.approved
                 ? [{ method: PAYMENT_METHOD.INVOICE, icon: <Banknote /> }]
                 : []),

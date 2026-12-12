@@ -7,6 +7,7 @@
 import { PLUS } from '@bazar/constants';
 import { plusActive } from '@bazar/storefront';
 import { UI_LOCALES, type MessageKey } from '@bazar/i18n';
+import Constants from 'expo-constants';
 import { useRouter, type Href } from 'expo-router';
 import { useEffect, useState, type ComponentType } from 'react';
 import { Linking, Pressable, StyleSheet, Text as RNText, View } from 'react-native';
@@ -215,6 +216,8 @@ export function ProfileScreen() {
           <RNText style={s.signOut}>{t('common.signOut')}</RNText>
         </Pressable>
       ) : null}
+      {/* Which build is installed: the first thing to check when a screen looks out of date. */}
+      <RNText style={s.version}>v{Constants.expoConfig?.version ?? '?'}</RNText>
     </Page>
   );
 }
@@ -285,5 +288,12 @@ const s = StyleSheet.create({
     ...scale.body,
     color: scene.creamMuted,
     textDecorationLine: 'underline',
+  },
+  version: {
+    fontFamily: sceneFont.uiText,
+    ...scale.caption,
+    color: scene.creamMuted,
+    alignSelf: 'center',
+    paddingBottom: 18,
   },
 });

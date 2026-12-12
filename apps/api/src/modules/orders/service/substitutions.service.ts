@@ -12,6 +12,7 @@ import {
   SUBSTITUTION_ANSWERED_BY,
   SUBSTITUTION_POLICY,
   WEIGHING_STATUSES,
+  isTerminalOrderStatus,
   type SubstitutionAnswer,
   type SubstitutionAnsweredBy,
 } from '@bazar/constants';
@@ -232,8 +233,28 @@ export class SubstitutionsService extends BaseService {
     );
     if (settled === null) return false;
     substitutionAsks.labels(`answered_${SUBSTITUTION_ANSWERED_BY.TIMEOUT}`).inc();
-    await this.announce(await this.orders.get(settled.orderId), settled);
+    const order = await this.orders.get(settled.orderId);
+    if (!WEIGHING_STATUSES.includes(order.status)) {
+      this.settledAfterTheStall(order, settled);
+      return true;
+    }
+    await this.announce(order, settled);
     return true;
+  }
+
+  /**
+   * The question outlived the counter: the goods left the stall, or the order closed, before its
+   * clock ran out. The answer is still written so the question is not swept again, but nobody is
+   * told — the courier cannot act on it any more and the customer would read a decision that never
+   * reached the bill. An open order getting here means the pickup did not wait for the answer, so it
+   * is logged for a person to look at; a closed one is ordinary.
+   */
+  private settledAfterTheStall(order: OrderWithRelations, ask: SubstitutionAsk): void {
+    if (isTerminalOrderStatus(order.status)) return;
+    this.logger.warn(
+      { askId: ask.id, orderId: order.id, status: order.status },
+      'substitution question settled after the goods left the stall',
+    );
   }
 
   private async announce(order: OrderWithRelations, ask: SubstitutionAsk): Promise<void> {
@@ -243,6 +264,7 @@ export class SubstitutionsService extends BaseService {
         askId: ask.id,
         orderItemId: ask.orderItemId,
         courierId: ask.courierId,
+        currentCourierId: order.courierId,
         fallback: ask.fallback as SubstitutionAnswer,
         answer: ask.answer as SubstitutionAnswer,
         answeredBy: ask.answeredBy as SubstitutionAnsweredBy,

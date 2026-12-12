@@ -226,9 +226,14 @@ export class PromotionsService extends BaseService {
     await this.repository.redeem(couponId, customerId, orderId, discount.amount, tx);
   }
 
-  /** Cancelled order: give the coupon back rather than silently eating it. */
+  /**
+   * Cancelled or failed order: give the coupon back rather than silently eating it. Idempotent; an
+   * order placed without a coupon has nothing to give back.
+   */
   async release(orderId: string): Promise<void> {
-    await this.repository.releaseRedemption(orderId);
+    if (await this.repository.releaseRedemption(orderId)) {
+      this.logger.info({ orderId }, 'coupon use given back');
+    }
   }
 
   // ------------------------------------------------------------------ admin

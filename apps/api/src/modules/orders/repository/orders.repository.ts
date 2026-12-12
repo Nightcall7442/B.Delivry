@@ -5,6 +5,7 @@ import {
   ACTIVE_ORDER_STATUSES,
   BILL_CAPPED_PAYMENT_STATUSES,
   ORDER_STATUS,
+  SETTLED_INVOICE_STATUSES,
   SUBSTITUTION_ANSWER,
   WEIGHING_STATUSES,
   type OrderStatus,
@@ -77,6 +78,8 @@ export interface CreateOrderData {
   substitutionPolicy: SubstitutionPolicy;
   /** The customer's limit for the bill once weighed goods come out heavier. */
   billLimit: number;
+  /** The choice the limit was made with, for a repeat of this order. */
+  overrunPercent: number;
   scheduledFor: Date | null;
   promisedAt: Date | null;
   addressId: string;
@@ -115,6 +118,7 @@ export class OrdersRepository extends BaseRepository {
         vendorComment: data.vendorComment,
         substitutionPolicy: data.substitutionPolicy,
         billLimit: data.billLimit,
+        overrunPercent: data.overrunPercent,
         scheduledFor: data.scheduledFor,
         promisedAt: data.promisedAt,
         addressId: data.addressId,
@@ -203,9 +207,10 @@ export class OrdersRepository extends BaseRepository {
   }
 
   /**
-   * Open B2B credit: invoices not yet paid, cancelled orders excluded. An order not yet out of the
-   * stall counts at its limit — the scale may still take it there — and one on its way at its bill.
-   * The same measure the new order is checked at, so credit is never spent twice over.
+   * Open B2B credit: invoices not yet paid (`isOpenInvoice`), cancelled orders excluded. One paid
+   * and then partly or wholly returned is settled, not debt. An order not yet out of the stall counts
+   * at its limit — the scale may still take it there — and one on its way at its bill. The same
+   * measure the new order is checked at, so credit is never spent twice over.
    */
   async unpaidInvoiceTotal(customerId: string): Promise<number> {
     // A customer's open invoices are a handful: read them, rather than sum two ways in SQL.
@@ -214,7 +219,7 @@ export class OrdersRepository extends BaseRepository {
         ...this.tenantScope(),
         customerId,
         paymentMethod: 'INVOICE',
-        paymentStatus: { not: 'CAPTURED' },
+        paymentStatus: { notIn: [...SETTLED_INVOICE_STATUSES] },
         status: { notIn: ['CANCELLED', 'FAILED'] },
       },
       select: { status: true, total: true, billLimit: true },
@@ -227,6 +232,25 @@ export class OrdersRepository extends BaseRepository {
           : order.total),
       0,
     );
+  }
+
+  /**
+   * What the customer's wallet is already promised to: BALANCE orders not yet out of the stall,
+   * each at its limit — the wallet is charged at pickup for what the scale says, up to that. Once
+   * the goods have left the stall the promise is kept or broken: the charge is in the balance, or
+   * the order is paid another way.
+   */
+  async balanceCommitted(customerId: string): Promise<number> {
+    const open = await this.prisma.order.findMany({
+      where: {
+        ...this.tenantScope(),
+        customerId,
+        paymentMethod: 'BALANCE',
+        status: { in: [...BILL_OPEN_STATUSES] },
+      },
+      select: { total: true, billLimit: true },
+    });
+    return open.reduce((sum, order) => sum + (order.billLimit ?? order.total), 0);
   }
 
   /** Sibling orders of a cross-bazaar group. */

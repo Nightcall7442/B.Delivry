@@ -1,8 +1,9 @@
 /**
- * The courier as the desk's eyes. Their weighing report takes a missing good off sale for the
- * tenant's hours (once per good, not for a good already off), queues it back on sale, and tells the
- * city's desk; a scale photo answers the waiting «Покажите товар». Each is off when the policy says
- * so. Only the platform hides and restores, and a restore never overrides the desk's own hand.
+ * The courier as the desk's eyes. Their weighing report takes a missing (or replaced) good off sale
+ * for the tenant's hours (a good already off on a report stays off longer, a good the desk took off
+ * is left alone), queues it back on sale, and tells the city's desk; a scale photo answers the
+ * waiting «Покажите товар». Each is off when the policy says so. Only the platform hides and
+ * restores, and a restore never overrides the desk's own hand.
  */
 import { WS_EVENT } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
@@ -22,7 +23,12 @@ type Sensors = {
   courierLooks: boolean;
 };
 
-function handler(sensors: Sensors, alreadyOff: string[] = [], broken: string[] = []) {
+function handler(
+  sensors: Sensors,
+  alreadyOff: string[] = [],
+  broken: string[] = [],
+  offOnReport: string[] = [],
+) {
   const events = new InProcessEventBus(silentLogger);
   const hidden: { productId: string; until: Date }[] = [];
   const answered: [string, string][] = [];
@@ -40,7 +46,8 @@ function handler(sensors: Sensors, alreadyOff: string[] = [], broken: string[] =
         if (broken.includes(productId)) throw new Error('row lost');
         if (alreadyOff.includes(productId)) return null;
         hidden.push({ productId, until });
-        return { storeId: 'st1', name: { ru: 'Укроп', uz: 'Shivit' } };
+        const extended = offOnReport.includes(productId);
+        return { storeId: 'st1', name: { ru: 'Укроп', uz: 'Shivit' }, extended };
       },
     } as never,
     looks: {
@@ -69,7 +76,11 @@ function handler(sensors: Sensors, alreadyOff: string[] = [], broken: string[] =
       },
     } as never,
   });
-  const report = (missing: (string | null)[], photos: { productId: string; url: string }[] = []) =>
+  const report = (
+    missing: (string | null)[],
+    photos: { productId: string; url: string }[] = [],
+    replaced: string[] = [],
+  ) =>
     runWithContext(system, () =>
       events.publish(
         createEvent(ORDER_EVENT.REPRICED, {
@@ -87,6 +98,7 @@ function handler(sensors: Sensors, alreadyOff: string[] = [], broken: string[] =
             name: { ru: 'x' },
             quantity: 0,
           })),
+          replaced,
           photos,
         }),
       ),
@@ -133,6 +145,21 @@ describe('a courier’s weighing report', () => {
     const { jobs, emitted, report } = handler(ON, ['dill']);
     await report(['dill']);
     expect(jobs).toEqual([]);
+    expect(emitted).toEqual([]);
+  });
+
+  it('takes off sale a good whose line was filled with a replacement', async () => {
+    const { hidden, jobs, emitted, report } = handler(ON);
+    await report([], [], ['dill']);
+    expect(hidden.map((each) => each.productId)).toEqual(['dill']);
+    expect(jobs.map((job) => job.payload['productId'])).toEqual(['dill']);
+    expect(emitted.map((each) => each.data['kind'])).toEqual(['product.hidden']);
+  });
+
+  it('keeps a good off longer on a later report: a restore for the new time, no second alarm', async () => {
+    const { jobs, emitted, report } = handler(ON, [], [], ['dill']);
+    await report(['dill']);
+    expect(jobs.map((job) => job.payload['productId'])).toEqual(['dill']);
     expect(emitted).toEqual([]);
   });
 
@@ -185,9 +212,13 @@ describe('hiding and restoring a good', () => {
           return { id, storeId: 'st1', name: { ru: 'Укроп' } };
         },
         async hideUntil(_id: string, until: Date) {
-          if (hiddenUntil !== null) return false;
+          if (hiddenUntil === null) {
+            hiddenUntil = until;
+            return 'hidden';
+          }
+          if (hiddenUntil >= until) return null;
           hiddenUntil = until;
-          return true;
+          return 'extended';
         },
         async restoreIfDue(_id: string, now: Date) {
           if (hiddenUntil === null || hiddenUntil > now) return false;
@@ -209,10 +240,20 @@ describe('hiding and restoring a good', () => {
     expect(await runWithContext(system, () => service.hideAsMissing('dill', until))).toEqual({
       storeId: 'st1',
       name: { ru: 'Укроп' },
+      extended: false,
     });
     expect(calls).toContain('invalidate:store:st1');
-    // Hidden once: a second report while it is off changes nothing.
+    // The same report again changes nothing.
     expect(await runWithContext(system, () => service.hideAsMissing('dill', until))).toBeNull();
+    // A later report keeps it off until its own, later time; the shelf is the same, so no new drop.
+    calls.length = 0;
+    const later = new Date(until.getTime() + 2000);
+    expect(await runWithContext(system, () => service.hideAsMissing('dill', later))).toEqual({
+      storeId: 'st1',
+      name: { ru: 'Укроп' },
+      extended: true,
+    });
+    expect(calls).toEqual([]);
 
     // Not due yet; then due.
     expect(await runWithContext(system, () => service.restoreHidden('dill', new Date()))).toBe(

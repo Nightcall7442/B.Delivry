@@ -372,17 +372,24 @@ export class ProductsService extends BaseService {
   /**
    * A courier at the stall found this good missing: it comes off sale so the next customers are not
    * sold what the stall does not have, and goes back by itself at `until` (`restoreHidden`). Only
-   * the platform does this — on the courier's report, never on a request.
+   * the platform does this — on the courier's report, never on a request. `extended`: it was off on
+   * an earlier report already and now stays off until the later time; the shelf did not change.
    */
   async hideAsMissing(
     id: string,
     until: Date,
-  ): Promise<{ storeId: string; name: Record<string, string> } | null> {
+  ): Promise<{ storeId: string; name: Record<string, string>; extended: boolean } | null> {
     this.assertSystem('Only the platform hides so');
     const product = await this.repository.findById(id);
-    if (product === null || !(await this.repository.hideUntil(id, until))) return null;
-    await this.invalidate(product.storeId);
-    return { storeId: product.storeId, name: product.name as Record<string, string> };
+    if (product === null) return null;
+    const outcome = await this.repository.hideUntil(id, until);
+    if (outcome === null) return null;
+    if (outcome === 'hidden') await this.invalidate(product.storeId);
+    return {
+      storeId: product.storeId,
+      name: product.name as Record<string, string>,
+      extended: outcome === 'extended',
+    };
   }
 
   /**

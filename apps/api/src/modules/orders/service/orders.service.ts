@@ -16,10 +16,12 @@ import {
   type PaymentStatus,
   SAME_BAZAAR_METERS,
   OVERRUN_PERCENT_DEFAULT,
+  isOverrunPercent,
   SUBSTITUTION_POLICY,
   VEHICLE_AVG_SPEED_KMH,
   STORE_TYPE,
   WEIGHING_STATUSES,
+  isOpenInvoice,
 } from '@bazar/constants';
 import { add, money, multiply, sumMoney, zero, type Money } from '@bazar/payments';
 import { unitPriceFor } from '@bazar/storefront';
@@ -66,6 +68,8 @@ import {
   freshScalePhotos,
   isBuyableQuantity,
   newlyMissing,
+  replacedGoods,
+  replacedLineIds,
 } from '../domain/order-weighing.js';
 import type { OrdersRepository, OrderWithRelations } from '../repository/orders.repository.js';
 import type {
@@ -103,6 +107,11 @@ export interface OrdersServiceDeps extends ServiceDeps {
    * storage config the upload route writes with.
    */
   isWeighingPhoto: (url: string) => boolean;
+  /**
+   * What the customer's wallet holds now, in minor units. The ledger is the payments module's, and
+   * that module is built on this one, so the container hands the reading in.
+   */
+  walletBalanceOf: (customerId: string) => Promise<number>;
 }
 
 export class OrdersService extends BaseService {
@@ -118,6 +127,7 @@ export class OrdersService extends BaseService {
   private readonly settleOverdueAsks: (orderId: string) => Promise<void>;
   private readonly isWeighingPhoto: (url: string) => boolean;
   private readonly decideOnPlacement: (orderId: string) => Promise<boolean>;
+  private readonly walletBalanceOf: (customerId: string) => Promise<number>;
 
   constructor(deps: OrdersServiceDeps) {
     super(deps);
@@ -133,6 +143,7 @@ export class OrdersService extends BaseService {
     this.decideOnPlacement = deps.decideOnPlacement;
     this.settleOverdueAsks = deps.settleOverdueAsks;
     this.isWeighingPhoto = deps.isWeighingPhoto;
+    this.walletBalanceOf = deps.walletBalanceOf;
   }
 
   /**
@@ -207,13 +218,18 @@ export class OrdersService extends BaseService {
 
     const totals = quotedTotals(quote);
     // The customer's own limit: the total now, and their chosen share of the weighed goods on top.
+    const overrunPercent = input.overrunPercent ?? OVERRUN_PERCENT_DEFAULT;
     const limit = billLimit(
       totals.total.amount,
       items.map((item) => ({ unit: item.unit, total: item.total.amount })),
-      input.overrunPercent ?? OVERRUN_PERCENT_DEFAULT,
+      overrunPercent,
     );
     // Credit covers what the customer agreed the bill may come to, not just the first figure.
     if (dueAt !== null) await this.assertCredit(customerId, limit);
+    // The wallet is held to the same limit: it is charged at pickup, for what the scale says.
+    if (input.paymentMethod === PAYMENT_METHOD.BALANCE) {
+      await this.assertWalletCovers(customerId, limit);
+    }
 
     const order = await runInTransaction(this.prisma, async (tx) => {
       const created = await this.repository.create(
@@ -230,6 +246,7 @@ export class OrdersService extends BaseService {
           vendorComment: input.vendorComment ?? null,
           substitutionPolicy: input.substitutionPolicy ?? SUBSTITUTION_POLICY.CALL,
           billLimit: limit,
+          overrunPercent,
           scheduledFor: input.scheduledFor ?? null,
           // A slot is promised by the end of its window; ASAP by the ETA shown at checkout.
           promisedAt:
@@ -278,8 +295,8 @@ export class OrdersService extends BaseService {
       }),
     );
 
-    // The autopilot's first look: an order its rules pass (and that needs no money first) goes
-    // straight to the courier search; the rest wait for the desk, with the reasons written down.
+    // The autopilot's look: an order its rules pass goes straight to the courier search (whatever
+    // the method — all are paid after confirming); the rest wait for the desk, with the reasons.
     if (await this.decideOnPlacement(order.id)) {
       return this.confirm(order.id, true);
     }
@@ -594,13 +611,23 @@ export class OrdersService extends BaseService {
     this.assertDesk(message);
   }
 
-  /** The operator override behind `PATCH /orders/:id/status`: any legal move, the desk only. */
+  /**
+   * The operator override behind `PATCH /orders/:id/status`: any legal move, the desk only — with
+   * two that are more than a status. Confirming starts the courier search, so it goes through
+   * `confirm` like the desk's own button. Delivered books the courier's payout, the cash they hold
+   * and what was paid at the door, all of which hang off the trip: the desk marks it on the delivery
+   * (`DeliveryService.completeByDesk`), never on the order alone.
+   */
   async changeStatusAsStaff(
     orderId: string,
     to: OrderStatus,
     comment?: string,
   ): Promise<OrderWithRelations> {
     await this.assertDeskOn(orderId, 'Only the desk may move an order to any status');
+    if (to === ORDER_STATUS.DELIVERED) {
+      throw new ConflictError('Finish or fail the trip from the delivery, not from the order');
+    }
+    if (to === ORDER_STATUS.CONFIRMED) return this.confirm(orderId);
     return this.changeStatus(orderId, to, 'staff', comment);
   }
 
@@ -648,33 +675,26 @@ export class OrdersService extends BaseService {
       }),
     );
 
-    if (to === ORDER_STATUS.DELIVERED) {
-      await this.publish(
-        createEvent(ORDER_EVENT.DELIVERED, {
-          ...orderRef(order),
-          courierId: order.courierId,
-          deliverySeconds: Math.round((Date.now() - order.placedAt.getTime()) / 1000),
-        }),
-      );
-    }
-
     return this.getOrThrow(orderId);
   }
 
   /**
-   * A courier's verb on the order they carry. Finishing or failing the trip is not one of them: it
-   * has to go through the delivery, which is where the handover is checked, the payout is booked
-   * and the cash the courier collected becomes the courier's debt.
+   * A courier's verb on the order they carry, at the stall only. Anything from pickup on is not one
+   * of them: it has to go through the delivery, which is where removed lines leave the bill and open
+   * questions hold the bag before it leaves, the handover is checked, the payout is booked and the
+   * cash the courier collected becomes the courier's debt. An order moved on alone would leave its
+   * trip behind at the stall.
    */
   async courierAction(
     orderId: string,
     action: CourierAction,
     comment?: string,
   ): Promise<OrderWithRelations> {
-    if (action === 'delivered' || action === 'failed') {
+    const to = COURIER_ACTION_STATUS[action];
+    if (!AT_THE_STALL.includes(to)) {
       throw new ConflictError('Finish or fail the trip from the delivery, not from the order');
     }
-    return this.changeStatus(orderId, COURIER_ACTION_STATUS[action], 'courier', comment);
+    return this.changeStatus(orderId, to, 'courier', comment);
   }
 
   /**
@@ -690,9 +710,10 @@ export class OrdersService extends BaseService {
   }
 
   /**
-   * Cancellation, from whichever side asked. A customer may only cancel before
-   * pickup; after that the goods are bought and paid for at the stall, so it
-   * goes through support and becomes a refund decision.
+   * Cancellation, from whichever side asked. A customer may only cancel until
+   * the courier reaches the stall (`CUSTOMER_CANCELLABLE_STATUSES`); from there
+   * the goods are being bought and paid for, so it goes through support and
+   * becomes a refund decision.
    */
   async cancel(orderId: string, reason: string): Promise<OrderWithRelations> {
     const order = await this.getOrThrow(orderId);
@@ -795,7 +816,9 @@ export class OrdersService extends BaseService {
     }
     // Read before the write: what is news is measured against what the customer last saw.
     const missing = newlyMissing(order.items, actuals);
-    const photos = freshScalePhotos(order.items, actuals);
+    const replaced = replacedLineIds(order.substitutionAsks);
+    const photos = freshScalePhotos(order.items, actuals, replaced);
+    const replacedProducts = replacedGoods(order.items, actuals, replaced);
 
     const { previousTotal, total } = await runInTransaction(this.prisma, (tx) =>
       this.repository.applyActualQuantities(orderId, actuals, tx, {
@@ -818,6 +841,7 @@ export class OrdersService extends BaseService {
         total,
         currency: order.currency,
         missing,
+        replaced: replacedProducts,
         photos,
       }),
     );
@@ -943,6 +967,25 @@ export class OrdersService extends BaseService {
     }
   }
 
+  /**
+   * The wallet is charged when the goods leave the stall, for what the scale says: it has to cover
+   * the most the bill may come to, less what other BALANCE orders still at their stalls are already
+   * promised. Short now means short at pickup, so the order is refused here, not failed there.
+   */
+  private async assertWalletCovers(customerId: string, limit: number): Promise<void> {
+    const [balance, committed] = await Promise.all([
+      this.walletBalanceOf(customerId),
+      this.repository.balanceCommitted(customerId),
+    ]);
+    if (balance - committed < limit) {
+      throw new AppError(
+        ERROR_CODE.INSUFFICIENT_BALANCE,
+        422,
+        'The balance does not cover the bill limit',
+      );
+    }
+  }
+
   /** An operator saw the bank transfer: the invoice is paid. */
   async markInvoicePaid(orderId: string): Promise<OrderWithRelations> {
     this.authorize(PERMISSION.ORDER_UPDATE);
@@ -951,6 +994,11 @@ export class OrdersService extends BaseService {
     this.assertDesk('Only the desk marks an invoice paid');
     if (order.paymentMethod !== PAYMENT_METHOD.INVOICE) {
       throw new ConflictError('Only invoice orders are marked paid by hand');
+    }
+    // A cancelled or failed order is owed by nobody (a transfer for it is the desk's to send back),
+    // and an invoice paid once is not paid again, even when some or all of it went back since.
+    if (!isOpenInvoice(order)) {
+      throw new ConflictError('This invoice is not open: the order was called off or is paid');
     }
     return order;
   }
@@ -1016,6 +1064,11 @@ export class OrdersService extends BaseService {
       storeId: previous.storeId,
       addressId: addressId ?? (await this.addresses.defaultFor(previous.customerId)),
       paymentMethod: previous.paymentMethod,
+      // The bill limit they chose then («Не дороже» stays «Не дороже»); the default for an order
+      // placed before the choice was kept.
+      ...(isOverrunPercent(previous.overrunPercent)
+        ? { overrunPercent: previous.overrunPercent }
+        : {}),
       items: previous.items
         .filter((item) => item.productId !== null)
         .map((item) => ({
@@ -1103,6 +1156,12 @@ const quotedTotals = (quote: Quote): OrderTotals => ({
 
 /** Stores a customer walks between with one courier: the rows of a bazaar. */
 const STALL_TYPES: readonly string[] = [STORE_TYPE.BAZAAR_STALL, STORE_TYPE.ENTREPRENEUR];
+
+/** Where a courier's own verb may move an order: up to the counter, never past it (`courierAction`). */
+const AT_THE_STALL: readonly OrderStatus[] = [
+  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
+  ORDER_STATUS.PICKING_UP,
+];
 type QuoteOrderInput = Omit<QuoteOrderDto, 'items'> & {
   items?: CreateOrderInput['items'];
   groupFollower?: boolean | undefined;

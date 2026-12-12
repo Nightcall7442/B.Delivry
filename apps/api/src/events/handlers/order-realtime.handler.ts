@@ -56,12 +56,15 @@ export function registerOrderRealtimeHandlers(events: EventBus, realtime: Realti
   });
 
   // Substitution questions: the customer's screen shows the question, the courier's shows the
-  // answer. Both personal rooms too, in case either app never joined the order room.
+  // answer. Both personal rooms too, in case either app never joined the order room. The courier
+  // told is the one carrying the order now: the one who asked may have been taken off it since.
   const substitution = async (event: {
     payload: {
       orderId: string;
       customerId: string;
       courierId: string;
+      /** An answer's: the order's courier now (null: nobody carries it). */
+      currentCourierId?: string | null;
       askId: string;
       orderItemId: string;
       fallback: SubstitutionAnswer;
@@ -72,9 +75,17 @@ export function registerOrderRealtimeHandlers(events: EventBus, realtime: Realti
       answeredAt?: string;
     };
   }) => {
-    const { orderId, customerId, courierId } = event.payload;
+    const { orderId, customerId } = event.payload;
+    const courierId =
+      event.payload.currentCourierId === undefined
+        ? event.payload.courierId
+        : event.payload.currentCourierId;
     await realtime.emitToRooms(
-      [room.order(orderId), room.customer(customerId), room.courier(courierId)],
+      [
+        room.order(orderId),
+        room.customer(customerId),
+        ...(courierId !== null ? [room.courier(courierId)] : []),
+      ],
       WS_EVENT.ORDER_SUBSTITUTION,
       {
         orderId,
@@ -151,12 +162,26 @@ export function registerOrderRealtimeHandlers(events: EventBus, realtime: Realti
   events.on(PAYMENT_EVENT.REFUNDED, paid(PAYMENT_STATUS.REFUNDED));
 
   // The offer card in the courier app. Whoever accepts first wins; the others
-  // get the expiry so the card disappears instead of failing on tap.
+  // get the expiry so the card disappears instead of failing on tap. The time left goes with it:
+  // the phone counts down from when it received the card, not by its own clock.
   events.on(DELIVERY_EVENT.OFFER_SENT, async (event) => {
     const { courierId, customerId: _customer, payout, currency, ...offer } = event.payload;
     await realtime.emit(room.courier(courierId), WS_EVENT.DELIVERY_OFFER, {
       ...offer,
       payout: money(payout, currency),
+      msLeft: Math.max(0, Date.parse(offer.expiresAt) - Date.now()),
+    });
+  });
+
+  // The automatic search ran its time and nobody took the order: the city's desk is told at once,
+  // so a person assigns a courier instead of the customer waiting on a search that has stopped.
+  events.on(DELIVERY_EVENT.SEARCH_EXHAUSTED, async (event) => {
+    const { orderId, number, cityId } = event.payload;
+    await realtime.emit(room.operator(cityId), WS_EVENT.OPERATOR_ATTENTION, {
+      kind: 'courier.not_found',
+      orderId,
+      number,
+      cityId,
     });
   });
 

@@ -58,6 +58,7 @@ export function deliveryRoutes(controller: DeliveryController) {
     ];
     app.post('/:id/assign', { preHandler: operator(assignDeliverySchema) }, controller.assign);
     app.post('/:id/search', { preHandler: operator() }, controller.restartSearch);
+    app.post('/:id/complete-by-desk', { preHandler: operator() }, controller.completeByDesk);
     app.post(
       '/:id/release',
       {

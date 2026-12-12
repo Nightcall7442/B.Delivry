@@ -26,7 +26,15 @@ import type {
   Tenant,
   User,
 } from '@prisma/client';
-import type { Currency, SubstitutionAnswer, SubstitutionAnsweredBy } from '@bazar/constants';
+import {
+  dueAtDoor,
+  isOverrunPercent,
+  type Currency,
+  type PaymentMethod,
+  type PaymentStatus,
+  type SubstitutionAnswer,
+  type SubstitutionAnsweredBy,
+} from '@bazar/constants';
 import type {
   AddressDto,
   CartSubscriptionDto,
@@ -361,12 +369,38 @@ export function toOrderDto(row: OrderRow, review: OrderReviewDto | null = null):
   };
 }
 
+/** What the trip reads of its order: its name on the lists, and the bill still due at the door. */
+interface TripOrder {
+  number: string;
+  storeId?: string;
+  store: { name: Prisma.JsonValue };
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  total?: number;
+  currency?: string;
+}
+
+/** The order's unpaid bill as the courier collects it; null without the order's money fields. */
+function doorDueOf(order: TripOrder | undefined): DeliveryDto['dueAtDoor'] {
+  if (
+    order?.paymentMethod === undefined ||
+    order.paymentStatus === undefined ||
+    order.total === undefined
+  ) {
+    return null;
+  }
+  const due = dueAtDoor({
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    total: order.total,
+  });
+  return due === null
+    ? null
+    : { amount: money(due.amount, order.currency ?? 'UZS'), method: due.method };
+}
+
 /** The courier's trip. The courier profile is a tracking concern, not sent here. */
-export function toDeliveryDto(
-  row: Delivery & {
-    order?: { number: string; storeId?: string; store: { name: Prisma.JsonValue } };
-  },
-): DeliveryDto {
+export function toDeliveryDto(row: Delivery & { order?: TripOrder }): DeliveryDto {
   return {
     id: row.id,
     tenantId: row.tenantId,
@@ -392,6 +426,7 @@ export function toDeliveryDto(
     proofType: row.proofType,
     proofUrl: row.proofUrl,
     handoverCode: row.handoverCode,
+    dueAtDoor: doorDueOf(row.order),
     failureReason: row.failureReason,
     attemptCount: row.attemptCount,
   };
@@ -589,6 +624,7 @@ export function toSubscriptionDto(row: SubscriptionWithNames): CartSubscriptionD
     addressText: row.addressText,
     paymentMethod: row.paymentMethod,
     items: row.items as unknown as CartSubscriptionDto['items'],
+    overrunPercent: isOverrunPercent(row.overrunPercent) ? row.overrunPercent : null,
     weekday: row.weekday,
     hour: row.hour,
     active: row.active,

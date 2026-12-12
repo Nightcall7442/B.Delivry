@@ -41,4 +41,16 @@ describe('order refusals', () => {
       orderReasonText(OTHER_CITY_REASON, 'ru'),
     );
   });
+
+  it('tells a wallet short of the bill limit by its code, in both languages', () => {
+    const short = new ApiError(422, {
+      code: 'INSUFFICIENT_BALANCE',
+      message: 'The balance does not cover the bill limit',
+    } as ConstructorParameters<typeof ApiError>[1]);
+    for (const locale of ['ru', 'uz']) {
+      const text = describeOrderError(short, locale);
+      expect(text).not.toMatch(/INSUFFICIENT_BALANCE|does not cover/);
+      expect(text.length).toBeGreaterThan(20);
+    }
+  });
 });

@@ -203,7 +203,14 @@ export class AnalyticsRepository extends BaseRepository {
       where: {
         ...this.tenantScope(),
         status: 'DELIVERED',
-        ...(query.from !== undefined ? { deliveredAt: { gte: query.from } } : {}),
+        ...(query.from !== undefined || query.to !== undefined
+          ? {
+              deliveredAt: {
+                ...(query.from !== undefined ? { gte: query.from } : {}),
+                ...(query.to !== undefined ? { lte: query.to } : {}),
+              },
+            }
+          : {}),
       },
       _count: true,
       _sum: { payout: true },

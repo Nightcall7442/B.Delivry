@@ -110,8 +110,9 @@ export function ordersRoutes(controller: OrdersController) {
       controller.repeat,
     );
 
-    // Courier-driven progress: the app sends a verb, the service maps it to a
-    // status and the state machine decides whether it is legal from here.
+    // Courier-driven progress at the stall: the app sends a verb, the service maps it to a
+    // status and the state machine decides whether it is legal from here. Pickup and everything
+    // after it are refused here (409): they go through /delivery, where the trip moves with them.
     app.post(
       '/:id/courier-action',
       {

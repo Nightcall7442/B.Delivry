@@ -23,6 +23,8 @@ type Filter = 'active' | 'attention' | 'all';
  */
 const ATTENTION_LIVE: OrderStatus[] = ['PENDING', 'SEARCHING_COURIER'];
 const FAILED_WINDOW_DAYS = 3;
+/** An order the search gave up on stays on the «no courier» banner while it is still in these. */
+const WAITING_FOR_COURIER: readonly OrderStatus[] = ['CONFIRMED', 'SEARCHING_COURIER'];
 
 /** The API's largest page. */
 const PAGE_SIZE = 100;
@@ -105,6 +107,8 @@ export default function OrdersPage() {
   const [hidden, setHidden] = useState<
     Record<string, { name: string; storeId: string; until: string }>
   >({});
+  /** Orders the automatic search gave up on: a person assigns them. Gone once they move on. */
+  const [noCourier, setNoCourier] = useState<Record<string, { number: string }>>({});
 
   useEffect(() => {
     const timer = setTimeout(() => setQuery(search), SEARCH_DEBOUNCE_MS);
@@ -186,6 +190,9 @@ export default function OrdersPage() {
       if (event.status !== 'PENDING') {
         setOverdue(({ [event.orderId]: _gone, ...rest }) => rest);
       }
+      if (!WAITING_FOR_COURIER.includes(event.status)) {
+        setNoCourier(({ [event.orderId]: _gone, ...rest }) => rest);
+      }
       reloadSoon();
     });
     const offOverdue = realtime.on(WS_EVENT.OPERATOR_ATTENTION, (event) => {
@@ -194,7 +201,9 @@ export default function OrdersPage() {
           ...before,
           [event.orderId]: { number: event.number, waited: event.waitedMinutes },
         }));
-      } else {
+      } else if (event.kind === 'courier.not_found') {
+        setNoCourier((before) => ({ ...before, [event.orderId]: { number: event.number } }));
+      } else if (event.kind === 'product.hidden') {
         setHidden((before) => ({
           ...before,
           [event.productId]: { name: event.name, storeId: event.storeId, until: event.until },
@@ -286,6 +295,23 @@ export default function OrdersPage() {
               ({item.waited} мин)
             </span>
           ))}
+        </div>
+      ) : null}
+
+      {Object.keys(noCourier).length > 0 ? (
+        <div className="card mt-4 border-2 border-danger p-3 text-sm">
+          <span className="font-bold text-danger">Курьер не найден — назначьте вручную:</span>{' '}
+          {Object.entries(noCourier).map(([orderId, item], index) => (
+            <span key={orderId}>
+              {index > 0 ? ', ' : ''}
+              <Link href={`/orders/${orderId}`} className="font-bold underline">
+                {item.number}
+              </Link>
+            </span>
+          ))}
+          <button type="button" className="ml-2 text-xs underline" onClick={() => setNoCourier({})}>
+            скрыть список
+          </button>
         </div>
       ) : null}
 

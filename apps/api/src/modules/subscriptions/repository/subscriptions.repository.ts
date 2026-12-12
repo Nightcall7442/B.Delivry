@@ -17,6 +17,8 @@ export interface CreateSubscriptionData {
   addressId: string;
   paymentMethod: PaymentMethod;
   items: SubscriptionItem[];
+  /** The bill-limit choice for its orders; null — the default. */
+  overrunPercent: number | null;
   weekday: number;
   hour: number;
   nextRunAt: Date;
@@ -55,7 +57,9 @@ export class SubscriptionsRepository extends BaseRepository {
 
   update(
     id: string,
-    data: Partial<Pick<CartSubscription, 'active' | 'weekday' | 'hour' | 'nextRunAt'>>,
+    data: Partial<
+      Pick<CartSubscription, 'active' | 'weekday' | 'hour' | 'nextRunAt' | 'overrunPercent'>
+    >,
   ): Promise<CartSubscription> {
     return this.prisma.cartSubscription.update({ where: { id, ...this.tenantScope() }, data });
   }

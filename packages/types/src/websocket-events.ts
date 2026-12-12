@@ -31,7 +31,10 @@ export const WS_EVENT = {
   OPERATOR_ORDER_UPSERT: 'operator.order_upsert',
   /** A customer asked a stall for a discount or a live photo: the desk answers for the stall. */
   OPERATOR_REQUEST: 'operator.request',
-  /** An order waited for the desk past its deadline: everyone on the board should see it. */
+  /**
+   * Something on the board needs a person: an order waited for the desk past its deadline, a good
+   * a courier found missing, a courier search that found nobody.
+   */
   OPERATOR_ATTENTION: 'operator.attention',
   /** A customer asked for a photo of a good at the stall this courier is buying at. */
   COURIER_LOOK_REQUEST: 'courier.look_request',
@@ -99,6 +102,13 @@ export interface ServerEvents {
         cityId: Id;
         name: string;
         until: IsoDateTime;
+      }
+    | {
+        /** The automatic search ran its time and nobody took the order: a person has to assign it. */
+        kind: 'courier.not_found';
+        orderId: Id;
+        number: string;
+        cityId: Id;
       };
   [WS_EVENT.COURIER_LOOK_REQUEST]: { lookId: Id; storeId: Id };
 }

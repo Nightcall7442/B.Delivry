@@ -1,12 +1,10 @@
 /**
- * The autopilot's ears: held money for a waiting order lets it decide again and, if its rules pass,
- * confirm — losing the race to a person is fine; a person's confirm or the desk's cancel is set
- * beside the machine's verdict, a customer's own cancel and the machine's own confirm are not; how
- * an order the machine confirmed ended is passed on too; and the deadline job hands the order to
- * the autopilot.
+ * The autopilot's ears: a person's confirm or the desk's cancel is set beside the machine's
+ * verdict (who moved it is the service's question); how an order the machine confirmed ended —
+ * delivered, cancelled or failed — is passed on too; money arriving is no second look; and the
+ * deadline job hands the order to the autopilot.
  */
 import { describe, expect, it } from 'vitest';
-import { ConflictError } from '../../src/common/errors/index.js';
 import { InProcessEventBus, createEvent } from '../../src/events/event-bus.js';
 import { registerAutomationHandlers } from '../../src/events/handlers/automation.handler.js';
 import { orderReviewDeadlineJob } from '../../src/jobs/workers/order-review-deadline.job.js';
@@ -18,14 +16,14 @@ import { silentLogger } from '../support/index.js';
 
 const ref = { orderId: 'o1', number: 'B-1', customerId: 'c1', storeId: 's1', cityId: 'x' };
 
-function setup(decides: boolean, confirmFails = false) {
+function setup() {
   const events = new InProcessEventBus(silentLogger);
   const calls: unknown[][] = [];
   registerAutomationHandlers(events, {
     automation: {
       async decideOrder(...args: unknown[]) {
         calls.push(['decide', ...args]);
-        return decides;
+        return true;
       },
       async recordMove(...args: unknown[]) {
         calls.push(['human', ...args]);
@@ -34,13 +32,6 @@ function setup(decides: boolean, confirmFails = false) {
         calls.push(['outcome', ...args]);
       },
     } as never,
-    orders: {
-      async confirm(...args: unknown[]) {
-        calls.push(['confirm', ...args]);
-        if (confirmFails) throw new ConflictError('moved');
-      },
-    } as never,
-    logger: silentLogger,
   });
   // Events are made inside the tenant's context, as the services make them.
   const publish = (make: () => unknown) =>
@@ -49,32 +40,15 @@ function setup(decides: boolean, confirmFails = false) {
 }
 
 describe('automation handlers', () => {
-  it('decides again on held money and confirms what passes', async () => {
-    const { calls, publish } = setup(true);
+  it('takes no second look when money arrives: the order was decided when placed', async () => {
+    const { calls, publish } = setup();
     await publish(() => createEvent(PAYMENT_EVENT.AUTHORIZED, { orderId: 'o1' } as never));
-    expect(calls).toEqual([
-      ['decide', 'o1', 'AUTHORIZED'],
-      ['confirm', 'o1', true],
-    ]);
-  });
-
-  it('does not confirm what the rules leave to a person, nor money with no order', async () => {
-    const { calls, publish } = setup(false);
     await publish(() => createEvent(PAYMENT_EVENT.CAPTURED, { orderId: 'o1' } as never));
-    await publish(() => createEvent(PAYMENT_EVENT.CAPTURED, { orderId: null } as never));
-    expect(calls).toEqual([['decide', 'o1', 'CAPTURED']]);
-  });
-
-  it('takes losing the race to a person calmly', async () => {
-    const { calls, publish } = setup(true, true);
-    await expect(
-      publish(() => createEvent(PAYMENT_EVENT.AUTHORIZED, { orderId: 'o1' } as never)),
-    ).resolves.toBeUndefined();
-    expect(calls.at(-1)).toEqual(['confirm', 'o1', true]);
+    expect(calls).toEqual([]);
   });
 
   it('passes moves out of «waiting» on, and how a confirmed order ended', async () => {
-    const { calls, publish } = setup(false);
+    const { calls, publish } = setup();
     const moved = (from: string, to: string, actorId: string | null) =>
       createEvent(ORDER_EVENT.STATUS_CHANGED, {
         ...ref,
@@ -94,11 +68,14 @@ describe('automation handlers', () => {
     // is the service's question.
     await publish(() => moved('COURIER_ASSIGNED', 'CANCELLED', 'desk-user'));
     await publish(() => moved('DELIVERING', 'DELIVERED', 'courier-user'));
+    // A failed trip ends the order as badly as a desk cancel.
+    await publish(() => moved('PICKING_UP', 'FAILED', 'courier-user'));
     expect(calls).toEqual([
       ['human', 'o1', 'confirm', 'desk-user'],
       ['human', 'o1', 'cancel', null],
       ['outcome', 'o1', 'cancel', 'desk-user'],
       ['outcome', 'o1', 'confirm', 'courier-user'],
+      ['outcome', 'o1', 'cancel', 'courier-user'],
     ]);
   });
 });

@@ -17,7 +17,7 @@ export const MODE_LABEL: Record<AutomationMode, { title: string; text: string }>
   },
   shadow: {
     title: 'Тень',
-    text: 'Автопилот решает каждый заказ и записывает решение, но подтверждаете вы. Его решения сравниваются с вашими — так видно, можно ли ему доверять.',
+    text: 'Автопилот решает каждый заказ и записывает решение, но подтверждаете вы. Его решения сравниваются с вашими — так видно, можно ли ему доверять. Срок ответа действует и здесь: не ответили вовремя — сработает выбранное ниже (тревога или отмена).',
   },
   live: {
     title: 'Боевой',
@@ -28,7 +28,8 @@ export const MODE_LABEL: Record<AutomationMode, { title: string; text: string }>
 export const VERDICT_LABEL: Record<DecisionVerdict, string> = {
   confirm: 'подтвердил бы',
   review: 'нужен человек',
-  wait: 'ждёт оплату',
+  // Only on decisions from before every method was paid after confirming.
+  wait: 'ждал оплату (старое правило)',
 };
 
 export const HUMAN_LABEL: Record<HumanVerdict, string> = {
@@ -37,7 +38,8 @@ export const HUMAN_LABEL: Record<HumanVerdict, string> = {
 };
 
 const REASON_TEXT: Record<DecisionReason, string> = {
-  awaiting_payment: 'Ждём оплату',
+  // No longer given: shown on old decisions only.
+  awaiting_payment: 'Ждал оплату (старое правило)',
   method_not_allowed: 'Способ оплаты только через человека',
   total_above_limit: 'Сумма выше лимита',
   too_many_items: 'Много позиций',

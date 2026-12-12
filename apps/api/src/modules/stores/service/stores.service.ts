@@ -3,7 +3,7 @@
  */
 import { PERMISSION, SEARCH_RADIUS, STORE_STATUS, type StoreStatus } from '@bazar/constants';
 import { slugify } from '@bazar/utils';
-import { minutesOfDay, tashkentParts } from '@bazar/utils';
+import { localDateKey, minutesOfDay, tashkentParts } from '@bazar/utils';
 import { Prisma } from '@prisma/client';
 import { TEMPLATE } from '@bazar/notifications';
 import type { PrismaClient } from '@prisma/client';
@@ -136,7 +136,9 @@ export class StoresService extends BaseService {
       )
       .filter(Boolean);
     const storeName = (store.name as Record<string, string>)['ru'] ?? '';
-    const day = now.toISOString().slice(0, 10);
+    // «Сегодня» is the Tashkent day: a UTC date would let a 04:00 delivery, still yesterday in UTC,
+    // collide with yesterday's announcement and stay silent.
+    const day = localDateKey(now);
     for (const buyer of buyers) {
       await this.queue.enqueue(
         QUEUE.NOTIFICATIONS,

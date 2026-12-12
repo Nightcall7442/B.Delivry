@@ -5,6 +5,7 @@
  */
 'use client';
 
+import { SETTLED_INVOICE_STATUSES } from '@bazar/constants';
 import { createT } from '@bazar/i18n';
 import { tr, unitLabel } from '@bazar/storefront';
 import type { CustomerDto, OrderDto } from '@bazar/types';
@@ -33,7 +34,8 @@ export function InvoiceView({ orderId, locale }: { orderId: string; locale: stri
 
   if (!ready || !order)
     return <main className="hall min-h-dvh p-6 text-sm text-[var(--cream-muted)]">…</main>;
-  const paid = order.paymentStatus === 'CAPTURED';
+  // The transfer came in; a part sent back since does not make the invoice unpaid again.
+  const paid = SETTLED_INVOICE_STATUSES.includes(order.paymentStatus);
   // The number stays whole («BZ-260901-HIST01» broke at a hyphen); the words around it may wrap.
   const [before = '', after = ''] = t('invoice.title', { number: '\u0001' }).split('\u0001');
   const buyerLine = [
@@ -123,7 +125,8 @@ export function InvoiceView({ orderId, locale }: { orderId: string; locale: stri
                   <td className={`${num} hidden sm:table-cell print:table-cell`}>
                     {t.money(item.unitPrice.amount)}
                   </td>
-                  <td className={num}>{t.money(item.total.amount)}</td>
+                  {/* What was weighed and bought, as the quantity beside it and the receipts say. */}
+                  <td className={num}>{t.money((item.actualTotal ?? item.total).amount)}</td>
                 </tr>
               ))}
               <tr className="border-b border-line">

@@ -25,6 +25,12 @@ describe('what the desk reads when the API refuses', () => {
       'Курьер не на смене',
     );
     expect(apiErrorText(refused(409, 'CONFLICT', 'Already paid'), 'x')).toBe('Уже оплачено');
+    expect(
+      apiErrorText(
+        refused(409, 'CONFLICT', 'A price below 50% of the list price is too deep a cut'),
+        'x',
+      ),
+    ).toBe('Слишком большая скидка: не ниже 50% цены на витрине');
     expect(apiErrorText(refused(409, 'CONFLICT', 'Something the desk never met'), 'x')).toBe(
       'Сейчас это сделать нельзя',
     );

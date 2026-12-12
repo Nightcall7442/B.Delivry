@@ -6,6 +6,7 @@ import {
   CASHBACK,
   OFFLINE_PAYMENT_METHODS,
   PAYMENT_METHOD,
+  PAYMENT_PROVIDER,
   PAYMENT_PURPOSE,
   PAYMENT_STATUS,
   PERMISSION,
@@ -62,12 +63,29 @@ export interface PaymentsServiceDeps extends ServiceDeps {
   defaultProvider: string;
 }
 
-/** Methods settled by people, not a gateway: cash at the door, the ledger, a bank transfer. */
+/**
+ * Methods settled by people, not a gateway: cash at the door, the courier's card terminal (the
+ * acquirer pays the platform; there is no transaction of ours to capture or refund through), the
+ * ledger, a bank transfer.
+ */
 const NO_PROVIDER_METHODS: readonly PaymentMethod[] = [
   PAYMENT_METHOD.CASH,
+  PAYMENT_METHOD.CARD,
   PAYMENT_METHOD.BALANCE,
   PAYMENT_METHOD.INVOICE,
 ];
+
+/**
+ * Gateways whose reversals are made in their own merchant cabinet, never from here: their adapters'
+ * refund moves no money. What the platform gives back on such a payment goes to the balance.
+ */
+const CABINET_REFUND_PROVIDERS: readonly string[] = [
+  PAYMENT_PROVIDER.PAYME,
+  PAYMENT_PROVIDER.CLICK,
+];
+
+const SHORT_BALANCE = 'Insufficient balance';
+const STALE_LINK = 'Replaced: the amount or the way to pay changed';
 
 /** The only states a payment can still be captured from; every other one is over, one way or another. */
 const CAPTURABLE: readonly PaymentStatus[] = [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.AUTHORIZED];
@@ -226,27 +244,13 @@ export class PaymentsService extends BaseService {
       throw new ConflictError('Already paid');
     }
 
-    const existing = await this.repository.findBySubject(subject);
-    const live = existing.find(
-      (payment) => payment.status !== 'FAILED' && payment.status !== 'CANCELLED',
-    );
+    const providerId = this.providerIdFor(input.method, input.provider);
     // A retried checkout must not create a second charge for the same thing.
+    const live = await this.livePayment(payable, providerId);
     if (live !== undefined) return live;
 
-    const providerId = this.providerIdFor(input.method, input.provider);
     if (input.method === PAYMENT_METHOD.BALANCE) await this.assertOwnWallet(payable.customerId);
-    const payment = await this.repository.create({
-      orderId: payable.orderId,
-      purpose: payable.purpose,
-      subject,
-      customerId: payable.customerId,
-      method: input.method,
-      provider: providerId,
-      amount: payable.amount.amount,
-      currency: payable.amount.currency,
-    });
-
-    await this.publish(createEvent(PAYMENT_EVENT.CREATED, this.eventPayload(payment)));
+    const payment = await this.open(payable, input.method, providerId);
 
     if (OFFLINE_PAYMENT_METHODS.includes(input.method)) return payment;
     if (input.method === PAYMENT_METHOD.BALANCE) return this.settleFromBalance(payment);
@@ -304,25 +308,110 @@ export class PaymentsService extends BaseService {
   }
 
   /**
-   * Pays from the customer's ledger: one debit row, captured at once. A short
-   * balance fails the payment rather than overdrawing — the screen then offers
-   * Payme or Click for the same order.
+   * A BALANCE order is charged by the platform when the goods leave the stall (the customer-perks
+   * handler, on PICKED_UP): every line is weighed by then, so the order's total is the bill. The
+   * customer chose the wallet at checkout, and that choice is the owner's word a wallet is spent on;
+   * it is the order's own customer's wallet and nobody else's. Idempotent: an order already paid,
+   * called off, or with a payment under way is left as it is (null, or that payment). A short wallet
+   * comes back as a FAILED payment, not an error, so the caller can ask for another way to pay.
+   */
+  async chargeOrderFromWallet(orderId: string): Promise<Payment | null> {
+    this.assertSystem('Only the platform charges an order from the balance');
+    const order = await this.orders.get(orderId);
+    if (order.paymentMethod !== PAYMENT_METHOD.BALANCE) {
+      throw new ConflictError('This order is not paid from the balance');
+    }
+    const payable = await this.resolvePayable(order.id);
+    if (payable.paid || payable.closed) return null;
+
+    const live = await this.livePayment(payable, PAYMENT_PROVIDER.BALANCE);
+    if (live !== undefined) return live;
+
+    const payment = await this.open(payable, PAYMENT_METHOD.BALANCE, PAYMENT_PROVIDER.BALANCE);
+    return this.debitWallet(payment);
+  }
+
+  /** What a customer's wallet holds now: what an order paid from it at pickup has to fit. */
+  async customerBalance(customerId: string): Promise<Money> {
+    const userId = await this.repository.customerUserId(customerId);
+    return userId === null ? money(0, 'UZS') : this.balance(userId);
+  }
+
+  /**
+   * The payment a retried checkout gets back instead of a second charge. A link nobody has used at
+   * the provider yet (PENDING, no transaction there) has its amount and its gateway baked in: after
+   * a reprice, or when another way to pay is asked for, it would charge the old figure or the wrong
+   * gateway. So it is cancelled — the provider holds nothing, there is nobody to call — and a fresh
+   * one is made. A payment the provider holds or has settled is never touched.
+   */
+  private async livePayment(payable: Payable, providerId: string): Promise<Payment | undefined> {
+    for (const payment of await this.repository.findBySubject(payable.subject)) {
+      if (payment.status === PAYMENT_STATUS.FAILED || payment.status === PAYMENT_STATUS.CANCELLED) {
+        continue;
+      }
+      const stale =
+        payment.status === PAYMENT_STATUS.PENDING &&
+        payment.externalId === null &&
+        (payment.amount !== payable.amount.amount || payment.provider !== providerId);
+      if (!stale) return payment;
+      // The order's payment status stays as it is: it still waits for the money, only the link
+      // changes.
+      if (await this.repository.cancelUnusedLink(payment.id, STALE_LINK)) continue;
+      // A gateway took the link up a moment ago: it is that gateway's payment now, live after all.
+      return this.getOrThrow(payment.id);
+    }
+    return undefined;
+  }
+
+  /** A new payment row for `payable`, at its amount now; told to the rest of the platform. */
+  private async open(
+    payable: Payable,
+    method: PaymentMethod,
+    providerId: string,
+  ): Promise<Payment> {
+    const payment = await this.repository.create({
+      orderId: payable.orderId,
+      purpose: payable.purpose,
+      subject: payable.subject,
+      customerId: payable.customerId,
+      method,
+      provider: providerId,
+      amount: payable.amount.amount,
+      currency: payable.amount.currency,
+    });
+    await this.publish(createEvent(PAYMENT_EVENT.CREATED, this.eventPayload(payment)));
+    return payment;
+  }
+
+  /**
+   * Pays from the customer's ledger on their own word: a short balance is refused rather than
+   * overdrawn — the screen then offers Payme or Click for the same thing.
    */
   private async settleFromBalance(payment: Payment): Promise<Payment> {
+    const settled = await this.debitWallet(payment);
+    if (settled.status === PAYMENT_STATUS.FAILED) throw new PaymentFailedError(SHORT_BALANCE);
+    return settled;
+  }
+
+  /**
+   * One debit row, captured at once; FAILED (and said so in an event) when the wallet does not
+   * cover the payment, which never overdraws it.
+   */
+  private async debitWallet(payment: Payment): Promise<Payment> {
     const userId = await this.repository.customerUserId(payment.customerId);
     const amount = money(payment.amount, payment.currency as Currency);
     const balance = userId === null ? money(0, amount.currency) : await this.balance(userId);
     if (userId === null || compare(balance, amount) < 0) {
       const failed = await this.repository.updateStatus(payment.id, PAYMENT_STATUS.FAILED, {
-        failureReason: 'Insufficient balance',
+        failureReason: SHORT_BALANCE,
       });
       await this.publish(
         createEvent(PAYMENT_EVENT.FAILED, {
           ...this.eventPayload(failed),
-          reason: 'Insufficient balance',
+          reason: SHORT_BALANCE,
         }),
       );
-      throw new PaymentFailedError('Insufficient balance');
+      return failed;
     }
     await this.creditWallet({
       userId,
@@ -418,6 +507,46 @@ export class PaymentsService extends BaseService {
   }
 
   /**
+   * The order was paid at the door another way (`keep`: cash, or the courier's terminal). A charge
+   * still open for it by any other method will not be paid now, and left open it could be: the
+   * customer finishing an online checkout later would pay twice, and `create` would hand that row
+   * back instead of one for what changed hands. Each is cancelled only while it is still open: a
+   * capture that landed a moment earlier is money taken, and stays.
+   */
+  async cancelOpenCharges(orderId: string, keep: PaymentMethod, reason: string): Promise<number> {
+    this.assertSettler();
+    let cancelled = 0;
+    for (const payment of await this.repository.findBySubject(orderId)) {
+      if (payment.method === keep || !CAPTURABLE.includes(payment.status)) continue;
+      const closed = await this.repository.cancelIfOpen(payment.id, reason);
+      if (closed === null) continue;
+      cancelled += 1;
+      await this.voidAtProvider(closed, reason);
+      await this.publish(
+        createEvent(PAYMENT_EVENT.CANCELLED, { ...this.eventPayload(closed), reason }),
+      );
+    }
+    return cancelled;
+  }
+
+  /**
+   * Tells the gateway the charge is off, where there is one. Best effort: the row is cancelled
+   * already, which is what stops it being captured here; a gateway that does not hear of it only
+   * keeps a transaction that nobody will complete.
+   */
+  private async voidAtProvider(payment: Payment, reason: string): Promise<void> {
+    if (NO_PROVIDER_METHODS.includes(payment.method) || payment.externalId === null) return;
+    try {
+      await this.provider(payment.provider).cancel(payment.externalId, reason);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, paymentId: payment.id },
+        'open charge cancelled here, not at the provider',
+      );
+    }
+  }
+
+  /**
    * The flip to CAPTURED, and the courier's cash debt that goes with it, as one serializable unit:
    * the status is read again inside it, so two captures racing for one payment cannot both see
    * "not yet" and both write — one commits, the other retries and finds it done.
@@ -457,8 +586,9 @@ export class PaymentsService extends BaseService {
   }
 
   /**
-   * Refunds, in part or in full. Refusing to refund more than was captured is
-   * the whole job here: everything else is the provider's problem.
+   * Refunds, in part or in full. Refusing to refund more than was captured is the whole job here:
+   * the money goes back through the provider where the provider can send it, and to the customer's
+   * balance where it cannot (cash, and Payme and Click, which reverse only from their cabinet).
    */
   async refund(paymentId: string, input: RefundInput): Promise<Payment> {
     this.authorize(PERMISSION.PAYMENT_REFUND);
@@ -504,20 +634,28 @@ export class PaymentsService extends BaseService {
       }
     };
 
-    if (!NO_PROVIDER_METHODS.includes(payment.method)) {
-      const provider = this.provider(payment.provider);
-      const record = (result: { status: PaymentStatus; externalId: string | null }) =>
-        this.repository.recordTransaction({
-          paymentId,
-          type: 'REFUND',
-          status: result.status,
-          amount: amount.amount,
-          currency: amount.currency,
-          externalId: result.externalId,
-          // Keyed on the amount so two different partial refunds both go through.
-          idempotencyKey: `payment:${paymentId}:refund:${amount.amount}:${randomUUID()}`,
-        });
+    const record = (result: { status: PaymentStatus; externalId: string | null }, raw?: unknown) =>
+      this.repository.recordTransaction({
+        paymentId,
+        type: 'REFUND',
+        status: result.status,
+        amount: amount.amount,
+        currency: amount.currency,
+        externalId: result.externalId,
+        // Keyed on the amount so two different partial refunds both go through.
+        idempotencyKey: `payment:${paymentId}:refund:${amount.amount}:${randomUUID()}`,
+        raw,
+      });
 
+    if (this.refundsToBalance(payment)) {
+      // Nothing goes back through the gateway, so the provider is not asked to pretend it did: the
+      // money becomes store credit, and the row says so.
+      await unclaimed(() => this.creditRefund(payment, amount, input.reason));
+      if (!NO_PROVIDER_METHODS.includes(payment.method)) {
+        await record({ status: PAYMENT_STATUS.REFUNDED, externalId: null }, { to: 'balance' });
+      }
+    } else {
+      const provider = this.provider(payment.provider);
       const result = await unclaimed(async () => {
         const refunded = await provider.refund(payment.externalId ?? '', amount, input.reason);
         if (refunded.status === PAYMENT_STATUS.FAILED) {
@@ -527,19 +665,6 @@ export class PaymentsService extends BaseService {
         return refunded;
       });
       await record(result);
-    } else {
-      // Cash cannot be sent back through a provider, so it becomes store credit.
-      await unclaimed(async () => {
-        const userId = await this.repository.customerUserId(payment.customerId);
-        if (userId === null) throw new NotFoundError('Customer', payment.customerId);
-        await this.creditWallet({
-          userId,
-          type: 'REFUND',
-          amount,
-          orderId: payment.orderId,
-          comment: input.reason,
-        });
-      });
     }
 
     const refreshed = await this.getOrThrow(paymentId);
@@ -563,6 +688,65 @@ export class PaymentsService extends BaseService {
     );
 
     return updated;
+  }
+
+  /**
+   * The gateway has already sent the whole payment back to the card (Payme's CancelTransaction on a
+   * performed transaction): this only writes it down — refunded in full, the order following through
+   * the event — and never pays the balance as well. Claimed from nothing returned yet: had part of it
+   * gone to the balance meanwhile, the card refund would pay the customer a second time, so it is
+   * refused instead. Only a verified provider callback says this.
+   */
+  async recordProviderReversal(paymentId: string, reason: string): Promise<Payment> {
+    this.assertSystem('Only a provider callback reports its own reversal');
+    const payment = await this.getOrThrow(paymentId);
+    if (!(await this.repository.claimRefundFrom(payment.id, 0, payment.amount))) {
+      throw new ConflictError('Part of this payment has already been returned to the balance');
+    }
+    await this.repository.recordTransaction({
+      paymentId,
+      type: 'REFUND',
+      status: PAYMENT_STATUS.REFUNDED,
+      amount: payment.amount,
+      currency: payment.currency,
+      externalId: payment.externalId,
+      idempotencyKey: `${payment.provider}:${payment.externalId ?? payment.id}:reversal`,
+      raw: { reason, to: 'card' },
+    });
+    // The reason is kept where a cancelled transaction keeps it: Payme asks for it back.
+    const updated = await this.repository.updateStatus(payment.id, PAYMENT_STATUS.REFUNDED, {
+      failureReason: reason,
+    });
+    await this.publish(
+      createEvent(PAYMENT_EVENT.REFUNDED, {
+        ...this.eventPayload(updated),
+        refundedAmount: payment.amount,
+        reason,
+        full: true,
+      }),
+    );
+    return updated;
+  }
+
+  /** Cash, the ledger, a bank transfer, and the gateways that reverse only from their cabinet. */
+  private refundsToBalance(payment: Payment): boolean {
+    return (
+      NO_PROVIDER_METHODS.includes(payment.method) ||
+      CABINET_REFUND_PROVIDERS.includes(payment.provider)
+    );
+  }
+
+  /** Store credit for the payment's customer: where every refund the gateways cannot make goes. */
+  private async creditRefund(payment: Payment, amount: Money, reason: string): Promise<void> {
+    const userId = await this.repository.customerUserId(payment.customerId);
+    if (userId === null) throw new NotFoundError('Customer', payment.customerId);
+    await this.creditWallet({
+      userId,
+      type: 'REFUND',
+      amount,
+      orderId: payment.orderId,
+      comment: reason,
+    });
   }
 
   /**
@@ -612,15 +796,7 @@ export class PaymentsService extends BaseService {
     }
     const amount = money(minor, payment.currency as Currency);
     try {
-      const userId = await this.repository.customerUserId(payment.customerId);
-      if (userId === null) throw new NotFoundError('Customer', payment.customerId);
-      await this.creditWallet({
-        userId,
-        type: 'REFUND',
-        amount,
-        orderId: payment.orderId,
-        comment: reason,
-      });
+      await this.creditRefund(payment, amount, reason);
     } catch (error) {
       await this.repository.releaseRefund(payment.id, minor);
       throw error;
@@ -846,7 +1022,11 @@ export class PaymentsService extends BaseService {
     }
   }
 
-  /** A wallet is spent on its owner's own word: never by a callback, the desk or another account. */
+  /**
+   * A wallet is spent on its owner's own word: never by a callback, the desk or another account.
+   * The one charge the platform makes on it — a BALANCE order at pickup — has its own door,
+   * `chargeOrderFromWallet`, where the owner's word is the payment method chosen at checkout.
+   */
   private async assertOwnWallet(customerId: string): Promise<void> {
     const owner = await this.repository.customerUserId(customerId);
     const caller = this.payer();
@@ -857,6 +1037,8 @@ export class PaymentsService extends BaseService {
 
   private providerIdFor(method: PaymentMethod, requested?: string): string {
     if (method === PAYMENT_METHOD.CASH) return 'cash';
+    // A label for reports, not a provider: nothing is ever asked of a terminal payment's provider.
+    if (method === PAYMENT_METHOD.CARD) return 'terminal';
     if (method === PAYMENT_METHOD.BALANCE) return 'balance';
     if (method === PAYMENT_METHOD.INVOICE) return 'invoice';
     if (requested !== undefined) return this.provider(requested).id;

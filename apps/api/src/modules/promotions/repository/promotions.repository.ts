@@ -70,18 +70,28 @@ export class PromotionsRepository extends BaseRepository {
     });
   }
 
-  /** Order cancelled before delivery: the coupon goes back to the customer. */
-  async releaseRedemption(orderId: string): Promise<void> {
-    const redemption = await this.prisma.couponRedemption.findUnique({ where: { orderId } });
-    if (redemption === null) return;
-
-    await this.prisma.$transaction([
-      this.prisma.couponRedemption.delete({ where: { orderId } }),
-      this.prisma.coupon.update({
-        where: { id: redemption.couponId },
+  /**
+   * The order never reached the door (cancelled, or failed on the way): the coupon goes back to the
+   * customer and the use it took is free again. Safe to run twice — an event delivered again, or
+   * two handlers at once: only the call whose delete removed the row gives the use back (a second
+   * delete waits for the first one's row lock and then finds nothing), and the counter never goes
+   * below zero. True when a use was given back.
+   */
+  async releaseRedemption(orderId: string): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const redemption = await tx.couponRedemption.findUnique({
+        where: { orderId },
+        select: { couponId: true },
+      });
+      if (redemption === null) return false;
+      const gone = await tx.couponRedemption.deleteMany({ where: { orderId } });
+      if (gone.count === 0) return false;
+      await tx.coupon.updateMany({
+        where: { id: redemption.couponId, redemptionCount: { gt: 0 } },
         data: { redemptionCount: { decrement: 1 } },
-      }),
-    ]);
+      });
+      return true;
+    });
   }
 
   async listPromotions(filters: PromotionListFilters): Promise<PaginatedResult<Promotion>> {

@@ -14,6 +14,7 @@ import {
 import {
   addressLabel,
   agreedLineTotal,
+  balanceCovers,
   checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
@@ -34,6 +35,7 @@ import {
   substitutionText,
   TOP_UP_KG,
   tr,
+  tripBillLimit,
 } from '@bazar/storefront';
 import type { HaggleDto, OrderQuoteDto } from '@bazar/types';
 import { useRouter } from 'expo-router';
@@ -211,7 +213,7 @@ export function CheckoutScreen({
   const [forSomeone, setForSomeone] = useState(false);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
-  // Pay from balance: cashback, refunds, referral bonuses. Charged after weighing.
+  // Pay from balance: cashback, refunds, referral bonuses. Charged when the goods leave the stall.
   const [balance, setBalance] = useState(0);
   useEffect(() => {
     if (!user) return;
@@ -307,17 +309,24 @@ export function CheckoutScreen({
   // Every line of the trip, priced as the receipt shows it: what the weighed share is taken of.
   const pricedLines = priceLines(orderLines, haggles);
   const weighedGoods = hasWeighedLines(pricedLines);
+  // Each stall's lines, in the trip's order (the order its quotes come in).
+  const stalls = store
+    ? [{ store, group }, ...followers].map((part) => ({
+        store: part.store,
+        lines: priceLines(part.group?.lines ?? [], haggles),
+      }))
+    : [];
   // One limit per stall with weighed goods, from that stall's own quote (the trip's order).
-  const stallLimits = store
-    ? stallBillLimits(
-        [{ store, group }, ...followers].map((part) => ({
-          store: part.store,
-          lines: priceLines(part.group?.lines ?? [], haggles),
-        })),
-        stallQuotes,
-        overrun,
-      )
-    : null;
+  const stallLimits = store ? stallBillLimits(stalls, stallQuotes, overrun) : null;
+  // The wallet has to cover the most the whole trip may come to, or the API refuses BALANCE.
+  const billLimit = tripBillLimit(stalls, stallQuotes, overrun);
+  const walletCovers = balanceCovers(balance, billLimit);
+  // A choice the wallet no longer covers (a bigger basket, a wider limit) falls back to cash.
+  useEffect(() => {
+    if (payment === PAYMENT_METHOD.BALANCE && billLimit !== null && !walletCovers) {
+      setPayment(PAYMENT_METHOD.CASH);
+    }
+  }, [payment, billLimit, walletCovers]);
   const deliverable = quote?.deliverable ?? false;
   // A disabled button explains nothing: it carries the reason itself.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -474,14 +483,14 @@ export function CheckoutScreen({
               {t('checkout.spendBalance')}
             </Text>
             <Text role="caption">
-              {balance >= total
+              {walletCovers
                 ? t('checkout.balanceHave', { amount: t.money(balance) })
                 : t('checkout.balanceShort', { amount: t.money(balance) })}
             </Text>
           </View>
           <Switch
             value={payment === PAYMENT_METHOD.BALANCE}
-            disabled={balance < total}
+            disabled={!walletCovers}
             onValueChange={(on) => setPayment(on ? PAYMENT_METHOD.BALANCE : PAYMENT_METHOD.CASH)}
             trackColor={{ true: color.brand500, false: color.lineStrong }}
             thumbColor={color.white}
@@ -534,7 +543,7 @@ export function CheckoutScreen({
       <Panel style={{ paddingVertical: 4 }}>
         {[
           ...METHODS,
-          ...(balance > 0
+          ...(walletCovers
             ? [{ method: PAYMENT_METHOD.BALANCE, icon: <Card color={color.brand600} /> }]
             : []),
           ...(business

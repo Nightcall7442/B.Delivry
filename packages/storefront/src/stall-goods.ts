@@ -9,6 +9,7 @@
 import {
   CURRENCY_MINOR_UNITS,
   DEFAULT_CURRENCY,
+  HAGGLE,
   PRODUCT_UNIT,
   type Currency,
   type ProductUnit,
@@ -217,11 +218,14 @@ export function parseSaleInput(text: string, price: MoneyDto): InputResult<numbe
   return parsed;
 }
 
+/** The API refuses a price under HAGGLE.MIN_SHARE of the list price; the desk reads why. */
+export const COUNTER_TOO_LOW = `Слишком большая скидка: не ниже ${HAGGLE.MIN_SHARE * 100}% цены на витрине`;
+
 /**
  * The desk's own number for a customer's «попросить скидку», in soum as typed → minor units.
  * Between what the customer offers and the price on the counter: lower is a bigger discount than
  * anyone asked for (a typo with a missing zero), and the list price itself is no discount — the
- * desk declines instead.
+ * desk declines instead. The API's floor holds too: the list price may have gone up since the ask.
  */
 export function parseCounterPrice(
   text: string,
@@ -234,6 +238,9 @@ export function parseCounterPrice(
   }
   if (price.value >= ask.listPrice.amount) {
     return { ok: false, error: 'Цена должна быть ниже, чем на витрине, — или откажите' };
+  }
+  if (price.value < ask.listPrice.amount * HAGGLE.MIN_SHARE) {
+    return { ok: false, error: COUNTER_TOO_LOW };
   }
   return price;
 }

@@ -565,6 +565,9 @@ model CartSubscription {
   addressId     String
   paymentMethod PaymentMethod
   items         Json
+  // The customer's bill-limit choice for each order it places (percent of the weighed lines), as
+  // on the order it was made from. Null — the default.
+  overrunPercent Int?
 
   // Local (Asia/Tashkent) weekday 0 = Sunday … 6 = Saturday, and the slot's start hour.
   weekday Int
@@ -1136,6 +1139,10 @@ model Order {
   // plus their chosen share of the weighed lines. Null on orders placed before the limit existed.
   // The column keeps its first name (and its CHECK constraint, orders_max_total_check).
   billLimit          Int?               @map("maxTotal")
+  // The share (percent) of the weighed lines the customer let the bill grow by — the choice the
+  // limit above was made with («Не дороже» is 0). Kept so a repeat of this order, and a
+  // subscription made from it, hold the customer to the same choice. Null on orders placed before.
+  overrunPercent     Int?
   vendorComment      String?
   cancelReason       String?
   // null = as soon as possible.

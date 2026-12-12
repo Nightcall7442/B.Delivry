@@ -7,7 +7,7 @@
  * to and works nothing in the system, so the VENDOR role is refused everywhere, whatever it asks
  * for. Who may do what follows the roles, through the real `can()`.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { StoresService, reportWindow } from '../../src/modules/stores/service/stores.service.js';
@@ -86,7 +86,8 @@ function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {})
         async findMany(query: Record<string, unknown>) {
           reads.orders += 1;
           orderQueries.push(query);
-          return [];
+          // `buyers` stands for the season's customers the announcement goes to.
+          return (extra['buyers'] as unknown[] | undefined) ?? [];
         },
       },
     },
@@ -297,6 +298,27 @@ describe('ticking off the morning’s arrivals', () => {
       expect(reads.products).toBe(0);
       expect(enqueued).toEqual([]);
     }
+  });
+});
+
+describe('announcing the morning’s arrivals', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('says it once per Tashkent day, not per UTC day', async () => {
+    // 01:00 on the 12th in Tashkent is still the 11th in UTC.
+    vi.useFakeTimers({ now: new Date('2026-12-11T20:00:00Z'), toFake: ['Date'] });
+    const { svc, enqueued } = service('ACTIVE', { buyers: [{ customerId: 'cust-1' }] });
+    await runWithContext(asOperator, () =>
+      svc.markArrivals('st1', { productIds: ['p1'], announce: true }),
+    );
+    const [, , payload, options] = enqueued[0] as [
+      string,
+      string,
+      Record<string, unknown>,
+      unknown,
+    ];
+    expect(payload['idempotencyKey']).toBe('arrivals:st1:2026-12-12:cust-1');
+    expect(options).toEqual({ jobId: 'arrivals:st1:2026-12-12:cust-1' });
   });
 });
 

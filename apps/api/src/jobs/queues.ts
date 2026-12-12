@@ -47,6 +47,11 @@ export interface FindCourierJob extends TenantJob {
   radiusMeters: number;
   attempt: number;
   /**
+   * When this run's first round went out (epoch ms): the search goes on until
+   * COURIER_SEARCH_TTL_SECONDS after it. Absent on a run's first job, which sets it.
+   */
+  startedAt?: number;
+  /**
    * Names one search run. The retry ids carry it, because BullMQ keeps finished jobs and drops an
    * add whose id it still holds: two runs for one order would otherwise share `…-2`, `…-3`, and the
    * second run's retries would vanish after its first round.
@@ -121,13 +126,16 @@ export interface CleanupJob {
   target: 'carts' | 'otps' | 'sessions' | 'locations';
 }
 
+/**
+ * The nightly jobs name no day on the schedule: the run works out the Tashkent day that just ended
+ * (`jobs/report-day.ts`). A run by hand may name one, «2026-12-11».
+ */
 export interface AnalyticsSnapshotJob extends TenantJob {
-  /** ISO date of the local day being aggregated. */
-  date: string;
+  date?: string;
 }
 
 export interface DailyReportsJob extends TenantJob {
-  date: string;
+  date?: string;
 }
 
 /** Maps a job name to its payload, so enqueue sites cannot send the wrong shape. */

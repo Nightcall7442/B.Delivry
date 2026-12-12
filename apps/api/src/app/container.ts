@@ -435,6 +435,8 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     // Built just below; asked only once a weighing comes in.
     settleOverdueAsks: (orderId): Promise<void> => substitutions.settleOverdueOf(orderId),
     isWeighingPhoto: ownUpload([STORAGE_FOLDER.WEIGHING]),
+    // Built below on this one; asked only when a BALANCE order is placed.
+    walletBalanceOf: async (customerId) => (await payments.customerBalance(customerId)).amount,
   });
   const substitutions: SubstitutionsService = new SubstitutionsService({
     ...deps,
@@ -605,8 +607,9 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     recipient: { orders, notifications },
     delivery,
     favorites,
-    autopilot: { automation, orders, logger },
+    autopilot: { automation },
     sensors: { automation, products, looks, queue, realtime, logger },
+    coupons: { promotions },
   });
 
   const container: Container = {

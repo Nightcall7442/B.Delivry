@@ -2,6 +2,7 @@ import type { HaggleDto } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 
 import {
+  COUNTER_TOO_LOW,
   MAX_PRICE_MINOR,
   isSoldOut,
   parseCounterPrice,
@@ -227,6 +228,12 @@ describe('parseCounterPrice', () => {
     for (const bad of ['', '0', 'дёшево']) {
       expect(parseCounterPrice(bad, ask)).toMatchObject({ ok: false });
     }
+  });
+
+  it('keeps the API’s floor when the list price went up after the ask', () => {
+    const raised = { ...ask, listPrice: { amount: 2_000_000, currency: 'UZS' } } as typeof ask;
+    expect(parseCounterPrice('9 500', raised)).toEqual({ ok: false, error: COUNTER_TOO_LOW });
+    expect(parseCounterPrice('10 000', raised)).toEqual({ ok: true, value: 1_000_000 });
   });
 });
 

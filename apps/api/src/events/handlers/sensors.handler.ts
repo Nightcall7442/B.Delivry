@@ -1,8 +1,9 @@
 /**
  * The courier as the desk's eyes at the bazaar. Their weighing report (order.repriced) says two
  * things nobody had to type in:
- *   the stall ran out of something → it comes off sale for a few hours, so the next customers are
- *     not sold it; the desk sees it at once and may put it back by hand;
+ *   the stall ran out of something (a line not bought, or filled with a replacement) → it comes off
+ *     sale for a few hours, so the next customers are not sold it; the desk sees it at once and may
+ *     put it back by hand;
  *   a good was photographed on the scale → every «Покажите товар» waiting for it is answered.
  * What each does, and whether at all, is the tenant's automation policy.
  */
@@ -32,16 +33,19 @@ export interface SensorHandlerDeps {
 
 export function registerSensorHandlers(events: EventBus, deps: SensorHandlerDeps): void {
   events.on(ORDER_EVENT.REPRICED, async (event) => {
-    const { missing, photos, cityId, orderId } = event.payload;
-    if (missing.length === 0 && photos.length === 0) return;
+    const { missing, replaced, photos, cityId, orderId } = event.payload;
+    if (missing.length === 0 && replaced.length === 0 && photos.length === 0) return;
     await runWithContext(systemContext(event.tenantId, `sensors:${event.id}`, 'uz'), async () => {
       const sensors = await deps.automation.sensors();
 
-      /** Off sale, its restore queued, the city's desk told. */
+      /**
+       * Off sale, its restore queued, the city's desk told. A good already off on an earlier report
+       * stays off for longer: it gets a restore for the new time, but the desk already heard of it.
+       */
       const hideMissing = async (productId: string, until: Date): Promise<void> => {
         const hidden = await deps.products.hideAsMissing(productId, until);
         if (hidden === null) return;
-        automationSensors.labels('hidden').inc();
+        automationSensors.labels(hidden.extended ? 'hidden_longer' : 'hidden').inc();
         const payload: RestoreHiddenProductJob = {
           tenantId: event.tenantId,
           productId,
@@ -52,13 +56,14 @@ export function registerSensorHandlers(events: EventBus, deps: SensorHandlerDeps
           JOB.RESTORE_HIDDEN_PRODUCT,
           payload,
           {
-            // One restore per hide: `hideAsMissing` only hides a good that is on sale, so a later
-            // report while it is off neither moves the time on nor queues another job. A job lost
-            // here is the minute sweep's (`restoreAllDue`) to make up for.
+            // One restore per time: a later report moves the time on and queues its own, and the
+            // earlier one finds the good not due yet and leaves it. A job lost here is the minute
+            // sweep's (`restoreAllDue`) to make up for.
             jobId: `restore-hidden:${productId}:${until.getTime()}`,
             delayMs: until.getTime() - Date.now(),
           },
         );
+        if (hidden.extended) return;
         await deps.realtime.emit(room.operator(cityId), WS_EVENT.OPERATOR_ATTENTION, {
           kind: 'product.hidden',
           productId,
@@ -74,7 +79,10 @@ export function registerSensorHandlers(events: EventBus, deps: SensorHandlerDeps
       // is logged and skipped, and the rest of the report still counts.
       if (sensors.hideMissingHours !== null) {
         const until = new Date(Date.now() + sensors.hideMissingHours * 3_600_000);
-        for (const productId of new Set(missing.flatMap((line) => line.productId ?? []))) {
+        // A line filled with a replacement is a good the stall did not have, as much as a line not
+        // bought at all.
+        const out = [...missing.flatMap((line) => line.productId ?? []), ...replaced];
+        for (const productId of new Set(out)) {
           try {
             await hideMissing(productId, until);
           } catch (error) {

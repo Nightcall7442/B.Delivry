@@ -557,3 +557,60 @@ describe('the promotions tables', () => {
     ).rejects.toBeInstanceOf(ConflictError);
   });
 });
+
+describe('giving a coupon back', () => {
+  /** One coupon and its redemptions, behind the calls the release makes inside its transaction. */
+  function tables(redemptionCount: number, orderIds: string[]) {
+    const state = {
+      redemptionCount,
+      redemptions: orderIds.map((orderId) => ({ couponId: 'coupon-1', orderId })),
+    };
+    const tx = {
+      couponRedemption: {
+        async findUnique({ where }: { where: { orderId: string } }) {
+          return state.redemptions.find((r) => r.orderId === where.orderId) ?? null;
+        },
+        async deleteMany({ where }: { where: { orderId: string } }) {
+          const before = state.redemptions.length;
+          state.redemptions = state.redemptions.filter((r) => r.orderId !== where.orderId);
+          return { count: before - state.redemptions.length };
+        },
+      },
+      coupon: {
+        async updateMany({ where }: { where: { redemptionCount: { gt: number } } }) {
+          if (state.redemptionCount <= where.redemptionCount.gt) return { count: 0 };
+          state.redemptionCount -= 1;
+          return { count: 1 };
+        },
+      },
+    };
+    const prisma = { $transaction: (work: (t: typeof tx) => Promise<unknown>) => work(tx) };
+    return { state, repository: new PromotionsRepository(prisma as never) };
+  }
+
+  it('frees the use once, however many times the order’s end is heard', async () => {
+    const { state, repository } = tables(2, ['o1', 'o2']);
+    await runWithContext(asPlatform, async () => {
+      await expect(repository.releaseRedemption('o1')).resolves.toBe(true);
+      await expect(repository.releaseRedemption('o1')).resolves.toBe(false);
+    });
+    expect(state).toEqual({
+      redemptionCount: 1,
+      redemptions: [{ couponId: 'coupon-1', orderId: 'o2' }],
+    });
+  });
+
+  it('has nothing to give back for an order placed without a coupon', async () => {
+    const { state, repository } = tables(1, ['o1']);
+    await runWithContext(asPlatform, () =>
+      expect(repository.releaseRedemption('o9')).resolves.toBe(false),
+    );
+    expect(state.redemptionCount).toBe(1);
+  });
+
+  it('never takes the counter below zero', async () => {
+    const { state, repository } = tables(0, ['o1']);
+    await runWithContext(asPlatform, () => repository.releaseRedemption('o1'));
+    expect(state).toEqual({ redemptionCount: 0, redemptions: [] });
+  });
+});

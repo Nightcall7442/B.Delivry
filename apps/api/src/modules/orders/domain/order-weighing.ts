@@ -2,7 +2,12 @@
  * What was actually bought: when the bill may still be corrected, and by how much — weighed goods
  * by what a scale shows, and any line short or not at all when the stall did not have it.
  */
-import { PRODUCT_UNIT, WEIGHTED_UNITS, type ProductUnit } from '@bazar/constants';
+import {
+  PRODUCT_UNIT,
+  SUBSTITUTION_ANSWER,
+  WEIGHTED_UNITS,
+  type ProductUnit,
+} from '@bazar/constants';
 import type { ActualQuantity } from '../types/index.js';
 
 /** A scale differs from the order by a handful of grams or a slice more, not by a multiple. */
@@ -106,13 +111,28 @@ export function newlyMissing(
 }
 
 /**
+ * Lines the customer agreed to have swapped for something like them («Заменить похожим»). What the
+ * courier weighs on such a line is the replacement, not the good that was ordered.
+ */
+export function replacedLineIds(
+  asks: readonly { orderItemId: string; answer: string | null }[],
+): Set<string> {
+  return new Set(
+    asks.filter((ask) => ask.answer === SUBSTITUTION_ANSWER.REPLACE).map((ask) => ask.orderItemId),
+  );
+}
+
+/**
  * Fresh photos of goods on the scale: the courier's eyes, which may answer «Покажите товар». Only
  * of a good that still exists and was bought; a photo sent again with a later report is the same
- * old shot, not a live look (the repository keeps its time the same way).
+ * old shot, not a live look (the repository keeps its time the same way). A replaced line's photo
+ * shows the replacement: it would answer «Покажите товар» about the ordered good with a picture of
+ * something else.
  */
 export function freshScalePhotos(
   lines: readonly WeighedLine[],
   report: readonly ActualQuantity[],
+  replaced: ReadonlySet<string> = new Set(),
 ): { productId: string; url: string }[] {
   const byId = new Map(lines.map((line) => [line.id, line]));
   return report.flatMap((reported) => {
@@ -120,9 +140,29 @@ export function freshScalePhotos(
     return reported.photoUrl === undefined ||
       line === undefined ||
       line.productId === null ||
+      replaced.has(line.id) ||
       reported.actualQuantity === 0 ||
       reported.photoUrl === line.weighingPhotoUrl
       ? []
       : [{ productId: line.productId, url: reported.photoUrl }];
+  });
+}
+
+/**
+ * Goods the stall did not have although their line was bought: the line was filled with a
+ * replacement. For the shelf that is the same news as a line not bought at all — the ordered good
+ * is out — even though the customer is not told it is missing (they agreed to the swap).
+ */
+export function replacedGoods(
+  lines: readonly WeighedLine[],
+  report: readonly ActualQuantity[],
+  replaced: ReadonlySet<string>,
+): string[] {
+  const byId = new Map(lines.map((line) => [line.id, line]));
+  return report.flatMap((reported) => {
+    const line = byId.get(reported.orderItemId);
+    return line === undefined || line.productId === null || !replaced.has(line.id)
+      ? []
+      : [line.productId];
   });
 }

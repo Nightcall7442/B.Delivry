@@ -10,6 +10,7 @@
  */
 import { PAYMENT_METHOD, PAYMENT_STATUS } from '@bazar/constants';
 import type { Payment, PaymentTransaction } from '@prisma/client';
+import { ConflictError } from '../../../common/errors/index.js';
 import type { Logger } from '../../../infrastructure/logger/index.js';
 import type { PaymentsRepository } from '../repository/payments.repository.js';
 import type { PaymentsService } from './payments.service.js';
@@ -22,7 +23,11 @@ const PROVIDER = 'payme';
 /** Twelve hours: a created transaction Payme never performed is dead. */
 const TRANSACTION_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 
-const CANCEL_REASON = { TIMEOUT: 4, REFUND: 5 } as const;
+/**
+ * Payme's cancel reasons we give ourselves. 3 is its «ошибка выполнения транзакции»: the order
+ * changed under the transaction (called off, paid another way, repriced) and cannot be performed.
+ */
+const CANCEL_REASON = { ORDER_CHANGED: 3, TIMEOUT: 4, REFUND: 5 } as const;
 
 const MESSAGES = {
   auth: { ru: 'Недостаточно привилегий', uz: 'Huquq yetarli emas', en: 'Insufficient privilege' },
@@ -55,6 +60,11 @@ const MESSAGES = {
     ru: 'Заказ выполнен, отмена невозможна',
     uz: 'Buyurtma bajarilgan, bekor qilib bo‘lmaydi',
     en: 'Order is complete, cannot cancel',
+  },
+  refunded: {
+    ru: 'Часть платежа уже возвращена, отмена невозможна',
+    uz: 'To‘lovning bir qismi allaqachon qaytarilgan, bekor qilib bo‘lmaydi',
+    en: 'Part of the payment was already refunded, cannot cancel',
   },
 } as const;
 
@@ -247,6 +257,12 @@ export class PaymeMerchantApi {
       await this.cancelPayment(payment, CANCEL_REASON.TIMEOUT);
       throw new PaymeError(PAYME_ERROR.CANNOT_PERFORM, MESSAGES.state);
     }
+    // Between CreateTransaction and now the order may have been called off, paid another way or
+    // repriced: money taken now would only have to go back, so the transaction is cancelled instead.
+    if (!(await this.stillPayable(payment))) {
+      await this.cancelPayment(payment, CANCEL_REASON.ORDER_CHANGED);
+      throw new PaymeError(PAYME_ERROR.CANNOT_PERFORM, MESSAGES.state);
+    }
 
     const captured = await this.deps.payments.capture(payment.id);
     return {
@@ -275,12 +291,24 @@ export class PaymeMerchantApi {
       if (!payable.refundable) {
         throw new PaymeError(PAYME_ERROR.CANNOT_CANCEL, MESSAGES.cancel);
       }
-      const refunded = await this.deps.payments.refund(payment.id, {
-        reason: `Payme cancel reason ${reason}`,
-      });
+      // Payme sends the whole amount back to the card. Part of it (or all) already went to the
+      // balance — a line the stall did not have, a desk refund — so that would pay twice.
+      if (payment.refundedAmount > 0) {
+        throw new PaymeError(PAYME_ERROR.CANNOT_CANCEL, MESSAGES.refunded);
+      }
+      // Recorded only: the money is on its way back to the card, not to the balance.
+      const reversed = await this.deps.payments
+        .recordProviderReversal(payment.id, reasonText(reason))
+        .catch((error: unknown) => {
+          // A balance refund landed between the read above and the claim.
+          if (error instanceof ConflictError) {
+            throw new PaymeError(PAYME_ERROR.CANNOT_CANCEL, MESSAGES.refunded);
+          }
+          throw error;
+        });
       return {
         transaction: payment.id,
-        cancel_time: refunded.updatedAt.getTime(),
+        cancel_time: reversed.updatedAt.getTime(),
         state: STATE.CANCELLED_AFTER_PERFORM,
       };
     }
@@ -367,6 +395,18 @@ export class PaymeMerchantApi {
     return payment;
   }
 
+  /** The transaction may still be performed: its order is open, unpaid, and costs what it holds. */
+  private async stillPayable(payment: Payment): Promise<boolean> {
+    const payable = await this.deps.payments.resolvePayable(payment.subject).catch(() => null);
+    return (
+      payable !== null &&
+      !payable.paid &&
+      !payable.closed &&
+      payable.amount.amount === payment.amount &&
+      payable.amount.currency === payment.currency
+    );
+  }
+
   private async cancelPayment(payment: Payment, reason: number): Promise<Payment> {
     await this.deps.repository.recordTransaction({
       paymentId: payment.id,
@@ -379,7 +419,7 @@ export class PaymeMerchantApi {
       raw: { reason },
     });
     return this.deps.repository.updateStatus(payment.id, PAYMENT_STATUS.CANCELLED, {
-      failureReason: `payme reason ${reason}`,
+      failureReason: reasonText(reason),
     });
   }
 
@@ -392,7 +432,15 @@ export class PaymeMerchantApi {
   }
 }
 
-/** Our status → Payme state. Partial refunds do not exist in Payme's model. */
+/** How a cancel reason is kept on the payment; CheckTransaction reads the number back out of it. */
+const REASON_PREFIX = 'payme reason';
+const reasonText = (reason: number) => `${REASON_PREFIX} ${reason}`;
+
+/**
+ * Our status → Payme state. Partial refunds do not exist in Payme's model, and neither does money
+ * the platform paid back to the balance: on Payme's side that transaction is still performed. Only
+ * a reversal Payme made itself (its CancelTransaction) is «cancelled after perform».
+ */
 function stateOf(payment: Payment): number {
   switch (payment.status) {
     case PAYMENT_STATUS.AUTHORIZED:
@@ -401,7 +449,9 @@ function stateOf(payment: Payment): number {
     case PAYMENT_STATUS.PARTIALLY_REFUNDED:
       return STATE.PERFORMED;
     case PAYMENT_STATUS.REFUNDED:
-      return STATE.CANCELLED_AFTER_PERFORM;
+      return payment.failureReason?.startsWith(REASON_PREFIX) === true
+        ? STATE.CANCELLED_AFTER_PERFORM
+        : STATE.PERFORMED;
     case PAYMENT_STATUS.CANCELLED:
     case PAYMENT_STATUS.FAILED:
       return STATE.CANCELLED;

@@ -149,6 +149,13 @@ export class HaggleService extends StallDeskService {
     if (offeredPrice !== null && offeredPrice > row.product.price) {
       throw new ConflictError('A counter above the list price is not a discount');
     }
+    // The same floor as the customer's ask: a mistyped counter (a zero too few) would otherwise
+    // become this customer's price for a day, and the order pricing takes it as it is.
+    if (offeredPrice !== null && offeredPrice < row.product.price * HAGGLE.MIN_SHARE) {
+      throw new ConflictError(
+        `A price below ${HAGGLE.MIN_SHARE * 100}% of the list price is too deep a cut`,
+      );
+    }
     const now = new Date();
     const { count } = await this.prisma.discountRequest.updateMany({
       where: { id, tenantId: this.tenantId(), status: 'PENDING', expiresAt: { gt: now } },

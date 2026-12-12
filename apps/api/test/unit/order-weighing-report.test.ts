@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import {
   freshScalePhotos,
   newlyMissing,
+  replacedGoods,
+  replacedLineIds,
   type WeighedLine,
 } from '../../src/modules/orders/domain/order-weighing.js';
 import { orderRef } from '../../src/modules/orders/domain/order.events.js';
@@ -75,6 +77,39 @@ describe('the fresh scale photos of a report', () => {
       freshScalePhotos(shotBefore, [{ orderItemId: 'kg', actualQuantity: 2, photoUrl: photo }]),
     ).toEqual([]);
     expect(freshScalePhotos(lines, [{ orderItemId: 'kg', actualQuantity: 2 }])).toEqual([]);
+  });
+
+  it('leave out a line filled with a replacement: the photo is not of the ordered good', () => {
+    const replaced = replacedLineIds([
+      { orderItemId: 'kg', answer: 'REPLACE' },
+      { orderItemId: 'pcs', answer: 'REMOVE' },
+    ]);
+    expect(
+      freshScalePhotos(
+        lines,
+        [{ orderItemId: 'kg', actualQuantity: 2, photoUrl: photo }],
+        replaced,
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('the goods a report filled with a replacement', () => {
+  it('are the ordered goods of reported lines the customer agreed to swap', () => {
+    const replaced = replacedLineIds([
+      { orderItemId: 'kg', answer: 'REPLACE' },
+      { orderItemId: 'pcs', answer: null },
+    ]);
+    expect([...replaced]).toEqual(['kg']);
+    const report = [
+      { orderItemId: 'kg', actualQuantity: 1.8 },
+      { orderItemId: 'pcs', actualQuantity: 6 },
+    ];
+    expect(replacedGoods(lines, report, replaced)).toEqual(['product-kg']);
+    // Not reported in this one, or the good was deleted since: nothing to take off sale.
+    expect(replacedGoods(lines, [{ orderItemId: 'pcs', actualQuantity: 6 }], replaced)).toEqual([]);
+    const gone = [{ ...tomatoes, productId: null }];
+    expect(replacedGoods(gone, report, replaced)).toEqual([]);
   });
 });
 

@@ -16,10 +16,21 @@ import type { CourierCandidate, CreateDeliveryInput, DeliveryListFilters } from 
 
 /**
  * A trip names its order and its stall: the history reads as history, and a courier on a trip with
- * several stalls sees which stall a question comes from.
+ * several stalls sees which stall a question comes from. The order's money is read along, so the
+ * courier is told what is still due at the door (`dueAtDoor`) before handing the bag over.
  */
 const TRIP_INCLUDE = {
-  order: { select: { number: true, storeId: true, store: { select: { name: true } } } },
+  order: {
+    select: {
+      number: true,
+      storeId: true,
+      store: { select: { name: true } },
+      paymentMethod: true,
+      paymentStatus: true,
+      total: true,
+      currency: true,
+    },
+  },
 } satisfies Prisma.DeliveryInclude;
 
 /** Statuses of a trip that is still the courier's to carry. */
@@ -317,6 +328,14 @@ export class DeliveryRepository extends BaseRepository {
     await this.prisma.delivery.updateMany({
       where: this.scoped({ id: deliveryId }),
       data: { etaAt },
+    });
+  }
+
+  /** A trip's pay, set again while nobody carries it yet: a courier who took it keeps what was offered. */
+  async setPayout(deliveryId: string, payout: number): Promise<void> {
+    await this.prisma.delivery.updateMany({
+      where: this.scoped({ id: deliveryId, courierId: null }),
+      data: { payout },
     });
   }
 

@@ -1,8 +1,9 @@
 /**
  * The autopilot around the rules: off keeps the old cash switch and writes nothing; shadow writes
- * every decision but never acts; live confirms what its rules pass. An order left to a person gets
- * one clock, started once; when it runs out the policy's fallback runs — and a run that comes early,
- * or finds the order already answered, does nothing. A person's call is set beside the machine's.
+ * every decision but never acts; live confirms what its rules pass, whatever the payment method.
+ * An order left to a person gets one clock, started once — for a later slot, not before the slot
+ * is near; when it runs out the policy's fallback runs — and a run that comes early, or finds the
+ * order already answered, does nothing. A person's call is set beside the machine's.
  */
 import type { OrderConfirmPolicy } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
@@ -11,6 +12,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { MemoryCache } from '../../src/infrastructure/redis/cache.js';
 import { AutomationService } from '../../src/modules/automation/index.js';
+import { reviewDueAt } from '../../src/modules/automation/service/automation.service.js';
 import type { OrderSnapshot } from '../../src/modules/automation/repository/automation.repository.js';
 import { contextAs, platform, silentLogger } from '../support/index.js';
 
@@ -38,9 +40,9 @@ function setup(world: World = {}) {
     cityId: 'tashkent',
     total: 20_000_000,
     paymentMethod: 'CASH',
-    paymentStatus: 'PENDING',
     itemCount: 3,
     placedAt: new Date(NOW.getTime() - 7 * 60_000),
+    scheduledFor: null,
     groupId: null,
     ...world.order,
   };
@@ -249,18 +251,28 @@ describe('deciding a new order', () => {
     expect(enqueued).toHaveLength(1);
   });
 
-  it('live: an unpaid card order waits, and confirms itself when its money arrives', async () => {
-    const { service, run, decisions, enqueued } = setup({
-      policy: { mode: 'live' },
-      order: { paymentMethod: 'CARD' },
-    });
-    expect(await run(() => service.decideOrder('o1'))).toBe(false);
-    expect(decisions.get('o1')).toMatchObject({ verdict: 'wait' });
-    // Waiting for the customer's money is not the desk's time.
-    expect(enqueued).toHaveLength(0);
+  it.each(['ONLINE', 'BALANCE', 'CARD'])(
+    'live: an unpaid %s order confirms itself: its money is collected after the confirm',
+    async (paymentMethod) => {
+      const { service, run, decisions, enqueued } = setup({
+        policy: { mode: 'live' },
+        order: { paymentMethod },
+      });
+      expect(await run(() => service.decideOrder('o1'))).toBe(true);
+      expect(decisions.get('o1')).toMatchObject({ verdict: 'confirm', reasons: [] });
+      expect(enqueued.map((job) => job.name)).toEqual(['order-review-deadline']);
+    },
+  );
 
-    expect(await run(() => service.decideOrder('o1', 'AUTHORIZED'))).toBe(true);
-    expect(decisions.get('o1')).toMatchObject({ verdict: 'confirm' });
+  it('shadow: an unpaid online order is the desk’s at once, with a clock', async () => {
+    const { service, run, decisions, enqueued } = setup({ order: { paymentMethod: 'ONLINE' } });
+    expect(await run(() => service.decideOrder('o1'))).toBe(false);
+    expect(decisions.get('o1')).toMatchObject({
+      verdict: 'confirm',
+      readyAt: NOW,
+      dueAt: new Date(NOW.getTime() + 5 * 60_000),
+    });
+    expect(enqueued).toHaveLength(1);
   });
 
   it('leaves an order that is no longer waiting alone', async () => {
@@ -396,6 +408,42 @@ describe('the deadline', () => {
   });
 });
 
+describe('the deadline of an order for a later slot', () => {
+  const at = (minutes: number) => new Date(NOW.getTime() + minutes * 60_000);
+
+  it('is not before shortly ahead of the slot, nor sooner than the review minutes', () => {
+    const policy = { reviewMinutes: 5 };
+    // Placed at night for the morning: answered by two hours before the window, not in five minutes.
+    expect(reviewDueAt({ scheduledFor: at(10 * 60) }, policy, NOW)).toEqual(at(8 * 60));
+    // A slot that opens within the lead: the review minutes still stand.
+    expect(reviewDueAt({ scheduledFor: at(90) }, policy, NOW)).toEqual(at(5));
+    expect(reviewDueAt({ scheduledFor: null }, policy, NOW)).toEqual(at(5));
+    expect(reviewDueAt({ scheduledFor: at(600) }, { reviewMinutes: null }, NOW)).toBeNull();
+  });
+
+  it('is written and queued for then, and the fallback waits for it', async () => {
+    const slot = new Date(NOW.getTime() + 10 * 60 * 60_000);
+    const { service, run, decisions, enqueued, cancelled, later } = setup({
+      policy: { fallback: 'cancel' },
+      order: { scheduledFor: slot },
+    });
+    await run(() => service.decideOrder('o1'));
+    const dueAt = new Date(slot.getTime() - 120 * 60_000);
+    expect(decisions.get('o1')).toMatchObject({ readyAt: NOW, dueAt });
+    expect(enqueued[0]?.options).toEqual({
+      jobId: 'review-deadline:o1',
+      delayMs: dueAt.getTime() - NOW.getTime(),
+    });
+    // Five minutes on, the night shift is not over: neither the job nor the sweep cancels it.
+    later(6);
+    expect(await run(() => service.onDeadline('o1'))).toBe('none');
+    expect(await run(() => service.sweepDeadlines())).toBe(0);
+    later(8 * 60);
+    expect(await run(() => service.sweepDeadlines())).toBe(1);
+    expect(cancelled).toEqual(['o1']);
+  });
+});
+
 describe('a person’s call', () => {
   it('is the desk’s move, set beside the machine’s once', async () => {
     const { service, run, decisions } = setup();
@@ -427,6 +475,13 @@ describe('how a live confirm turned out', () => {
     await right.run(() => right.service.decideOrder('o1'));
     await right.run(() => right.service.recordOutcome('o1', 'confirm', null));
     expect(right.decisions.get('o1')).toMatchObject({ humanVerdict: 'confirm' });
+  });
+
+  it('a failure after the autopilot confirmed is a false confirm too', async () => {
+    const failed = setup({ policy: { mode: 'live' } });
+    await failed.run(() => failed.service.decideOrder('o1'));
+    await failed.run(() => failed.service.recordOutcome('o1', 'cancel', 'courier-user'));
+    expect(failed.decisions.get('o1')).toMatchObject({ humanVerdict: 'cancel' });
   });
 
   it('leaves orders the desk confirmed, and shadow decisions, alone', async () => {

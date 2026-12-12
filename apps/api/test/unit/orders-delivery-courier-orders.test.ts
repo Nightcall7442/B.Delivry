@@ -134,8 +134,11 @@ describe('courier-action', () => {
     expect(moves).toEqual([]);
   });
 
-  it('cannot finish or fail the trip: that is the delivery’s, where the handover and the cash are booked', async () => {
+  it('cannot pick up, carry, finish or fail the trip: that is the delivery’s, where the bill, the handover and the cash are booked', async () => {
     for (const [status, action] of [
+      [ORDER_STATUS.PICKING_UP, 'picked_up'],
+      [ORDER_STATUS.PICKED_UP, 'in_delivery'],
+      [ORDER_STATUS.IN_DELIVERY, 'arrived'],
       [ORDER_STATUS.COURIER_ARRIVED, 'delivered'],
       [ORDER_STATUS.PICKED_UP, 'failed'],
     ] as const) {

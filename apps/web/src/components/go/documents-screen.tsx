@@ -1,6 +1,7 @@
 /** Invoices of a B2B customer: what is open, what is paid, each one printable. */
 'use client';
 
+import { isOpenInvoice } from '@bazar/constants';
 import { createT } from '@bazar/i18n';
 import { paymentStatusText, tr } from '@bazar/storefront';
 import type { OrderDto } from '@bazar/types';
@@ -22,9 +23,8 @@ export function DocumentsScreen({ locale }: { locale: string }) {
       .then((page) => setRows(page.items))
       .catch(() => setRows([]));
   }, [user]);
-  const open = (rows ?? []).filter(
-    (o) => o.paymentStatus !== 'CAPTURED' && o.status !== 'CANCELLED',
-  );
+  // The API's «open»: a refunded or called-off invoice is owed by nobody.
+  const open = (rows ?? []).filter(isOpenInvoice);
   const openTotal = open.reduce((sum, o) => sum + o.totals.total.amount, 0);
 
   return (

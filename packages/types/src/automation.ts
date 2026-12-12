@@ -25,9 +25,12 @@ export interface OrderConfirmPolicy {
   minDeliveredOrders: number;
   /** Failed orders, or orders cancelled after confirmation, a customer may have had lately. */
   maxRecentProblems: number;
-  /** Payment methods the machine may confirm. An online payment waits for the money either way. */
+  /** Payment methods the machine may confirm. None waits for money: all are paid after confirming. */
   methods: PaymentMethod[];
-  /** Minutes a person has to answer an order that is theirs; null — no deadline. */
+  /**
+   * Minutes a person has to answer an order that is theirs; null — no deadline. An order for a later
+   * slot has at least until shortly before the slot (`AUTOMATION.SCHEDULED_REVIEW_LEAD_MINUTES`).
+   */
   reviewMinutes: number | null;
   fallback: ReviewFallback;
 }

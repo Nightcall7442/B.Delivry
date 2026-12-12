@@ -23,6 +23,7 @@ import { GROUND, HALL, SUBSTITUTION_TEXT, TONE, alpha, hallLight, plural } from 
 import { formatMoney } from '@bazar/utils/money';
 import { formatUzPhone } from '@bazar/utils/phone';
 import type { DeliveryDto, DeliveryOfferDto, OrderDto } from '@bazar/types';
+import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
@@ -41,6 +42,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Paper, capital, sceneFont } from '@/components/scene';
 import { StallLooks } from '@/components/StallLooks';
 import { WeighingSheet } from '@/components/WeighingSheet';
+import { doorLines } from '@/features/door';
 import { useShift } from '@/features/shift';
 
 const DEFAULT_CENTER = { lat: 41.3111, lng: 69.2797 };
@@ -228,6 +230,8 @@ export function ShiftScreen() {
               <RNText style={s.signOutAction}>Выйти</RNText>
             </RNText>
           </Pressable>
+          {/* Which build is installed: the first thing to check when a screen looks out of date. */}
+          <RNText style={s.version}>v{Constants.expoConfig?.version ?? '?'}</RNText>
         </ScrollView>
       </View>
     </View>
@@ -358,6 +362,12 @@ function ActiveCard({
           </Text>
         ) : null}
       </View>
+      {/* Before the handover: what to take at the door, as the server books it. */}
+      {doorLines([delivery, ...siblings]).map((line) => (
+        <RNText key={line} style={s.due}>
+          {line}
+        </RNText>
+      ))}
       {toPickup ? <PickupNotes orderId={delivery.orderId} /> : null}
       {toPickup ? siblings.map((row) => <PickupNotes key={row.id} orderId={row.orderId} />) : null}
       {/* At the counter: customers' «Покажите товар» for this stall, one shot each. */}
@@ -561,6 +571,14 @@ const s = StyleSheet.create({
   label: { ...capital, color: TONE.inkSoft },
   payout: { ...capital, color: TONE.inkSoft, fontVariant: ['tabular-nums'] },
   address: { fontFamily: sceneFont.ui, ...scale.lead, color: HALL.ink, marginTop: 2 },
+  // The money to take at the door: read at a glance with the bag in one hand.
+  due: {
+    fontFamily: sceneFont.heavy,
+    ...scale.lead,
+    color: HALL.ink,
+    fontVariant: ['tabular-nums'],
+    marginTop: 8,
+  },
   // Lead, not body: one thumb on a scooter — the link keeps the height it had in Caveat.
   link: {
     fontFamily: sceneFont.uiHeavy,
@@ -621,6 +639,13 @@ const s = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   signOut: { alignSelf: 'center', paddingVertical: 8 },
+  version: {
+    fontFamily: sceneFont.ui,
+    fontSize: 12,
+    color: TONE.inkSoft,
+    alignSelf: 'center',
+    paddingBottom: 8,
+  },
   signOutAction: {
     fontFamily: sceneFont.uiHeavy,
     color: HALL.pomegranate,

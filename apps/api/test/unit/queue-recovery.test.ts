@@ -43,10 +43,26 @@ describe('job ids', () => {
   });
 });
 
-function recovery(orders: { id: string; tenantId: string; scheduledFor: Date | null }[]) {
+function recovery(
+  orders: { id: string; tenantId: string; scheduledFor: Date | null; groupId?: null }[],
+  autoAssign = true,
+) {
   const asked: unknown[] = [];
+  const opened: string[] = [];
   const enqueued: { queue: string; name: string; payload: unknown; options: unknown }[] = [];
   const container = {
+    services: {
+      delivery: {
+        async createForOrder(orderId: string) {
+          opened.push(orderId);
+        },
+      },
+      admin: {
+        async autoAssign() {
+          return autoAssign;
+        },
+      },
+    },
     prisma: {
       order: {
         async findMany(args: unknown) {
@@ -62,24 +78,43 @@ function recovery(orders: { id: string; tenantId: string; scheduledFor: Date | n
     },
     logger: { warn() {}, info() {}, error() {}, debug() {} },
   } as unknown as Container;
-  return { container, asked, enqueued };
+  return { container, asked, opened, enqueued };
 }
 
 describe('requeueStalledSearches', () => {
-  it('asks for confirmed orders with no delivery: recent ones, and slots still ahead', async () => {
+  it('asks for confirmed orders no search touched: recent ones, and slots still ahead', async () => {
     const { container, asked } = recovery([]);
     await requeueStalledSearches(container);
     const where = (asked[0] as { where: Record<string, unknown> }).where;
-    expect(where).toMatchObject({ status: 'CONFIRMED', delivery: null });
-    expect(where.OR).toEqual([
-      { confirmedAt: { gte: expect.any(Date) } },
-      { scheduledFor: { gte: expect.any(Date) } },
+    expect(where).toMatchObject({ status: 'CONFIRMED' });
+    expect(where['AND']).toEqual([
+      {
+        OR: [
+          { confirmedAt: { gte: expect.any(Date) } },
+          { scheduledFor: { gte: expect.any(Date) } },
+        ],
+      },
+      // No delivery at all, or one the confirm opened and no search ever moved.
+      { OR: [{ delivery: null }, { delivery: { is: { status: 'PENDING', courierId: null } } }] },
     ]);
   });
 
+  it('opens the delivery but queues no search where the desk dispatches by hand', async () => {
+    const { container, opened, enqueued } = recovery(
+      [{ id: 'o1', tenantId: 't1', scheduledFor: null }],
+      false,
+    );
+    expect(await requeueStalledSearches(container)).toBe(0);
+    expect(opened).toEqual(['o1']);
+    expect(enqueued).toEqual([]);
+  });
+
   it('queues the search from the first radius under the confirm handler’s own job id', async () => {
-    const { container, enqueued } = recovery([{ id: 'o1', tenantId: 't1', scheduledFor: null }]);
+    const { container, opened, enqueued } = recovery([
+      { id: 'o1', tenantId: 't1', scheduledFor: null },
+    ]);
     expect(await requeueStalledSearches(container)).toBe(1);
+    expect(opened).toEqual(['o1']);
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]).toMatchObject({
       queue: 'delivery',

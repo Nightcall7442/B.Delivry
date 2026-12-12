@@ -43,6 +43,7 @@ const trip = (at: string, over: Partial<DeliveryDto> = {}): DeliveryDto => {
     proofType: 'CODE',
     proofUrl: null,
     handoverCode: null,
+    dueAtDoor: null,
     failureReason: null,
     attemptCount: 0,
     ...over,

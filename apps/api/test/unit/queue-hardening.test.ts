@@ -1,8 +1,9 @@
 /**
  * What the review of the queue fix found once the schedules and searches really run in production:
  * a subscription whose window was missed must not be placed late once per missed week; the retries
- * of a second search for one order must not collide with the first search's; and recovery must not
- * start a group follower searching on its own.
+ * of a second search for one order must not collide with the first search's; a search lasts its
+ * window, not just as long as the radius has room to widen; and recovery must not start a group
+ * follower searching on its own.
  */
 import { describe, expect, it } from 'vitest';
 import type { Container } from '../../src/app/container.js';
@@ -15,13 +16,14 @@ import { silentLogger } from '../support/index.js';
 
 describe('subscriptions: missed windows', () => {
   const NOW = new Date('2026-09-29T05:00:00Z'); // Tue 10:00 Tashkent
-  const row = (nextRunAt: Date) => ({
+  const row = (nextRunAt: Date, overrunPercent: number | null = null) => ({
     id: 's1',
     tenantId: 't1',
     customerId: 'c1',
     storeId: 'st1',
     addressId: 'a1',
     paymentMethod: 'CASH',
+    overrunPercent,
     weekday: 6, // Saturday
     hour: 8,
     nextRunAt,
@@ -29,7 +31,7 @@ describe('subscriptions: missed windows', () => {
   });
 
   function service(rows: ReturnType<typeof row>[]) {
-    const placed: { scheduledFor: Date }[] = [];
+    const placed: { scheduledFor: Date; overrunPercent?: number }[] = [];
     const marked: { nextRunAt: Date; lastError: string | null }[] = [];
     const svc = new SubscriptionsService({
       repository: {
@@ -41,7 +43,7 @@ describe('subscriptions: missed windows', () => {
         },
       },
       orders: {
-        async create(input: { scheduledFor: Date }) {
+        async create(input: { scheduledFor: Date; overrunPercent?: number }) {
           placed.push(input);
           return { id: 'o1' };
         },
@@ -80,6 +82,16 @@ describe('subscriptions: missed windows', () => {
     expect(marked[0]?.lastError).toMatch(/missed/i);
     // The next run is the coming Saturday 08:00 Tashkent, not another stale week.
     expect(marked[0]?.nextRunAt.toISOString()).toBe('2026-10-03T03:00:00.000Z');
+  });
+
+  it('places the order with the customer’s bill-limit choice, or the default when none was kept', async () => {
+    const opens = new Date(NOW.getTime() + 60 * 60_000);
+    const strict = service([row(opens, 0)]);
+    await runWithContext(asSystem(), () => strict.svc.runDue(NOW));
+    expect(strict.placed[0]?.overrunPercent).toBe(0);
+    const old = service([row(opens)]);
+    await runWithContext(asSystem(), () => old.svc.runDue(NOW));
+    expect(old.placed[0]).not.toHaveProperty('overrunPercent');
   });
 
   it('still places a window that is only a few minutes late', async () => {
@@ -144,6 +156,80 @@ describe('find-courier retries', () => {
   });
 });
 
+describe('find-courier: the search window, not the map, ends a search', () => {
+  function search(payload: { radiusMeters: number; startedAt?: number }, offered: string[] = []) {
+    const enqueued: { payload: Record<string, unknown>; options: { delayMs?: number } }[] = [];
+    const exhausted: number[] = [];
+    const container = {
+      services: {
+        orders: {
+          async get() {
+            return { status: 'SEARCHING_COURIER' };
+          },
+        },
+        delivery: {
+          async createForOrder() {},
+          async runSearch() {
+            return offered;
+          },
+          // The real rule: 2 km steps up to 10 km.
+          nextRadius: (radius: number) => (radius + 2000 > 10_000 ? null : radius + 2000),
+          async exhausted(_orderId: string, _attempt: number, radius: number) {
+            exhausted.push(radius);
+          },
+        },
+      },
+      queue: {
+        async enqueue(
+          _queue: string,
+          _name: string,
+          next: Record<string, unknown>,
+          options: { delayMs?: number },
+        ) {
+          enqueued.push({ payload: next, options });
+        },
+      },
+      logger: { info() {}, debug() {}, warn() {}, error() {} },
+    } as unknown as Container;
+    const run = () =>
+      findCourierJob(container)({ tenantId: 't1', orderId: 'o1', attempt: 5, ...payload });
+    return { run, enqueued, exhausted };
+  }
+
+  it('keeps going round at the widest radius while the window lasts, offers out or not', async () => {
+    for (const offered of [[], ['c1']]) {
+      const startedAt = Date.now() - 60_000;
+      const { run, enqueued, exhausted } = search({ radiusMeters: 10_000, startedAt }, offered);
+      await run();
+      expect(exhausted).toEqual([]);
+      expect(enqueued).toEqual([
+        {
+          payload: expect.objectContaining({ radiusMeters: 10_000, attempt: 6, startedAt }),
+          options: expect.objectContaining({ delayMs: 30_000 }),
+        },
+      ]);
+    }
+  });
+
+  it('starts the window on a run’s first round', async () => {
+    const before = Date.now();
+    const { run, enqueued } = search({ radiusMeters: 2000 });
+    await run();
+    expect(enqueued[0]?.payload['radiusMeters']).toBe(4000);
+    expect(enqueued[0]?.payload['startedAt']).toBeGreaterThanOrEqual(before);
+  });
+
+  it('hands the order to the desk once the window is over', async () => {
+    const { run, enqueued, exhausted } = search({
+      radiusMeters: 10_000,
+      startedAt: Date.now() - 600_000,
+    });
+    await run();
+    expect(exhausted).toEqual([10_000]);
+    expect(enqueued).toEqual([]);
+  });
+});
+
 describe('recovery: group followers', () => {
   const stuck = (id: string, groupId: string | null) => ({
     id,
@@ -158,6 +244,14 @@ describe('recovery: group followers', () => {
   ) {
     const enqueued: { payload: { orderId: string } }[] = [];
     const container = {
+      services: {
+        delivery: { async createForOrder() {} },
+        admin: {
+          async autoAssign() {
+            return true;
+          },
+        },
+      },
       prisma: {
         order: {
           async findMany(args: { where: { groupId?: string } }) {
@@ -187,12 +281,18 @@ describe('recovery: group followers', () => {
     expect(enqueued).toEqual([]);
   });
 
-  it('searches for the leader itself, and for an order whose leader is already finished', async () => {
+  it('searches for the leader itself, and for an order whose leader is finished or left its stall', async () => {
     const asLeader = recovery([stuck('leader', 'g1')], [{ id: 'leader', status: 'CONFIRMED' }]);
     expect(await requeueStalledSearches(asLeader.container)).toBe(1);
 
     const orphan = recovery([stuck('follower', 'g1')], [{ id: 'leader', status: 'DELIVERED' }]);
     expect(await requeueStalledSearches(orphan.container)).toBe(1);
+
+    const leftBehind = recovery(
+      [stuck('follower', 'g1')],
+      [{ id: 'leader', status: 'IN_DELIVERY' }],
+    );
+    expect(await requeueStalledSearches(leftBehind.container)).toBe(1);
   });
 
   it('searches for an ordinary order', async () => {

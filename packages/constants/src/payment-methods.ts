@@ -1,6 +1,8 @@
 /**
  * PAYMENT_METHOD: CASH | CARD | ONLINE | BALANCE; PAYMENT_STATUS.
  */
+import { ORDER_STATUS, type OrderStatus } from './order-status.js';
+
 export const PAYMENT_METHOD = {
   CASH: 'CASH',
   CARD: 'CARD',
@@ -41,9 +43,41 @@ export const BILL_CAPPED_PAYMENT_STATUSES: readonly PaymentStatus[] = [
   PAYMENT_STATUS.PARTIALLY_REFUNDED,
 ];
 
-/** Cash is settled by the courier on handover: no provider call, captured on delivery. */
+/**
+ * The order is paid: its money was taken, and a refund of part of it (a line the stall did not
+ * have, a lighter weighing) does not undo that. Never asked for a second time.
+ */
+export const PAID_PAYMENT_STATUSES: readonly PaymentStatus[] = [
+  PAYMENT_STATUS.CAPTURED,
+  PAYMENT_STATUS.PARTIALLY_REFUNDED,
+];
+
+/** An invoice the company owes nothing on any more: the transfer came in, whatever went back since. */
+export const SETTLED_INVOICE_STATUSES: readonly PaymentStatus[] = [
+  ...PAID_PAYMENT_STATUSES,
+  PAYMENT_STATUS.REFUNDED,
+];
+
+/**
+ * An invoice still owed: the order went ahead (it was not cancelled or failed) and the transfer has
+ * not come in. The desk's «Оплачен» button, the open totals of the desk and of the company, and
+ * the API's open credit all read it, so they cannot disagree.
+ */
+export const isOpenInvoice = (order: {
+  status: OrderStatus;
+  paymentStatus: PaymentStatus;
+}): boolean =>
+  order.status !== ORDER_STATUS.CANCELLED &&
+  order.status !== ORDER_STATUS.FAILED &&
+  !SETTLED_INVOICE_STATUSES.includes(order.paymentStatus);
+
+/**
+ * Settled by people, with no provider call: cash and the courier's card terminal on handover
+ * (captured on delivery), a bank transfer when the desk sees it arrive.
+ */
 export const OFFLINE_PAYMENT_METHODS: readonly PaymentMethod[] = [
   PAYMENT_METHOD.CASH,
+  PAYMENT_METHOD.CARD,
   PAYMENT_METHOD.INVOICE,
 ];
 

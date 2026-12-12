@@ -87,6 +87,33 @@ export function stallBillLimits<Store>(
   });
 }
 
+/**
+ * The most the whole checkout may come to: each stall's own limit, added up (one stall: its limit).
+ * Null while not every stall's quote is in.
+ */
+export function tripBillLimit(
+  stalls: readonly { lines: readonly PricedLine[] }[],
+  quotes: readonly { totals: { total: MoneyDto } }[],
+  overrunPercent: number,
+): number | null {
+  if (stalls.length === 0 || quotes.length !== stalls.length) return null;
+  let limit = 0;
+  for (const [index, { lines }] of stalls.entries()) {
+    const quote = quotes[index];
+    if (quote === undefined) return null;
+    limit += checkoutBillLimit(quote.totals.total.amount, lines, overrunPercent);
+  }
+  return limit;
+}
+
+/**
+ * The wallet is charged when the goods leave the stall, for what the scale says: it is offered at
+ * checkout only when it covers the most the bill may come to, as the API refuses it below that.
+ * Unknown (no quote yet) is not «covers».
+ */
+export const balanceCovers = (balance: number, limit: number | null): boolean =>
+  limit !== null && balance >= limit;
+
 /** The chips of the limit choice: «Не дороже» / «до +10%» / «до +20%». */
 export const overrunChoices = (
   locale: string,

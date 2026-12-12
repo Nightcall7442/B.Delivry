@@ -7,7 +7,9 @@ import { JOB, QUEUE } from '../queues.js';
 
 /**
  * Repeatable jobs, registered on every boot. BullMQ keys them by a stable
- * jobId, so restarting the process does not stack up duplicate schedules.
+ * jobId (with the name, cron and zone — never the payload), so restarting the
+ * process does not stack up duplicate schedules; a payload changed in a deploy
+ * replaces the old one on the next boot (`BullQueue.schedule`).
  *
  * Cron expressions are evaluated in Asia/Tashkent (set in the queue), which is
  * what makes "the daily report" land after the local day actually ends.
@@ -17,8 +19,6 @@ export async function registerSchedulers(
   tenantId: string,
   logger: Logger,
 ): Promise<void> {
-  const today = (): string => new Date().toISOString().slice(0, 10);
-
   // Hourly: sweep whatever has expired. Cheap, bounded, safe to miss.
   await queue.schedule(QUEUE.MAINTENANCE, JOB.CLEANUP, { target: 'carts' }, '0 * * * *');
   await queue.schedule(QUEUE.MAINTENANCE, JOB.CLEANUP, { target: 'otps' }, '15 * * * *');
@@ -27,19 +27,11 @@ export async function registerSchedulers(
   // Location history is the largest table by far; pruned nightly, off-peak.
   await queue.schedule(QUEUE.MAINTENANCE, JOB.CLEANUP, { target: 'locations' }, '0 4 * * *');
 
-  // Just after local midnight, so the day being reported on is complete.
-  await queue.schedule(
-    QUEUE.ANALYTICS,
-    JOB.ANALYTICS_SNAPSHOT,
-    { tenantId, date: today() },
-    '10 0 * * *',
-  );
-  await queue.schedule(
-    QUEUE.ANALYTICS,
-    JOB.DAILY_REPORTS,
-    { tenantId, date: today() },
-    '30 0 * * *',
-  );
+  // Just after local midnight, so the day being reported on is complete. No date in the payload:
+  // one written here is the day of the boot, repeated every night after; the run works out the day
+  // that just ended.
+  await queue.schedule(QUEUE.ANALYTICS, JOB.ANALYTICS_SNAPSHOT, { tenantId }, '10 0 * * *');
+  await queue.schedule(QUEUE.ANALYTICS, JOB.DAILY_REPORTS, { tenantId }, '30 0 * * *');
 
   // Subscriptions place their orders two hours before the slot; a five-minute
   // tick keeps that within a few minutes of the mark.

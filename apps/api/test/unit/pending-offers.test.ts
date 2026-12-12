@@ -78,8 +78,13 @@ describe('pendingOffers', () => {
         itemCount: 3,
         weightGrams: 2500,
         expiresAt: expiresAt.toISOString(),
+        msLeft: expect.any(Number),
       },
     ]);
+    // The time left, as the server counts it: the phone's own clock may be off by minutes.
+    const msLeft = offers[0]!.msLeft;
+    expect(msLeft).toBeGreaterThan(24_000);
+    expect(msLeft).toBeLessThanOrEqual(25_000);
   });
 
   it('is empty when nothing is on offer', async () => {

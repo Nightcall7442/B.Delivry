@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   agreedLineTotal,
+  balanceCovers,
   billCap,
   billTotal,
   checkoutBillLimit,
@@ -12,6 +13,7 @@ import {
   priceLines,
   shownBillLimit,
   stallBillLimits,
+  tripBillLimit,
 } from './bill.js';
 
 const sum = (amount: number) => ({ amount, currency: 'UZS' as const });
@@ -46,6 +48,25 @@ describe('bill limit at checkout', () => {
     expect(stallBillLimits(stalls, quotes, 10)).toEqual([{ store: 'meat', limit: 130_00 }]);
     expect(stallBillLimits(stalls, quotes.slice(0, 1), 10)).toBeNull();
     expect(stallBillLimits(stalls.slice(0, 1), quotes.slice(0, 1), 10)).toBeNull();
+  });
+
+  it('adds up the whole trip’s limit, stalls without weighed goods at their total', () => {
+    const stalls = [
+      { lines: [{ unit: 'KG' as const, total: 100_00 }] },
+      { lines: [{ unit: 'PCS' as const, total: 50_00 }] },
+    ];
+    const quotes = [{ totals: { total: sum(120_00) } }, { totals: { total: sum(60_00) } }];
+    expect(tripBillLimit(stalls, quotes, 10)).toBe(130_00 + 60_00);
+    expect(tripBillLimit(stalls.slice(0, 1), quotes.slice(0, 1), 0)).toBe(120_00);
+    // Not every quote in yet: no limit to hold the wallet to.
+    expect(tripBillLimit(stalls, quotes.slice(0, 1), 10)).toBeNull();
+    expect(tripBillLimit([], [], 10)).toBeNull();
+  });
+
+  it('offers the wallet only when it covers the limit, and never before the limit is known', () => {
+    expect(balanceCovers(190_00, 190_00)).toBe(true);
+    expect(balanceCovers(189_99, 190_00)).toBe(false);
+    expect(balanceCovers(1_000_000_00, null)).toBe(false);
   });
 });
 

@@ -5,7 +5,11 @@
  */
 import { ORDER_STATUS, type OrderStatus } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
-import { ForbiddenError, InvalidStateTransitionError } from '../../src/common/errors/index.js';
+import {
+  ConflictError,
+  ForbiddenError,
+  InvalidStateTransitionError,
+} from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
 import { contextAs, silentLogger } from '../support/index.js';
@@ -139,5 +143,21 @@ describe('the status override', () => {
       svc.changeStatusAsStaff('o1', ORDER_STATUS.SEARCHING_COURIER),
     );
     expect(moves).toHaveLength(1);
+  });
+
+  it('confirms as the desk’s button does, so the courier search starts', async () => {
+    const { svc, moves, published } = service(ORDER_STATUS.PENDING);
+    await runWithContext(asOperator, () => svc.changeStatusAsStaff('o1', ORDER_STATUS.CONFIRMED));
+    expect(moves.map((move) => move.to)).toEqual([ORDER_STATUS.CONFIRMED]);
+    expect(published).toEqual(['order.status_changed', 'order.confirmed']);
+  });
+
+  it('never marks an order delivered: the handover is the trip’s, where the money is booked', async () => {
+    const { svc, moves, published } = service(ORDER_STATUS.COURIER_ARRIVED);
+    await expect(
+      runWithContext(asOperator, () => svc.changeStatusAsStaff('o1', ORDER_STATUS.DELIVERED)),
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect(moves).toEqual([]);
+    expect(published).toEqual([]);
   });
 });

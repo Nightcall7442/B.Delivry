@@ -20,9 +20,10 @@ export interface OrderSnapshot {
   cityId: string;
   total: number;
   paymentMethod: string;
-  paymentStatus: string;
   itemCount: number;
   placedAt: Date;
+  /** The slot's start for an order placed for later; null — as soon as possible. */
+  scheduledFor: Date | null;
   groupId: string | null;
 }
 
@@ -115,8 +116,8 @@ export class AutomationRepository extends BaseRepository {
         addressCityId: true,
         total: true,
         paymentMethod: true,
-        paymentStatus: true,
         placedAt: true,
+        scheduledFor: true,
         groupId: true,
         _count: { select: { items: true } },
       },
@@ -200,7 +201,7 @@ export class AutomationRepository extends BaseRepository {
     });
   }
 
-  /** One decision per order: a second look (the money arrived) replaces the first. */
+  /** One decision per order: a second look (a retried placement) replaces the first. */
   upsertDecision(input: DecisionWrite): Promise<AutomationDecision> {
     const { tenantId } = this.tenantScope();
     const data = {

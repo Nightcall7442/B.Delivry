@@ -3,6 +3,7 @@
  * dispatcher is a signed-in operator, and nothing is public.
  */
 import { createApiClient, isApiError, type ApiClient, type Tokens } from '@bazar/api-client';
+import { COUNTER_TOO_LOW } from '@bazar/storefront';
 
 const TOKENS_KEY = 'bazar.admin.tokens';
 const BASE_URL = process.env['NEXT_PUBLIC_API_URL'] ?? 'http://localhost:4000/api/v1';
@@ -68,6 +69,7 @@ const CODE_TEXT: Record<string, string> = {
   ORDER_NOT_CANCELLABLE: 'Этот заказ уже нельзя отменить',
   ORDER_CHANGED: CHANGED,
   WEIGHING_CLOSED: 'Курьер уже закончил покупку',
+  NOT_PICKED_UP: 'Курьер ещё не забрал заказ у продавца',
   BILL_LIMIT: 'Сумма выйдет за предел, на который согласился покупатель',
   ASK_SETTLED: 'Уже ответили',
   INSUFFICIENT_BALANCE: 'На балансе не хватает денег',
@@ -93,12 +95,14 @@ const CONFLICT_TEXT: readonly [RegExp, string][] = [
   [/^The trip is already /, 'Доставка уже в другом статусе — обновите страницу'],
   [/^The order is closed$/, 'Заказ уже закрыт'],
   [/^Finish or fail the trip from the delivery/, 'Это закрывается из доставки, не из заказа'],
+  [/^No courier is on this trip/, 'На доставке нет курьера — сначала назначьте его'],
   [/^Only invoice orders are marked paid/, 'Вручную отмечается оплата только заказов по счёту'],
   [/^Already paid$/, 'Уже оплачено'],
   [/already answered$/i, 'Уже ответили'],
   [/^The time to answer is up$/, 'Время на ответ вышло'],
   [/^The ask has expired/, 'Запрос уже истёк — покупатель может попросить снова'],
   [/^A counter above the list price/, 'Цена должна быть ниже, чем на витрине'],
+  [/too deep a cut$/, COUNTER_TOO_LOW],
   [/^A sale price must be below /, 'Цена со скидкой должна быть ниже самой низкой за неделю'],
 ];
 

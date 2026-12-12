@@ -6,16 +6,18 @@ import {
   DELIVERY_TIMEOUTS,
   ORDER_STATUS,
   ORDER_STATUS_TRANSITIONS,
+  PAYMENT_METHOD,
   PERMISSION,
   SEARCH_RADIUS,
   WEIGHING_STATUSES,
+  dueAtDoor,
   isTerminalOrderStatus,
   type Currency,
   type DeliveryStatus,
   type OrderStatus,
 } from '@bazar/constants';
-import { haversineMeters } from '@bazar/maps';
-import { money } from '@bazar/payments';
+import { haversineMeters, type LatLng } from '@bazar/maps';
+import { money, type Money } from '@bazar/payments';
 import { tr } from '@bazar/storefront';
 import type { DeliveryOfferDto, Translated } from '@bazar/types';
 import { randomDigits } from '@bazar/utils';
@@ -39,6 +41,8 @@ import {
   courierSearchFailed,
   deliveryDuration,
 } from '../../../infrastructure/telemetry/metrics.js';
+import type { Actor } from '../../orders/domain/order-state-machine.js';
+import { effectiveAnswer } from '../../orders/domain/substitution.js';
 import type { OrderWithRelations } from '../../orders/repository/orders.repository.js';
 import type { OrdersService } from '../../orders/service/orders.service.js';
 import type { PricingService } from '../../pricing/service/pricing.service.js';
@@ -47,6 +51,7 @@ import {
   type CourierMatchingStrategy,
 } from '../domain/courier-matching.strategy.js';
 import { DELIVERY_EVENT } from '../domain/delivery.events.js';
+import { leaderToJoin } from '../domain/group-trip.js';
 import {
   ACTIVE_DELIVERY_STATUSES,
   type CourierStanding,
@@ -78,6 +83,15 @@ const TRIP_RANK: Partial<Record<DeliveryStatus, number>> = {
   AT_DROPOFF: 3,
   DELIVERED: 4,
 };
+/** The bag leaves the stall here: pickedUp() is the one way past it, writing off removed lines. */
+const PICKED_UP_RANK = TRIP_RANK.PICKED_UP as number;
+
+/**
+ * How far from the door a handover may be marked. Wider than the arrival radius: phone GPS drifts
+ * by a block between high-rises and in courtyards, and a courier refused at the right door is worse
+ * than one let through from the next building. It catches the street away, not the stairwell.
+ */
+const HANDOVER_RADIUS_METERS = Math.max(DELIVERY_TIMEOUTS.ARRIVAL_RADIUS_METERS, 300);
 
 export interface DeliveryServiceDeps extends ServiceDeps {
   repository: DeliveryRepository;
@@ -109,7 +123,6 @@ export class DeliveryService extends BaseService {
     if (existing !== null) return existing;
 
     const order = await this.orders.get(orderId);
-    const totals = this.orders.totalsOf(order);
 
     const pickup =
       order.store.lat === null || order.store.lng === null
@@ -137,14 +150,48 @@ export class DeliveryService extends BaseService {
       dropoff,
       dropoffAddress: order.addressFormatted,
       distanceMeters,
-      // Free delivery is the platform's gift, not the courier's: pay from the real fee.
-      payout: this.pricing.payoutFor(
-        order.courierFee > 0
-          ? money(order.courierFee, order.currency as Currency)
-          : totals.deliveryFee,
-      ).amount,
+      payout: (await this.payoutFor(order)).amount,
       currency: order.currency,
     });
+  }
+
+  /**
+   * A cross-bazaar follower that will not ride along with its leader any more (the leader was
+   * cancelled or failed): a trip of its own, opened if the confirm did not open it, and paid as one
+   * — it may have been priced to ride along for nothing.
+   */
+  async openAlone(orderId: string): Promise<Delivery> {
+    const delivery = await this.createForOrder(orderId);
+    if (delivery.courierId !== null || delivery.payout > 0) return delivery;
+    const payout = (await this.payoutFor(await this.orders.get(orderId))).amount;
+    if (payout === delivery.payout) return delivery;
+    await this.repository.setPayout(delivery.id, payout);
+    return this.getOrThrow(delivery.id);
+  }
+
+  /**
+   * What the courier earns for the order's trip. Free delivery is the platform's gift, not the
+   * courier's: pay from the real fee. A cross-bazaar follower has no fee of its own: riding along
+   * with its leader it is the leader's trip, paid once there; on its own (the leader cancelled,
+   * failed or already left its stall) it is a trip like any other, and the platform pays it as the
+   * leader's was priced. The customer's bill is not touched either way.
+   */
+  private async payoutFor(order: OrderWithRelations): Promise<Money> {
+    const own = this.feeOf(order);
+    if (own.amount > 0 || order.groupId === null) return this.pricing.payoutFor(own);
+    const group = await this.orders.group(order.groupId);
+    const [leader] = group;
+    if (leader === undefined || leader.id === order.id || leaderToJoin(order.id, group) !== null) {
+      return this.pricing.payoutFor(own);
+    }
+    return this.pricing.payoutFor(this.feeOf(leader));
+  }
+
+  /** The trip's fee as the order was priced: the courier's own fee, else the delivery fee. */
+  private feeOf(order: OrderWithRelations): Money {
+    return order.courierFee > 0
+      ? money(order.courierFee, order.currency as Currency)
+      : this.orders.totalsOf(order).deliveryFee;
   }
 
   /**
@@ -458,6 +505,8 @@ export class DeliveryService extends BaseService {
         deliveryId: delivery.id,
         orderId,
         customerId: order.customerId,
+        number: order.number,
+        cityId: order.addressCityId,
         attempts,
         lastRadiusMeters,
       }),
@@ -470,7 +519,11 @@ export class DeliveryService extends BaseService {
    * the moves that are legal from where the order is, so a courier who never
    * tapped "arrived" still leaves a complete status history behind.
    */
-  private async advanceOrder(orderId: string, target: OrderStatus): Promise<void> {
+  private async advanceOrder(
+    orderId: string,
+    target: OrderStatus,
+    actor: Actor = 'courier',
+  ): Promise<void> {
     const path: OrderStatus[] = [
       ORDER_STATUS.COURIER_ARRIVED_PICKUP,
       ORDER_STATUS.PICKING_UP,
@@ -482,7 +535,7 @@ export class DeliveryService extends BaseService {
     let current = (await this.orders.get(orderId)).status;
     for (const next of path) {
       if (ORDER_STATUS_TRANSITIONS[current].includes(next)) {
-        await this.orders.changeStatus(orderId, next, 'courier');
+        await this.orders.changeStatus(orderId, next, actor);
         current = next;
       }
       if (next === target) break;
@@ -499,16 +552,22 @@ export class DeliveryService extends BaseService {
    * pay the courier twice, one stepped back would reopen a delivered order, and one whose order was
    * cancelled under the courier would still pay out.
    *
+   * Nothing goes past the stall but pickup: a step beyond PICKED_UP needs a trip that has picked up,
+   * so the bag never leaves with lines the customer took out still on the bill, or with a question
+   * to the customer still open (`pickedUp`).
+   *
    * The order moves first, because its status is the compare-and-swap that lets one of two
    * simultaneous requests through; the delivery row follows, guarded by the status it moves from. A
    * step that finds the trip already there (a double tap, a retry after a lost answer) does nothing
-   * and reports `moved: false`, so no event is published twice.
+   * and reports `moved: false`, so no event is published twice. `actor` is who moves the order: the
+   * courier, or the desk finishing the trip on the courier's behalf.
    */
   private async step(
     delivery: Delivery,
     to: DeliveryStatus,
     orderTarget: OrderStatus,
     extra: Prisma.DeliveryUncheckedUpdateManyInput = {},
+    actor: Actor = 'courier',
   ): Promise<{ delivery: Delivery; order: OrderWithRelations; moved: boolean }> {
     const order = await this.orders.get(delivery.orderId);
     const courierId = delivery.courierId as string;
@@ -519,9 +578,15 @@ export class DeliveryService extends BaseService {
     if (here === undefined || there <= here) {
       throw new ConflictError(`The trip is already ${delivery.status}`);
     }
+    if (there > PICKED_UP_RANK && here < PICKED_UP_RANK) {
+      throw new ConflictError(
+        'The goods have not left the stall: pick the order up first',
+        ERROR_CODE.NOT_PICKED_UP,
+      );
+    }
     if (isTerminalOrderStatus(order.status)) throw new ConflictError('The order is closed');
 
-    await this.advanceOrder(delivery.orderId, orderTarget);
+    await this.advanceOrder(delivery.orderId, orderTarget, actor);
 
     const from = ACTIVE_DELIVERY_STATUSES.filter((status) => (TRIP_RANK[status] ?? 99) < there);
     if (await this.repository.transition(delivery.id, courierId, from, to, extra)) {
@@ -545,7 +610,11 @@ export class DeliveryService extends BaseService {
     const owned = await this.assertOwnDelivery(deliveryId);
     // Lines the customer took out leave the bill before the bag leaves the stall, reported or not.
     const order = await this.orders.get(owned.orderId);
-    if (WEIGHING_STATUSES.includes(order.status)) await this.orders.reprice(owned.orderId, []);
+    if (WEIGHING_STATUSES.includes(order.status)) {
+      // The report settles the questions whose time is up first, and the order comes back with them.
+      const repriced = await this.orders.reprice(owned.orderId, []);
+      this.assertNoOpenAsk(repriced);
+    }
     const { delivery, moved } = await this.step(owned, 'PICKED_UP', ORDER_STATUS.IN_DELIVERY, {
       pickedUpAt: new Date(),
     });
@@ -560,6 +629,21 @@ export class DeliveryService extends BaseService {
       );
     }
     return delivery;
+  }
+
+  /**
+   * A question the customer may still answer keeps the bag at the stall: once it leaves, the answer
+   * could no longer change what is bought, and «Убрать» would take a line off a bill that still
+   * carries it. The courier waits it out (minutes at most); the clock answers for a silent customer.
+   */
+  private assertNoOpenAsk(order: OrderWithRelations): void {
+    const now = new Date();
+    if (order.substitutionAsks.some((ask) => effectiveAnswer(ask, now) === null)) {
+      throw new ConflictError(
+        'A question to the customer is still open: wait for the answer',
+        ERROR_CODE.ASK_OPEN,
+      );
+    }
   }
 
   /** At the door: the customer gets the "come down" nudge. */
@@ -601,35 +685,92 @@ export class DeliveryService extends BaseService {
     if (owned.proofType === 'PHOTO' && input.proofUrl === undefined) {
       throw new ConflictError('A delivery photo is required for this order');
     }
+    this.assertAtDoor(owned, input.point);
 
-    const { delivery, order, moved } = await this.step(owned, 'DELIVERED', ORDER_STATUS.DELIVERED, {
-      deliveredAt: new Date(),
-      proofUrl: input.proofUrl ?? null,
-    });
+    return this.handOver(owned, 'courier', this.currentUser().id, input.proofUrl);
+  }
+
+  /**
+   * The desk marks the trip delivered for its courier: the app died at the door, the phone is flat,
+   * the customer phoned to say the bag is here. Everything a handover books follows, as if the
+   * courier had tapped it — the payout, the cash on the courier, the payment of what was due at the
+   * door — so it needs the courier on the trip, and a trip that has left the stall. The desk is
+   * nowhere near the door: no position is checked.
+   */
+  async completeByDesk(deliveryId: string): Promise<Delivery> {
+    this.authorize(PERMISSION.ORDER_ASSIGN);
+    this.assertDesk('Only the desk completes a trip for its courier');
+    const delivery = await this.getOrThrow(deliveryId);
+    if (delivery.status === 'DELIVERED') return delivery;
+    if (delivery.courierId === null) {
+      throw new ConflictError('No courier is on this trip: assign one first');
+    }
+    const courier = await this.repository.findCourier(delivery.courierId);
+    if (courier === null) throw new NotFoundError('Courier', delivery.courierId);
+    return this.handOver(delivery, 'staff', courier.userId);
+  }
+
+  /**
+   * The handover, whoever reports it. `courierUserId` is the wallet the trip pays and the cash is
+   * booked against: the courier's, also when the desk marks it.
+   */
+  private async handOver(
+    trip: Delivery,
+    actor: Actor,
+    courierUserId: string,
+    proofUrl?: string,
+  ): Promise<Delivery> {
+    const { delivery, order, moved } = await this.step(
+      trip,
+      'DELIVERED',
+      ORDER_STATUS.DELIVERED,
+      { deliveredAt: new Date(), proofUrl: proofUrl ?? null },
+      actor,
+    );
     if (!moved) return delivery;
 
     if (delivery.assignedAt !== null) {
       deliveryDuration.observe((Date.now() - delivery.assignedAt.getTime()) / 1000);
     }
 
-    // Cash orders leave the courier holding the platform's money until they
-    // settle up; the wallet ledger is where that debt lives.
-    const cashCollected = order.paymentMethod === 'CASH' ? order.total : 0;
+    // Whatever was still unpaid changed hands at the door, by the courier's terminal or in cash.
+    // Cash leaves the courier holding the platform's money until they settle up; the wallet ledger
+    // is where that debt lives. The terminal pays the platform directly.
+    const collected = dueAtDoor(order);
 
     await this.publish(
       createEvent(DELIVERY_EVENT.DELIVERED, {
-        deliveryId,
+        deliveryId: delivery.id,
         orderId: delivery.orderId,
         customerId: order.customerId,
         courierId: delivery.courierId as string,
         payout: delivery.payout,
-        cashCollected,
+        cashCollected: collected?.method === PAYMENT_METHOD.CASH ? collected.amount : 0,
+        collected,
         orderTotal: order.total,
-        courierUserId: this.currentUser().id,
+        courierUserId,
       }),
     );
 
     return delivery;
+  }
+
+  /**
+   * A handover reported from the street away is refused, where the phone says where it is and the
+   * door is known. Without a position (no GPS fix, permission withheld) it goes through: the
+   * desk's `completeByDesk` is the other way, and a courier is not left at the door unable to finish.
+   */
+  private assertAtDoor(delivery: Delivery, point: LatLng | undefined): void {
+    if (point === undefined || delivery.dropoffLat === null || delivery.dropoffLng === null) return;
+    const door = { lat: Number(delivery.dropoffLat), lng: Number(delivery.dropoffLng) };
+    const away = haversineMeters(point, door);
+    if (away > HANDOVER_RADIUS_METERS) {
+      throw new AppError(
+        ERROR_CODE.TOO_FAR_FROM_DROPOFF,
+        422,
+        `The handover is ${Math.round(away)} m from the customer's door`,
+      );
+    }
   }
 
   async fail(deliveryId: string, reason: string, photoUrl?: string): Promise<Delivery> {
@@ -705,7 +846,8 @@ export class DeliveryService extends BaseService {
   async pendingOffers(): Promise<DeliveryOfferDto[]> {
     const courierId = this.requireCourierId();
     const locale = this.context().locale;
-    const rows = await this.repository.pendingOffersFor(courierId, new Date());
+    const now = new Date();
+    const rows = await this.repository.pendingOffersFor(courierId, now);
     // The order is not the courier's yet, so it is read as the platform, as the search job does.
     const platform = systemContext(this.tenantId(), `offers:${courierId}`, locale);
 
@@ -724,6 +866,8 @@ export class DeliveryService extends BaseService {
           itemCount: order.items.length,
           weightGrams: this.orders.weightOf(order),
           expiresAt: expiresAt.toISOString(),
+          // The phone counts down from this, not from `expiresAt` on its own clock.
+          msLeft: Math.max(0, expiresAt.getTime() - now.getTime()),
         };
       }),
     );

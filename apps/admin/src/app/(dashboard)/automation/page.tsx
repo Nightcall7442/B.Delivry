@@ -493,14 +493,11 @@ export default function AutomationPage() {
                 </label>
               ))}
             </div>
-            <span className="mt-1 block text-xs text-ink-muted">
-              Онлайн-заказ в любом случае ждёт, пока деньги поступят.
-            </span>
           </fieldset>
           <NumberField
             label="Срок ответа диспетчера, минут"
             placeholder="без срока"
-            hint={`От 1 до ${AUTOMATION.REVIEW_MINUTES_MAX}; пусто — без срока.`}
+            hint={`От 1 до ${AUTOMATION.REVIEW_MINUTES_MAX}; пусто — без срока. У заказа ко времени срок не раньше чем за ${AUTOMATION.SCHEDULED_REVIEW_LEAD_MINUTES / 60} ч до окна.`}
             {...field('reviewMinutes')}
           />
           <label className="block">
@@ -516,6 +513,9 @@ export default function AutomationPage() {
                 Отменить и честно сказать покупателю (деньги вернутся)
               </option>
             </select>
+            <span className="mt-1 block text-xs text-ink-muted">
+              Действует и в режиме «Тень» — в том числе отмена заказа, на который не ответили.
+            </span>
           </label>
           {canEdit ? (
             <SaveButtons

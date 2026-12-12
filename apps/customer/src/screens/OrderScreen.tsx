@@ -3,7 +3,12 @@
  * sheet. Everything here is the API's order and the tracking room — the same
  * layout for every status, only the words, the tiles and the buttons change.
  */
-import { ORDER_STATUS, isTerminalOrderStatus, type SubstitutionAnswer } from '@bazar/constants';
+import {
+  ORDER_STATUS,
+  PAYMENT_METHOD,
+  isTerminalOrderStatus,
+  type SubstitutionAnswer,
+} from '@bazar/constants';
 import { haversineMeters } from '@bazar/maps';
 import {
   ONLINE_PROVIDERS,
@@ -467,7 +472,14 @@ function OrderSheet({
       {payDue === 'due' ? (
         <View style={s.payDue}>
           <Text role="body" style={{ fontWeight: '500' }}>
-            {t('order.payNow', { amount: t.money(order.totals.total.amount) })}
+            {t(
+              order.paymentMethod === PAYMENT_METHOD.BALANCE
+                ? 'order.payBalanceShort'
+                : 'order.payNow',
+              {
+                amount: t.money(order.totals.total.amount),
+              },
+            )}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
             {ONLINE_PROVIDERS.map((option) => (

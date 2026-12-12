@@ -1,30 +1,29 @@
 /**
  * Generate scheduled reports (daily vendor/courier statements).
  */
-import { startOfLocalDay } from '@bazar/utils';
 import type { Container } from '../../app/container.js';
 import { runWithContext } from '../../common/tenant/tenant-context.js';
 import { systemContext } from '../../common/types/request-context.js';
 import type { DailyReportsJob } from '../queues.js';
+import { reportDay } from '../report-day.js';
 
 /**
- * Daily statements: what each vendor is owed and what each courier earned.
- * Computed rather than stored, so a statement always reflects the current
- * state of the orders it covers.
+ * Daily statements: what each vendor is owed and what each courier earned, over one whole Tashkent
+ * day — the one that just ended, unless a run by hand names another (`reportDay`). Computed rather
+ * than stored, so a statement always reflects the current state of the orders it covers.
  */
 export function dailyReportsJob(container: Container) {
   return async (payload: DailyReportsJob): Promise<void> => {
-    const context = systemContext(payload.tenantId, `job:reports:${payload.date}`, 'uz');
+    const { day, from, to } = reportDay(payload.date);
+    const context = systemContext(payload.tenantId, `job:reports:${day}`, 'uz');
 
     await runWithContext(context, async () => {
-      const since = startOfLocalDay(new Date(payload.date));
-
-      const sales = await container.services.analytics.sales({ from: since, to: new Date() });
-      const couriers = await container.services.analytics.courierPerformance({ from: since });
+      const sales = await container.services.analytics.sales({ from, to });
+      const couriers = await container.services.analytics.courierPerformance({ from, to });
 
       container.logger.info(
         {
-          date: payload.date,
+          date: day,
           orders: sales.orders,
           revenue: sales.revenue,
           couriers: couriers.length,

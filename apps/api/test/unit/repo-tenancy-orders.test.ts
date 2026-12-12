@@ -307,7 +307,8 @@ describe('OrdersRepository.unpaidInvoiceTotal', () => {
         tenantId: TENANT,
         customerId: 'cust-1',
         paymentMethod: 'INVOICE',
-        paymentStatus: { not: 'CAPTURED' },
+        // Paid and partly or wholly returned since is settled, not debt.
+        paymentStatus: { notIn: ['CAPTURED', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
         status: { notIn: ['CANCELLED', 'FAILED'] },
       },
     });
@@ -317,6 +318,32 @@ describe('OrdersRepository.unpaidInvoiceTotal', () => {
     const { repo } = orders({ 'order.findMany': [] });
 
     await expect(inTenant(() => repo.unpaidInvoiceTotal('cust-1'))).resolves.toBe(0);
+  });
+});
+
+describe('OrdersRepository.balanceCommitted', () => {
+  it('adds up this tenant’s customer’s BALANCE orders still at their stalls, each at its limit', async () => {
+    const { repo, calls } = orders({
+      'order.findMany': [
+        { total: 30_000, billLimit: 36_000 },
+        // Nothing weighed: its total is all it can come to.
+        { total: 12_000, billLimit: null },
+      ],
+    });
+
+    await expect(inTenant(() => repo.balanceCommitted('cust-1'))).resolves.toBe(48_000);
+
+    expect(opsOf(calls)).toEqual(['order.findMany']);
+    const where = calls[0]?.args['where'] as { status: { in: string[] } };
+    expect(where).toMatchObject({
+      tenantId: TENANT,
+      customerId: 'cust-1',
+      paymentMethod: 'BALANCE',
+    });
+    // Out of the stall, the wallet was charged (or the order is paid another way): no promise left.
+    expect(where.status.in).toContain('PICKING_UP');
+    expect(where.status.in).not.toContain('PICKED_UP');
+    expect(where.status.in).not.toContain('CANCELLED');
   });
 });
 
@@ -340,6 +367,12 @@ tenantFromTheRequest<OrdersRepository>('OrdersRepository', orders, [
     answers: { 'order.findMany': [] },
     run: (repo) => repo.unpaidInvoiceTotal('cust-1'),
   },
+  {
+    name: 'balanceCommitted',
+    op: 'order.findMany',
+    answers: { 'order.findMany': [] },
+    run: (repo) => repo.balanceCommitted('cust-1'),
+  },
 ]);
 
 // ----------------------------------------------------------------------------------------- delivery
@@ -354,8 +387,19 @@ describe('DeliveryRepository: a trip names its stall', () => {
     const { repo, calls } = deliveries({ 'delivery.findFirst': null, 'delivery.findMany': [] });
     await inTenant(() => repo.findById('d1'));
     await inTenant(() => repo.activeForCourier('c1'));
+    // The money fields say what the courier collects at the door (`dueAtDoor`).
     const include = {
-      order: { select: { number: true, storeId: true, store: { select: { name: true } } } },
+      order: {
+        select: {
+          number: true,
+          storeId: true,
+          store: { select: { name: true } },
+          paymentMethod: true,
+          paymentStatus: true,
+          total: true,
+          currency: true,
+        },
+      },
     };
     expect(calls.map((call) => call.args['include'])).toEqual([include, include]);
   });

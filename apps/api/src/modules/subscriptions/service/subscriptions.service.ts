@@ -4,7 +4,12 @@
  * dropped from that week's order; an empty basket or a closed stall is
  * recorded on the row and told to the customer, never retried into a loop.
  */
-import { PAYMENT_METHOD, SUBSCRIPTION_LEAD_MINUTES } from '@bazar/constants';
+import {
+  PAYMENT_METHOD,
+  SUBSCRIPTION_LEAD_MINUTES,
+  isOverrunPercent,
+  type OverrunPercent,
+} from '@bazar/constants';
 import { TEMPLATE } from '@bazar/notifications';
 import { nextLocalOccurrence } from '@bazar/utils/date';
 import type { CartSubscription } from '@prisma/client';
@@ -65,11 +70,15 @@ export class SubscriptionsService extends BaseService {
     this.notifications = deps.notifications;
   }
 
-  /** Copies the basket, address and payment method of one of the caller's orders. */
+  /**
+   * Copies the basket, address, payment method and bill-limit choice of one of the caller's orders
+   * (unless the request names another choice): a customer who said «Не дороже» says it every week.
+   */
   async create(input: {
     orderId: string;
     weekday: number;
     hour: number;
+    overrunPercent?: OverrunPercent | undefined;
   }): Promise<SubscriptionWithNames> {
     const customerId = this.callerCustomerId();
     const order = await this.orders.get(input.orderId);
@@ -110,6 +119,7 @@ export class SubscriptionsService extends BaseService {
       addressId,
       paymentMethod,
       items,
+      overrunPercent: input.overrunPercent ?? order.overrunPercent,
       weekday: input.weekday,
       hour: input.hour,
       nextRunAt: nextLocalOccurrence(input.weekday, input.hour),
@@ -128,6 +138,7 @@ export class SubscriptionsService extends BaseService {
       active?: boolean | undefined;
       weekday?: number | undefined;
       hour?: number | undefined;
+      overrunPercent?: OverrunPercent | undefined;
     },
   ): Promise<SubscriptionWithNames> {
     const row = await this.owned(id);
@@ -136,6 +147,7 @@ export class SubscriptionsService extends BaseService {
     const rescheduled = weekday !== row.weekday || hour !== row.hour;
     const updated = await this.repository.update(id, {
       ...(patch.active !== undefined ? { active: patch.active } : {}),
+      ...(patch.overrunPercent !== undefined ? { overrunPercent: patch.overrunPercent } : {}),
       weekday,
       hour,
       ...(rescheduled ? { nextRunAt: nextLocalOccurrence(weekday, hour) } : {}),
@@ -223,6 +235,10 @@ export class SubscriptionsService extends BaseService {
         items,
         scheduledFor: subscription.nextRunAt,
         comment: 'Заказ по подписке',
+        // The customer's bill-limit choice, not the default: «Не дороже» means it every week.
+        ...(isOverrunPercent(subscription.overrunPercent)
+          ? { overrunPercent: subscription.overrunPercent }
+          : {}),
       },
       subscription.customerId,
     );

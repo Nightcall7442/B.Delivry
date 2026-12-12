@@ -50,4 +50,13 @@ describe('t', () => {
     expect(createT('uz').when(late, { weekday: true })).toBe('seshanba, 6 oktabr');
     expect(createT('uz').when(late, { time: true })).toBe('6 oktabr, 00:18');
   });
+
+  it("writes a date on the Tashkent calendar too, not the runtime zone's", () => {
+    // An order placed at 00:18 Tashkent time is the 6th, even where the runtime clock still says the 5th.
+    const late = '2026-10-05T19:18:00Z';
+    expect(createT('ru').date(late)).toBe('6 октября');
+    expect(createT('uz').date(new Date(late))).toBe('6 oktabr');
+    // 23:59 in Tashkent stays on its own day.
+    expect(createT('ru').date('2026-10-05T18:59:00Z')).toBe('5 октября');
+  });
 });

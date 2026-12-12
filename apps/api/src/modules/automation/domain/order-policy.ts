@@ -8,12 +8,9 @@ import {
   DECISION_REASON,
   DECISION_VERDICT,
   PAYMENT_METHOD,
-  PAYMENT_STATUS,
-  PAY_LATER_METHODS,
   REVIEW_FALLBACK,
   type DecisionVerdict,
   type PaymentMethod,
-  type PaymentStatus,
 } from '@bazar/constants';
 import type {
   DecisionReasonDto,
@@ -63,7 +60,6 @@ export interface OrderFacts {
   total: number;
   itemCount: number;
   paymentMethod: PaymentMethod;
-  paymentStatus: PaymentStatus;
   /** This customer's delivered orders, all time. */
   deliveredOrders: number;
   /**
@@ -84,18 +80,14 @@ export interface OrderVerdict {
   reasons: DecisionReasonDto[];
 }
 
-/** Paid at the door or on credit, or the money is already held: the order can go. */
-export const paymentReady = (method: PaymentMethod, status: PaymentStatus): boolean =>
-  PAY_LATER_METHODS.includes(method) ||
-  status === PAYMENT_STATUS.AUTHORIZED ||
-  status === PAYMENT_STATUS.CAPTURED;
-
 /**
  * Every rule is checked, not just the first that fails: the desk sees all the reasons at once, and
  * the statistics learn which rule costs the most desk time.
  *
- * Any rule's objection means a person (review). With none, an unpaid online order waits for its
- * money (wait) — the customer's step, not the desk's. Otherwise the machine would confirm.
+ * Any rule's objection means a person (review); with none, the machine would confirm. Money is not
+ * a rule: every method is collected after the order is confirmed (online once the goods leave the
+ * stall, balance at pickup, cash and card at the door, invoice on credit), so an order that waited
+ * for its money first would wait forever.
  */
 export function evaluateOrder(facts: OrderFacts, policy: OrderConfirmPolicy): OrderVerdict {
   const reasons: DecisionReasonDto[] = [];
@@ -135,11 +127,5 @@ export function evaluateOrder(facts: OrderFacts, policy: OrderConfirmPolicy): Or
   if (facts.grouped) reasons.push({ code: DECISION_REASON.GROUP_ORDER });
 
   if (reasons.length > 0) return { verdict: DECISION_VERDICT.REVIEW, reasons };
-  if (!paymentReady(facts.paymentMethod, facts.paymentStatus)) {
-    return {
-      verdict: DECISION_VERDICT.WAIT,
-      reasons: [{ code: DECISION_REASON.AWAITING_PAYMENT }],
-    };
-  }
   return { verdict: DECISION_VERDICT.CONFIRM, reasons: [] };
 }

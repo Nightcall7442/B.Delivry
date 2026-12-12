@@ -35,7 +35,8 @@ export const ORDER_ACTION: Partial<Record<OrderStatus, string>> = {
 
 /** The desk's reading of the customer's «если чего-то нет». */
 export const SUBSTITUTION_DESK: Record<string, string> = {
-  CALL: 'Позвонить клиенту',
+  // «Позвонить мне» is a question in the app now: the courier asks, the customer has a countdown.
+  CALL: 'Спросить клиента в приложении, с таймером',
   REPLACE: 'Заменить похожим, не дороже',
   REMOVE: 'Убрать позицию',
 };

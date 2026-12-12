@@ -4,21 +4,32 @@ The desk's autopilot for new orders: which orders confirm themselves, how long a
 rest, and how far the machine can be trusted.
 
 - `domain/order-policy.ts` — the rules as a pure function (`evaluateOrder`): facts + policy → verdict
-  (`confirm` / `review` / `wait`) with every reason and the number behind it.
+  (`confirm` / `review`) with every reason and the number behind it. Money is not a rule: every
+  method is collected after the order is confirmed (online once the goods leave the stall, balance
+  at pickup, cash and card at the door, invoice on credit), so no order waits for it. The `wait`
+  verdict and the `awaiting_payment` reason are kept only because decisions written before still
+  hold them; the statistics count such rows but leave them out of the coverage and the reasons.
 - `domain/agreement.ts` — the machine's verdicts beside what a person did with the same orders:
   coverage, precision (false confirms are the costly mistake), needless reviews, answer time, and
   whether the rules are ready for live.
-- `service/automation.service.ts` — decides an order at placement (inside `OrdersService.create`) and
-  again when its money arrives (`events/handlers/automation.handler.ts`); writes the decision; starts
-  the desk's clock (`jobs/workers/order-review-deadline.job.ts`); records a person's call.
+- `service/automation.service.ts` — decides an order once, at placement (inside
+  `OrdersService.create`); writes the decision; starts the desk's clock
+  (`jobs/workers/order-review-deadline.job.ts`); records a person's call (read off the status
+  changes in `events/handlers/automation.handler.ts`).
+  - The deadline is `reviewMinutes` from placement — but an order for a later slot has until
+    `AUTOMATION.SCHEDULED_REVIEW_LEAD_MINUTES` before the slot, if that is later (`reviewDueAt`): a
+    night order for the morning is not escalated or cancelled at night.
   - The deadline is written to the table even when the queue is down, and a deadline run reads it
     back from there — a job that fires early or carries a replaced time does nothing.
   - Past the deadline, the fallback runs once: the alarm to the city's desk, or the cancellation
     (`cancelUnanswered`, injected by the container: the orders module is built on this one). A
     cancel the desk beat in the last second loses quietly (`isLostRace`). An order that left the
     wait some other way has its clock stopped.
-  - In live mode the machine learns its mistakes: a desk cancel after the autopilot confirmed is a
-    false confirm, a delivery a right one (`recordOutcome`).
+  - The deadline and its fallback run in shadow mode too: shadow only means the machine confirms
+    nothing itself.
+  - In live mode the machine learns its mistakes: a desk cancel or a failed trip after the autopilot
+    confirmed is a false confirm, a delivery a right one (`recordOutcome`); a customer's own cancel
+    is not counted.
 
 - Sensors (`policy.sensors`): the courier as the desk's eyes. On their weighing report
   (`events/handlers/sensors.handler.ts`) a missing good comes off sale for a few hours

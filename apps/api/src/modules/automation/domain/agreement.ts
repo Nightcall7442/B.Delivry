@@ -7,6 +7,10 @@
  *   machine confirm + person cancel  → a false confirm: the one mistake that costs a customer
  *   machine review  + person confirm → a needless review: costs desk time, not money
  *   machine review  + person cancel  → caught
+ *
+ * Decisions from before every method was paid after confirming may read «wait» (the order waited
+ * for its money): counted as written, but nobody's call — not in the coverage, nor in the reasons
+ * that send orders to a person.
  */
 import {
   AUTOMATION,
@@ -55,8 +59,11 @@ export function agreementStats(
   for (const pair of pairs) {
     verdicts[pair.verdict] += 1;
     if (pair.escalatedAt !== null) escalated += 1;
-    for (const reason of pair.reasons) {
-      reasonCounts.set(reason.code, (reasonCounts.get(reason.code) ?? 0) + 1);
+    // What sends an order to a person: the reasons of a «review», not an old «wait».
+    if (pair.verdict === DECISION_VERDICT.REVIEW) {
+      for (const reason of pair.reasons) {
+        reasonCounts.set(reason.code, (reasonCounts.get(reason.code) ?? 0) + 1);
+      }
     }
     if (pair.humanVerdict === null) continue;
 
@@ -76,7 +83,7 @@ export function agreementStats(
     }
   }
 
-  // An order still waiting for its money is nobody's call yet.
+  // An old «wait» was nobody's call: the share is of the orders the machine had a verdict on.
   const decided = verdicts[DECISION_VERDICT.CONFIRM] + verdicts[DECISION_VERDICT.REVIEW];
   const precision =
     checkedConfirms === 0 ? null : (checkedConfirms - falseConfirms) / checkedConfirms;

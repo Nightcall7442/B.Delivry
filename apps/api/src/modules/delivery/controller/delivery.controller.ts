@@ -90,6 +90,12 @@ export class DeliveryController extends BaseController {
     );
   };
 
+  /** The desk marks the handover its courier could not: same effects as the courier's own tap. */
+  completeByDesk = async (request: FastifyRequest, reply: FastifyReply) => {
+    const { id } = params<{ id: string }>(request);
+    return this.ok(reply, toDeliveryDto(await this.service.completeByDesk(id)));
+  };
+
   fail = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = params<{ id: string }>(request);
     const { reason, photoUrl } = body<{ reason: string; photoUrl?: string }>(request);

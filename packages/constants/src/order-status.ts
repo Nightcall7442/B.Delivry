@@ -70,15 +70,15 @@ export const ACTIVE_ORDER_STATUSES: readonly OrderStatus[] = ALL_ORDER_STATUSES.
 );
 
 /**
- * A customer may cancel on their own up to pickup. After PICKED_UP the goods are
- * already bought and carried, so cancellation goes through support.
+ * A customer may cancel on their own until the courier reaches the stall. From there the courier is
+ * buying and weighing (WEIGHING_STATUSES) with the customer's money on the counter, so a
+ * cancellation goes through support and the desk, which decide what the trip and the goods cost.
  */
 export const CUSTOMER_CANCELLABLE_STATUSES: readonly OrderStatus[] = [
   ORDER_STATUS.PENDING,
   ORDER_STATUS.CONFIRMED,
   ORDER_STATUS.SEARCHING_COURIER,
   ORDER_STATUS.COURIER_ASSIGNED,
-  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
 ];
 
 /** Statuses a courier owns: they are the actor that moves the order forward. */

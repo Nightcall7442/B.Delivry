@@ -1,12 +1,13 @@
 /**
  * The promises, kept by a machine rather than a support desk:
  *   cancelled or failed after paying     → the money back to the balance
+ *   paid after it was cancelled or failed → the same (a late gateway confirmation, a race)
  *   the stall did not have something     → the line leaves the bill, the customer is told, and
  *   (order.repriced)                       what was paid above the new total goes back by itself
  *   delivered later than promised + tolerance → the delivery fee back to the balance
  * The freshness promise is a human call and stays a support ticket.
  */
-import { GUARANTEE, type Currency, ORDER_STATUS } from '@bazar/constants';
+import { GUARANTEE, type Currency, ORDER_STATUS, PAYMENT_PURPOSE } from '@bazar/constants';
 import { TEMPLATE } from '@bazar/notifications';
 import { money } from '@bazar/payments';
 import { systemContext } from '../../common/types/request-context.js';
@@ -16,6 +17,7 @@ import { JOB, QUEUE } from '../../jobs/queues.js';
 import { ORDER_EVENT } from '../../modules/orders/domain/order.events.js';
 import { DELIVERY_EVENT } from '../../modules/delivery/domain/delivery.events.js';
 import type { OrdersService } from '../../modules/orders/service/orders.service.js';
+import { PAYMENT_EVENT } from '../../modules/payments/domain/payment.events.js';
 import type { PaymentsService } from '../../modules/payments/service/payments.service.js';
 import type { EventBus } from '../event-bus.js';
 
@@ -41,6 +43,25 @@ export function registerOrderGuaranteeHandlers(events: EventBus, deps: Guarantee
     if (to !== ORDER_STATUS.CANCELLED && to !== ORDER_STATUS.FAILED) return;
     await runWithContext(systemContext(event.tenantId, `refund:${event.id}`, 'uz'), () =>
       deps.payments.refundRemainder(orderId, `order ${to.toLowerCase()}`),
+    );
+  });
+
+  // The other order of the same two things: the money lands after the order was called off — a
+  // gateway confirming late, a capture racing the cancellation. Whatever the provider, it goes back
+  // the way a cancellation sends it; the claim inside makes a second return of it a no-op.
+  events.on(PAYMENT_EVENT.CAPTURED, async (event) => {
+    const { purpose, orderId } = event.payload;
+    if (purpose !== PAYMENT_PURPOSE.ORDER || orderId === null) return;
+    await runWithContext(
+      systemContext(event.tenantId, `late-refund:${event.id}`, 'uz'),
+      async () => {
+        const { status } = await deps.orders.get(orderId);
+        if (status !== ORDER_STATUS.CANCELLED && status !== ORDER_STATUS.FAILED) return;
+        await deps.payments.refundRemainder(
+          orderId,
+          `paid after the order was ${status.toLowerCase()}`,
+        );
+      },
     );
   });
 

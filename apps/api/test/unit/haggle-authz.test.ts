@@ -182,6 +182,22 @@ describe('answering an ask', () => {
     expect(answered).toHaveLength(1);
   });
 
+  it('holds a counter to the same floor as the ask, and sends nothing on a refusal', async () => {
+    const { svc, answered, told } = service();
+    // Half of the 10 000 list price is the floor: 4 999 is a mistyped price, not a discount.
+    await expect(
+      runWithContext(asOperator, () =>
+        svc.answer('ask-on-st-stall', { accept: true, price: 4_999 }),
+      ),
+    ).rejects.toThrow(/too deep a cut/);
+    expect(answered).toEqual([]);
+    expect(told).toEqual([]);
+    await runWithContext(asOperator, () =>
+      svc.answer('ask-on-st-stall', { accept: true, price: 5_000 }),
+    );
+    expect(answered).toEqual([{ id: 'ask-on-st-stall', status: 'ACCEPTED' }]);
+  });
+
   it('is refused once the ask has run out, and the customer is not told', async () => {
     const { svc, answered, told, stored } = service();
     stored('ask-on-st-stall').expiresAt = new Date(Date.now() - 1000);

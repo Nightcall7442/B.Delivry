@@ -69,12 +69,19 @@ export const minutesOfDay = (date: Date = new Date()): number => {
   return hour * 60 + minute;
 };
 
+/**
+ * The local calendar date, «2026-12-11»: one key per Tashkent day. A UTC date (`toISOString()`)
+ * turns over at 05:00 here, so a key made from it splits the local morning from the night before.
+ */
+export function localDateKey(date: Date = new Date()): string {
+  const { year, month, day } = tashkentParts(date);
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 /** Start of the local day, as a UTC Date. Used for daily aggregates. */
 export function startOfLocalDay(date: Date = new Date()): Date {
-  const { year, month, day } = tashkentParts(date);
-  const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T00:00:00`;
   // Asia/Tashkent is UTC+5 year-round (no DST), so a fixed offset is correct here.
-  return new Date(`${iso}+05:00`);
+  return new Date(`${localDateKey(date)}T00:00:00+05:00`);
 }
 
 /**

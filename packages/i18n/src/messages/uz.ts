@@ -111,7 +111,7 @@ export const uz: Catalogue = {
     'Ertalabki oyna — bozordan nonushtaga: sotuvchilar eng yangisini beradi, kuryer oyna boshiga yetkazadi.',
   'checkout.payment': 'Toʻlov',
   'checkout.onlineHint':
-    'Toʻlov tortishdan keyin: kuryer tarozini suratga oladi, aniq summani koʻrasiz va Payme yoki Click orqali toʻlaysiz.',
+    'Toʻlov — kuryer buyurtmani sotuvchidan olganda: hammasi tortilgan boʻladi, aniq summani koʻrasiz va Payme yoki Click orqali toʻlaysiz.',
   'checkout.emptyStore': 'Bu nuqta savati boʻsh.',
   'checkout.addItems': 'Mahsulot qoʻshish',
   'checkout.serviceFee': 'Xizmat haqi',
@@ -133,6 +133,8 @@ export const uz: Catalogue = {
     'Ogʻirlik zaxirasi bilan buyurtma hisob limitiga sigʻmaydi — «Qimmatroq boʻlmasin»ni tanlang yoki mahsulotlarning bir qismini olib tashlang',
   'checkout.reason.invoiceOff':
     'Hisob orqali toʻlov siz uchun hali yoqilmagan — boshqa usulni tanlang',
+  'checkout.reason.balanceShort':
+    'Ogʻirlik zaxirasi bilan balans bu buyurtmaga yetmaydi — «Qimmatroq boʻlmasin»ni yoki boshqa toʻlov usulini tanlang',
 
   'order.title': 'Buyurtma',
   'order.signIn': 'Buyurtmani koʻrish uchun kiring',
@@ -145,7 +147,9 @@ export const uz: Catalogue = {
   'order.chat': 'Kuryerga yozish',
   'order.payNow': 'Tortishdan keyingi summa — {amount}. Onlayn toʻlang:',
   'order.payLater':
-    'Toʻlov tortishdan keyin: kuryer mahsulotni tortishi bilan bu yerda aniq summa va toʻlov tugmasi chiqadi.',
+    'Toʻlov — kuryer buyurtmani sotuvchidan olganda: bu yerda tarozidagi aniq summa va toʻlov tugmasi chiqadi.',
+  'order.payBalanceShort':
+    'Balansda buyurtmaga yetmadi — {amount}. Onlayn yoki qabul qilishda kuryerga toʻlang:',
   'order.arrived': 'Kuryer podyezd oldida{entrance}. Chiqa olmasangiz — unga qoʻngʻiroq qiling.',
   'order.where': 'Qayerga',
   'order.number': 'Buyurtma {number}',
@@ -290,10 +294,10 @@ export const uz: Catalogue = {
     'Oxirgi {days} kundagi eng past narx chizilgan — kecha narxni koʻtarib, bugun «tushirish» ishlamaydi. {days} kun oʻzgarmagan chegirmani oʻzimiz olib tashlaymiz.',
   'help.haggle.title': 'Savdolashsa boʻladimi?',
   'help.haggle.body':
-    'Ha: savatda «Chegirma soʻrash»ni bosing va narxni ayting. Sotuvchi {hours} soat ichida javob beradi, kelishilgan narx {holds} soat amal qiladi.',
+    'Ha: savatda «Chegirma soʻrash»ni bosing va narxni ayting. Dispetcherimiz sotuvchidan soʻrab, {hours} soat ichida shu yerda javob beradi, kelishilgan narx {holds} soat amal qiladi.',
   'help.wish.title': '«Suyaksiz» yoki «kattaroq» deb qanday soʻrash mumkin?',
   'help.wish.body':
-    'Savatdagi qator ostida — «+ sotuvchiga istak». Uni sotuvchi yigʻishda, kuryer tortishda koʻradi.',
+    'Savatdagi qator ostida — «+ sotuvchiga istak». Uni dispetcher va buyurtmangizni sotib olib, tortadigan kuryer koʻradi.',
   'help.payment.title': 'Qanday toʻlash mumkin?',
   'help.payment.body':
     'Kuryerga naqd yoki karta bilan, Payme / Click orqali yoki ilovadagi balansdan. Kompaniyalarga — kechiktirilgan hisob boʻyicha.',
@@ -392,7 +396,8 @@ export const uz: Catalogue = {
   'haggle.pending': 'Sotuvchini kutyapmiz: {price} / {unit}',
   'haggle.accepted': 'Sizning narxingiz {price} / {unit} {time} gacha',
   'haggle.declined': 'Sotuvchi yon bermadi',
-  'haggle.hint': 'Sotuvchi ilovada javob beradi — narx bir kun sizniki boʻladi.',
+  'haggle.hint':
+    'Javob shu yerga keladi: dispetcher sotuvchidan soʻraydi — narx bir kun sizniki boʻladi.',
   'menu.list': 'Xarid roʻyxati',
   'list.title': 'Xarid roʻyxati',
   'list.intro': 'Aytib bering, yozing yoki qogʻoz roʻyxatni suratga oling — savatni biz yigʻamiz.',
@@ -519,7 +524,7 @@ export const uz: Catalogue = {
   'status.PENDING.title': 'Buyurtmani qabul qilyapmiz',
   'status.PENDING.hint': 'Sotuvchida mahsulot borligini tekshiryapmiz',
   'status.CONFIRMED.title': 'Buyurtma tasdiqlandi',
-  'status.CONFIRMED.hint': 'Sotuvchi yigʻishni boshladi',
+  'status.CONFIRMED.hint': 'Kuryer hammasini rastada sotib olib, tortadi',
   'status.SEARCHING_COURIER.title': 'Kuryer qidiryapmiz',
   'status.SEARCHING_COURIER.hint': 'Odatda bir necha daqiqa',
   'status.COURIER_ASSIGNED.title': 'Kuryer buyurtmaga ketdi',
@@ -564,7 +569,8 @@ export const uz: Catalogue = {
   'paymentStatus.PARTIALLY_REFUNDED': 'Qisman qaytarildi',
   'substitution.CALL.title': 'Menga qoʻngʻiroq qiling',
   'substitution.CALL.hint': 'Kuryer ilovada nima qilishni soʻraydi',
-  'substitution.CALL.courier': 'Biror narsa boʻlmasa — mijozga qoʻngʻiroq',
+  'substitution.CALL.courier':
+    'Biror narsa boʻlmasa — ilovada mijozdan soʻrash va taymer boʻyicha javobni kutish',
   'substitution.REPLACE.title': 'Oʻxshashiga almashtirish',
   'substitution.REPLACE.hint': 'Oʻsha mahsulot, oʻsha yoki arzonroq narxda',
   'substitution.REPLACE.courier': 'Biror narsa boʻlmasa — oʻxshashiga, qimmatrogʻiga emas',
@@ -804,11 +810,12 @@ export const uz: Catalogue = {
   'prices.teaserLine': 'Bugun nima qancha va bir haftada qanday',
   'prices.shareText': 'Bugungi bozor narxlari — {city}',
   // ---------------------------------------------------------------- «Покажите товар»
-  'look.title': 'Sotuvchidan jonli surat',
+  'look.title': 'Rastadan jonli surat',
   'look.ask': 'Mahsulotni koʻrsating',
-  'look.askHint': 'Sotuvchi uni hozir rastada suratga olib yuboradi',
-  'look.waiting': 'Soʻradik — sotuvchi suratni shu yerga va bildirishnoma orqali yuboradi',
-  'look.lapsed': 'Sotuvchi javob berishga ulgurmadi — yana soʻrang',
+  'look.askHint':
+    'Rastadan yangi surat yuboramiz — dispetcher, kuryer yoki tarozidan, olingan vaqti bilan',
+  'look.waiting': 'Soʻradik — surat shu yerga va bildirishnoma orqali keladi',
+  'look.lapsed': 'Suratni yuborishga ulgurmadik — yana soʻrang',
   'look.tooMany': 'Avval oldingi soʻrovlarga javobni kuting',
   'look.failed': 'Soʻrab boʻlmadi — yana urinib koʻring',
   'look.closed': 'Rasta hozir yopiq — ochilganda surat soʻrang',

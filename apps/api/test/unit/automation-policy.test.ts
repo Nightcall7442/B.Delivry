@@ -1,14 +1,13 @@
 /**
  * The confirm rules as a table: the same facts and policy always give the same verdict, every
- * objection is listed (not only the first), an objection beats waiting for money, and an unpaid
- * online order waits rather than going to a person.
+ * objection is listed (not only the first), and no method waits for its money — every one is paid
+ * after the order is confirmed.
  */
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_ORDER_CONFIRM_POLICY,
   agreementStats,
   evaluateOrder,
-  paymentReady,
 } from '../../src/modules/automation/index.js';
 import {
   orderConfirmPolicySchema,
@@ -21,7 +20,6 @@ const regular: OrderFacts = {
   total: 25_000_000,
   itemCount: 6,
   paymentMethod: 'CASH',
-  paymentStatus: 'PENDING',
   deliveredOrders: 4,
   recentProblems: 0,
   grouped: false,
@@ -66,20 +64,19 @@ describe('evaluateOrder', () => {
     ]);
   });
 
-  it('lets an unpaid online order wait for its money, and confirms it once held', () => {
-    expect(evaluateOrder({ ...regular, paymentMethod: 'CARD' }, policy)).toEqual({
-      verdict: 'wait',
-      reasons: [{ code: 'awaiting_payment' }],
-    });
-    expect(
-      evaluateOrder({ ...regular, paymentMethod: 'CARD', paymentStatus: 'AUTHORIZED' }, policy)
-        .verdict,
-    ).toBe('confirm');
-  });
+  it.each(['ONLINE', 'BALANCE', 'CARD', 'CASH', 'INVOICE'] as const)(
+    'confirms an unpaid %s order: its money comes after the confirm',
+    (paymentMethod) => {
+      expect(evaluateOrder({ ...regular, paymentMethod }, policy)).toEqual({
+        verdict: 'confirm',
+        reasons: [],
+      });
+    },
+  );
 
-  it('puts an objection before the wait for money: that order is a person’s either way', () => {
+  it('sends an online order with an objection to a person, like any other', () => {
     expect(
-      evaluateOrder({ ...regular, paymentMethod: 'CARD', deliveredOrders: 0 }, policy).verdict,
+      evaluateOrder({ ...regular, paymentMethod: 'ONLINE', deliveredOrders: 0 }, policy).verdict,
     ).toBe('review');
   });
 
@@ -87,16 +84,6 @@ describe('evaluateOrder', () => {
     expect(codes({ total: 10 ** 12, itemCount: 499 }, { maxTotal: null, maxItems: null })).toEqual(
       [],
     );
-  });
-});
-
-describe('paymentReady', () => {
-  it('needs no money first for cash and credit, and held money for the rest', () => {
-    expect(paymentReady('CASH', 'PENDING')).toBe(true);
-    expect(paymentReady('INVOICE', 'PENDING')).toBe(true);
-    expect(paymentReady('CARD', 'PENDING')).toBe(false);
-    expect(paymentReady('ONLINE', 'FAILED')).toBe(false);
-    expect(paymentReady('ONLINE', 'CAPTURED')).toBe(true);
   });
 });
 
@@ -155,6 +142,7 @@ describe('agreementStats', () => {
           humanAt: at(10),
         }),
         pair({ verdict: 'review', reasons: [{ code: 'new_customer' }], escalatedAt: at(5) }),
+        // Written before no method waited for money: counted, but nobody's call.
         pair({ verdict: 'wait', reasons: [{ code: 'awaiting_payment' }], readyAt: null }),
       ],
       at(0),
@@ -172,7 +160,8 @@ describe('agreementStats', () => {
       medianAnswerSeconds: 300,
       readyForLive: false,
     });
-    expect(stats.topReasons[0]).toEqual({ code: 'new_customer', count: 2 });
+    // Only what sent an order to a person: an old wait's reason is not one.
+    expect(stats.topReasons).toEqual([{ code: 'new_customer', count: 2 }]);
   });
 
   it('is ready for live only with enough checked verdicts and enough agreement', () => {

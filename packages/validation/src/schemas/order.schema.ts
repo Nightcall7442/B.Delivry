@@ -6,11 +6,10 @@ import {
   FIELD_LIMITS,
   LIMITS,
   ORDER_STATUS,
-  OVERRUN_PERCENT_CHOICES,
   PAYMENT_METHOD,
   SUBSTITUTION_ANSWER,
   SUBSTITUTION_POLICY,
-  type OverrunPercent,
+  isOverrunPercent,
 } from '@bazar/constants';
 import { z } from 'zod';
 import { latLngSchema } from './geo.schema.js';
@@ -27,6 +26,9 @@ import { quantitySchema } from './product.schema.js';
 
 export const orderStatusSchema = z.nativeEnum(ORDER_STATUS);
 
+/** How much heavier weighed goods may come out, in percent of them: one of the choices. */
+export const overrunPercentSchema = z.number().int().refine(isOverrunPercent);
+
 export const orderItemInputSchema = z.object({
   productId: idSchema,
   quantity: quantitySchema,
@@ -42,13 +44,7 @@ export const createOrderSchema = z.object({
   vendorComment: optionalText(FIELD_LIMITS.COMMENT_MAX_LENGTH),
   substitutionPolicy: z.nativeEnum(SUBSTITUTION_POLICY).optional(),
   /** How much heavier weighed goods may come out; omit for the default. */
-  overrunPercent: z
-    .number()
-    .int()
-    .refine((value): value is OverrunPercent =>
-      (OVERRUN_PERCENT_CHOICES as readonly number[]).includes(value),
-    )
-    .optional(),
+  overrunPercent: overrunPercentSchema.optional(),
   couponCode: z.string().trim().toUpperCase().regex(COUPON_CODE_REGEX).optional(),
   /** ISO time for a scheduled delivery; omit for "as soon as possible". */
   scheduledFor: isoDateSchema.optional(),

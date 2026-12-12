@@ -83,6 +83,7 @@ function world(over: Partial<World> = {}): World {
       // The order read carries the buyer's login (ORDER_INCLUDE), so a courier can be compared to it.
       customer: { id: 'cust-1', userId: 'user-customer-1' },
       items: [],
+      substitutionAsks: [],
     },
     offer: null,
     courier: {
@@ -101,6 +102,7 @@ function world(over: Partial<World> = {}): World {
 function service(w: World, groupOrders: unknown[] = []) {
   const log: string[] = [];
   const published: string[] = [];
+  const payloads: { name: string; payload: Record<string, unknown> }[] = [];
   const orderMoves: { to: OrderStatus; actor: string }[] = [];
   const repository = {
     async findById(id: string) {
@@ -193,13 +195,14 @@ function service(w: World, groupOrders: unknown[] = []) {
     },
     logger: silentLogger,
     events: {
-      async publish(event: { name: string }) {
+      async publish(event: { name: string; payload: Record<string, unknown> }) {
         published.push(event.name);
+        payloads.push(event);
       },
     },
   } as never);
   // The fakes are handed back so that a test can make one read go stale (see `successively`).
-  return { svc, log, published, orderMoves, repository, orders, repriced };
+  return { svc, log, published, payloads, orderMoves, repository, orders, repriced };
 }
 
 /** A read that answers differently each time it is asked, then keeps giving the last answer. */
@@ -713,6 +716,174 @@ describe('driving a trip forward', () => {
         runWithContext(asCourier, () => svc.arrivedAtDropoff('d1')),
       ).rejects.toBeInstanceOf(ConflictError);
       expect(published).toEqual([]);
+    }
+  });
+});
+
+describe('the way past the stall', () => {
+  it('goes through pickup: no step jumps from the way to the stall to the road or the door', async () => {
+    for (const [trip, order] of [
+      ['ASSIGNED', ORDER_STATUS.COURIER_ASSIGNED],
+      ['AT_PICKUP', ORDER_STATUS.PICKING_UP],
+    ] as const) {
+      const w = world({
+        delivery: { ...world().delivery, status: trip },
+        order: { ...world().order, status: order },
+      });
+      const { svc, log, orderMoves, published } = service(w);
+      for (const call of [() => svc.arrivedAtDropoff('d1'), () => svc.complete('d1', {})]) {
+        await expect(runWithContext(asCourier, call)).rejects.toMatchObject({
+          code: ERROR_CODE.NOT_PICKED_UP,
+        });
+      }
+      expect(w.delivery.status).toBe(trip);
+      expect(orderMoves).toEqual([]);
+      expect(log).toEqual([]);
+      expect(published).toEqual([]);
+    }
+  });
+
+  it('holds the bag while the customer may still answer a question, and lets it go once answered', async () => {
+    const ask = {
+      id: 'a1',
+      orderItemId: 'i1',
+      answer: null as string | null,
+      fallback: 'REMOVE',
+      dueAt: new Date(Date.now() + 60_000),
+    };
+    const w = world({
+      delivery: { ...world().delivery, status: 'AT_PICKUP' },
+      order: { ...world().order, status: ORDER_STATUS.PICKING_UP, substitutionAsks: [ask] },
+    });
+    const { svc, orderMoves, published } = service(w);
+    await expect(runWithContext(asCourier, () => svc.pickedUp('d1'))).rejects.toMatchObject({
+      code: ERROR_CODE.ASK_OPEN,
+    });
+    expect(w.delivery.status).toBe('AT_PICKUP');
+    expect(orderMoves).toEqual([]);
+    expect(published).toEqual([]);
+
+    ask.answer = 'REPLACE';
+    await runWithContext(asCourier, () => svc.pickedUp('d1'));
+    expect(w.delivery.status).toBe('PICKED_UP');
+  });
+
+  it('lets the bag go once the question’s time is up: the clock has answered for the customer', async () => {
+    const w = world({
+      delivery: { ...world().delivery, status: 'AT_PICKUP' },
+      order: {
+        ...world().order,
+        status: ORDER_STATUS.PICKING_UP,
+        substitutionAsks: [
+          { answer: null, fallback: 'REMOVE', dueAt: new Date(Date.now() - 1000) },
+        ],
+      },
+    });
+    const { svc } = service(w);
+    await runWithContext(asCourier, () => svc.pickedUp('d1'));
+    expect(w.delivery.status).toBe('PICKED_UP');
+  });
+});
+
+describe('the handover', () => {
+  // The door is in Tashkent; 0.01° of latitude is about 1.1 km.
+  const door = { dropoffLat: 41.311, dropoffLng: 69.279 };
+
+  it('is refused from the street away, where the phone says where it is', async () => {
+    const w = world({ delivery: { ...world().delivery, ...door } });
+    const { svc, log, published } = service(w);
+    await expect(
+      runWithContext(asCourier, () => svc.complete('d1', { point: { lat: 41.321, lng: 69.279 } })),
+    ).rejects.toMatchObject({ code: ERROR_CODE.TOO_FAR_FROM_DROPOFF });
+    expect(log).toEqual([]);
+    expect(published).toEqual([]);
+
+    // A block's drift at the door is the door.
+    await runWithContext(asCourier, () =>
+      svc.complete('d1', { point: { lat: 41.3125, lng: 69.279 } }),
+    );
+    expect(w.delivery.status).toBe('DELIVERED');
+  });
+
+  it('goes through without a position: no fix is no reason to keep the courier at the door', async () => {
+    const w = world({ delivery: { ...world().delivery, ...door } });
+    const { svc } = service(w);
+    await runWithContext(asCourier, () => svc.complete('d1', {}));
+    expect(w.delivery.status).toBe('DELIVERED');
+  });
+
+  it('books what changed hands at the door: cash as the courier’s cash, the terminal as no cash', async () => {
+    for (const [paymentMethod, paymentStatus, collected, cash] of [
+      [PAYMENT_METHOD.CASH, 'PENDING', { amount: 50_000, method: 'CASH' }, 50_000],
+      [PAYMENT_METHOD.CARD, 'PENDING', { amount: 50_000, method: 'CARD' }, 0],
+      // Online, but not paid by the time it reached the door: the customer pays the courier cash.
+      [PAYMENT_METHOD.ONLINE, 'PENDING', { amount: 50_000, method: 'CASH' }, 50_000],
+      [PAYMENT_METHOD.ONLINE, 'CAPTURED', null, 0],
+      [PAYMENT_METHOD.INVOICE, 'PENDING', null, 0],
+    ] as const) {
+      const w = world({ order: { ...world().order, paymentMethod, paymentStatus } });
+      const { svc, payloads } = service(w);
+      await runWithContext(asCourier, () => svc.complete('d1', {}));
+      expect(payloads.find((event) => event.name === 'delivery.delivered')?.payload).toMatchObject({
+        collected,
+        cashCollected: cash,
+        courierUserId: asCourier.user?.id,
+      });
+    }
+  });
+});
+
+describe('the desk finishing a trip for its courier', () => {
+  it('books the handover as the courier’s: same event, the courier’s wallet, the desk as the actor', async () => {
+    const w = world();
+    const { svc, payloads, orderMoves } = service(w);
+    await runWithContext(asOperator, () => svc.completeByDesk('d1'));
+    expect(w.delivery.status).toBe('DELIVERED');
+    expect(w.order.status).toBe(ORDER_STATUS.DELIVERED);
+    expect(orderMoves).toEqual([{ to: ORDER_STATUS.DELIVERED, actor: 'staff' }]);
+    expect(payloads.map((event) => event.name)).toEqual(['delivery.delivered']);
+    expect(payloads[0]?.payload).toMatchObject({
+      courierId: 'courier-1',
+      courierUserId: 'user-courier-1',
+      collected: { amount: 50_000, method: 'CASH' },
+      cashCollected: 50_000,
+    });
+
+    // Twice is once: nothing is booked again.
+    await runWithContext(asOperator, () => svc.completeByDesk('d1'));
+    expect(payloads).toHaveLength(1);
+  });
+
+  it('skips the position check: the desk is nowhere near the door', async () => {
+    const w = world({ delivery: { ...world().delivery, dropoffLat: 41.311, dropoffLng: 69.279 } });
+    const { svc } = service(w);
+    await runWithContext(asOperator, () => svc.completeByDesk('d1'));
+    expect(w.delivery.status).toBe('DELIVERED');
+  });
+
+  it('needs a courier on the trip, and a trip that has left the stall', async () => {
+    const unassigned = world({ delivery: { ...world().delivery, courierId: null } });
+    await expect(
+      runWithContext(asOperator, () => service(unassigned).svc.completeByDesk('d1')),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    const atStall = world({
+      delivery: { ...world().delivery, status: 'AT_PICKUP' },
+      order: { ...world().order, status: ORDER_STATUS.PICKING_UP },
+    });
+    await expect(
+      runWithContext(asOperator, () => service(atStall).svc.completeByDesk('d1')),
+    ).rejects.toMatchObject({ code: ERROR_CODE.NOT_PICKED_UP });
+    expect(atStall.delivery.status).toBe('AT_PICKUP');
+  });
+
+  it('is the desk’s alone', async () => {
+    for (const who of [asCourier, asCustomer]) {
+      const w = world();
+      await expect(
+        runWithContext(who, () => service(w).svc.completeByDesk('d1')),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      expect(w.delivery.status).toBe('AT_DROPOFF');
     }
   });
 });
