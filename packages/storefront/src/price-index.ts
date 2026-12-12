@@ -24,7 +24,7 @@ const KG: Translated = { ru: 'кг', uz: 'kg', en: 'kg' };
 const PIECE: Translated = { ru: 'шт', uz: 'dona', en: 'pc' };
 
 /** What a household buys every week, as the bazaar sells it. */
-export const BAZAAR_BASKET: readonly BasketItem[] = [
+const BAZAAR_BASKET: readonly BasketItem[] = [
   {
     key: 'potatoes',
     title: { ru: 'Картофель', uz: 'Kartoshka', en: 'Potatoes' },
@@ -161,7 +161,7 @@ export function priceAt(good: IndexedGood, at: Date): number | null {
 
 const WEEK_MS = 7 * 86_400_000;
 /** «Дешевле магазинов» is said over at least this many staples, never over one loaf. */
-export const MIN_COMPARED = 3;
+const MIN_COMPARED = 3;
 const oneDecimal = (value: number): number => Math.round(value * 10) / 10;
 const mean = (values: readonly number[]): number | null =>
   values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length;

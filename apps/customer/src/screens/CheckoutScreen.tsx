@@ -4,29 +4,38 @@
  * the API's row, so the waiting screen is real from the first second.
  */
 import {
+  OVERRUN_PERCENT_DEFAULT,
   PAYMENT_METHOD,
   SUBSTITUTION_POLICY,
+  type OverrunPercent,
   type PaymentMethod,
   type SubstitutionPolicy,
 } from '@bazar/constants';
 import {
   addressLabel,
+  agreedLineTotal,
+  balanceCovers,
+  checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
   deliverySlots,
   describeOrderError,
   ensureServerAddress,
   forgottenProducts,
-  haggleFor,
+  hasWeighedLines,
   isOpenAt,
   isOtherCityRefusal,
   orderLine,
   orderReasonText,
+  overrunChoices,
   paymentMethodText,
   plusActive,
+  priceLines,
+  stallBillLimits,
   substitutionText,
   TOP_UP_KG,
   tr,
+  tripBillLimit,
 } from '@bazar/storefront';
 import type { HaggleDto, OrderQuoteDto } from '@bazar/types';
 import { useRouter } from 'expo-router';
@@ -109,19 +118,6 @@ export function CheckoutScreen({
       .then(setHaggles)
       .catch(() => undefined);
   }, [user]);
-  // A haggled price stands where it is below the line's own (list or quantity price), as the
-  // order prices it.
-  const lineTotal = (line: {
-    product: { id: string };
-    quantity: number;
-    unitPrice: { amount: number };
-    total: { amount: number };
-  }) => {
-    const agreed = haggleFor(haggles, line.product.id);
-    return agreed?.status === 'ACCEPTED' && agreed.offeredPrice
-      ? Math.round(Math.min(agreed.offeredPrice.amount, line.unitPrice.amount) * line.quantity)
-      : line.total.amount;
-  };
 
   const store = useData(() => getStore(storeId), [storeId]);
   const extraKey = extraStoreIds.join(',');
@@ -217,7 +213,7 @@ export function CheckoutScreen({
   const [forSomeone, setForSomeone] = useState(false);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
-  // Pay from balance: cashback, refunds, referral bonuses. Charged after weighing.
+  // Pay from balance: cashback, refunds, referral bonuses. Charged when the goods leave the stall.
   const [balance, setBalance] = useState(0);
   useEffect(() => {
     if (!user) return;
@@ -227,13 +223,18 @@ export function CheckoutScreen({
       .catch(() => undefined);
   }, [user]);
   const [policy, setPolicy] = useState<SubstitutionPolicy>('CALL');
-  // A shop swaps a missing item for the same thing; at a stall the seller calls first.
+  // A shop swaps a missing item for the same thing; at a stall the customer is asked first.
   useEffect(() => {
     if (store) setPolicy(defaultSubstitution(store));
   }, [store]);
+  // Weighed goods come out a little heavier at the stall: how much more the customer accepts.
+  const [overrun, setOverrun] = useState<OverrunPercent>(OVERRUN_PERCENT_DEFAULT);
   const [apartment, setApartment] = useState(address?.apartment ?? '');
   const [entrance, setEntrance] = useState(address?.entrance ?? '');
   const [quote, setQuote] = useState<OrderQuoteDto | null>(null);
+  // A trip across stalls: each stall's own quote. The server holds each stall's order to its own
+  // limit, so the limit is shown per stall, not as one number for the trip.
+  const [stallQuotes, setStallQuotes] = useState<OrderQuoteDto[]>([]);
   const [quoting, setQuoting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -253,6 +254,7 @@ export function CheckoutScreen({
     if (!user || !store || !address || items.length === 0) {
       // Nothing to quote: an earlier refusal must not outlive the basket it was about.
       setQuote(null);
+      setStallQuotes([]);
       setError(null);
       setOtherCity(false);
       setQuoting(false);
@@ -268,17 +270,20 @@ export function CheckoutScreen({
               stores: groupStores,
               ...(slot ? { scheduledFor: slot } : {}),
             })
-            .then((quotes) => combineQuotes(quotes))
-        : api().orders.quote({
-            storeId: store.id,
-            point: address.point,
-            items,
-            ...(slot ? { scheduledFor: slot } : {}),
-          });
+            .then((quotes) => ({ combined: combineQuotes(quotes), parts: quotes }))
+        : api()
+            .orders.quote({
+              storeId: store.id,
+              point: address.point,
+              items,
+              ...(slot ? { scheduledFor: slot } : {}),
+            })
+            .then((single) => ({ combined: single, parts: [single] }));
     request
       .then((result) => {
         if (!alive) return;
-        setQuote(result);
+        setQuote(result.combined);
+        setStallQuotes(result.parts);
         setError(null);
         setOtherCity(false);
       })
@@ -286,6 +291,7 @@ export function CheckoutScreen({
         if (!alive) return;
         // A refused re-quote must not leave the last deliverable quote enabling the button.
         setQuote(null);
+        setStallQuotes([]);
         setError(describeOrderError(e, locale));
         setOtherCity(isOtherCityRefusal(e));
       })
@@ -300,6 +306,27 @@ export function CheckoutScreen({
     .filter((line) => line.product.unit === 'KG')
     .reduce((sum, line) => sum + line.quantity, 0);
   const totals = quote?.totals;
+  // Every line of the trip, priced as the receipt shows it: what the weighed share is taken of.
+  const pricedLines = priceLines(orderLines, haggles);
+  const weighedGoods = hasWeighedLines(pricedLines);
+  // Each stall's lines, in the trip's order (the order its quotes come in).
+  const stalls = store
+    ? [{ store, group }, ...followers].map((part) => ({
+        store: part.store,
+        lines: priceLines(part.group?.lines ?? [], haggles),
+      }))
+    : [];
+  // One limit per stall with weighed goods, from that stall's own quote (the trip's order).
+  const stallLimits = store ? stallBillLimits(stalls, stallQuotes, overrun) : null;
+  // The wallet has to cover the most the whole trip may come to, or the API refuses BALANCE.
+  const billLimit = tripBillLimit(stalls, stallQuotes, overrun);
+  const walletCovers = balanceCovers(balance, billLimit);
+  // A choice the wallet no longer covers (a bigger basket, a wider limit) falls back to cash.
+  useEffect(() => {
+    if (payment === PAYMENT_METHOD.BALANCE && billLimit !== null && !walletCovers) {
+      setPayment(PAYMENT_METHOD.CASH);
+    }
+  }, [payment, billLimit, walletCovers]);
   const deliverable = quote?.deliverable ?? false;
   // A disabled button explains nothing: it carries the reason itself.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -345,6 +372,7 @@ export function CheckoutScreen({
         ...(comment.trim() ? { comment: comment.trim() } : {}),
         ...(vendorComment.trim() ? { vendorComment: vendorComment.trim() } : {}),
         substitutionPolicy: policy,
+        ...(weighedGoods ? { overrunPercent: overrun } : {}),
         ...(slot ? { scheduledFor: slot } : {}),
         ...(forSomeone && recipientPhone.trim()
           ? { recipientName: recipientName.trim(), recipientPhone: recipientPhone.trim() }
@@ -455,14 +483,14 @@ export function CheckoutScreen({
               {t('checkout.spendBalance')}
             </Text>
             <Text role="caption">
-              {balance >= total
+              {walletCovers
                 ? t('checkout.balanceHave', { amount: t.money(balance) })
                 : t('checkout.balanceShort', { amount: t.money(balance) })}
             </Text>
           </View>
           <Switch
             value={payment === PAYMENT_METHOD.BALANCE}
-            disabled={balance < total}
+            disabled={!walletCovers}
             onValueChange={(on) => setPayment(on ? PAYMENT_METHOD.BALANCE : PAYMENT_METHOD.CASH)}
             trackColor={{ true: color.brand500, false: color.lineStrong }}
             thumbColor={color.white}
@@ -484,6 +512,7 @@ export function CheckoutScreen({
           <Chip
             label={`${t('checkout.asap')}${quote?.deliverable ? ` · ${t('common.eta', { minutes: quote.etaMinutes })}` : ''}`}
             active={slot === null}
+            accessibilityRole="radio"
             onPress={() => setSlot(null)}
           />
         ) : null}
@@ -492,6 +521,7 @@ export function CheckoutScreen({
             key={option.id}
             label={option.label}
             active={slot === option.startsAt}
+            accessibilityRole="radio"
             onPress={() => setSlot(option.startsAt)}
           />
         ))}
@@ -513,7 +543,7 @@ export function CheckoutScreen({
       <Panel style={{ paddingVertical: 4 }}>
         {[
           ...METHODS,
-          ...(balance > 0
+          ...(walletCovers
             ? [{ method: PAYMENT_METHOD.BALANCE, icon: <Card color={color.brand600} /> }]
             : []),
           ...(business
@@ -575,6 +605,7 @@ export function CheckoutScreen({
               key={option}
               label={substitution[option].title}
               active={policy === option}
+              accessibilityRole="radio"
               onPress={() => setPolicy(option)}
             />
           ))}
@@ -582,6 +613,43 @@ export function CheckoutScreen({
         <Text role="caption" style={{ marginTop: 4 }}>
           {substitution[policy].hint}
         </Text>
+        {weighedGoods ? (
+          <>
+            <Text role="caption" style={[caps, { marginTop: 16, color: color.inkMuted }]}>
+              {t('overrun.title')}
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+              {overrunChoices(locale).map((option) => (
+                <Chip
+                  key={option.percent}
+                  label={option.label}
+                  active={overrun === option.percent}
+                  accessibilityRole="radio"
+                  onPress={() => setOverrun(option.percent)}
+                />
+              ))}
+            </View>
+            {stallLimits ? (
+              <View style={{ marginTop: 4 }}>
+                <Text role="caption">{t('overrun.perStall')}</Text>
+                {stallLimits.map((row) => (
+                  <Text key={row.store.id} role="caption">
+                    {t('overrun.limitStall', {
+                      store: tr(row.store.name, locale),
+                      amount: t.money(row.limit),
+                    })}
+                  </Text>
+                ))}
+              </View>
+            ) : totals && followers.length === 0 ? (
+              <Text role="caption" style={{ marginTop: 4 }}>
+                {t('overrun.limit', {
+                  amount: t.money(checkoutBillLimit(totals.total.amount, pricedLines, overrun)),
+                })}
+              </Text>
+            ) : null}
+          </>
+        ) : null}
 
         <Pressable
           onPress={() => setForSomeone((v) => !v)}
@@ -669,7 +737,7 @@ export function CheckoutScreen({
                     <Text role="muted">× {t.qty(line.quantity)}</Text>
                   </Text>
                   <Text role="muted" style={{ color: color.ink }}>
-                    {t.money(lineTotal(line))}
+                    {t.money(agreedLineTotal(line, haggles))}
                   </Text>
                 </View>
               ))}
@@ -710,7 +778,7 @@ export function CheckoutScreen({
                 </Pressable>
               ) : null}
               <Text role="muted" style={{ color: color.ink }}>
-                {t.money(lineTotal(line))}
+                {t.money(agreedLineTotal(line, haggles))}
               </Text>
             </View>
           ))}

@@ -39,6 +39,12 @@ export class RealtimeClient {
   private socket: WebSocket | null = null;
   private readonly rooms = new Set<string>();
   private readonly listeners = new Map<WsEventName, Set<Listener<WsEventName>>>();
+  /** Told whenever a socket opens, the first time included: its rooms are joined from then on. */
+  private readonly openListeners = new Set<() => void>();
+  /** Told when a socket opens again after one was lost: whatever was sent meanwhile is missed. */
+  private readonly reconnectListeners = new Set<() => void>();
+  /** A socket has been open before: the next open is a reconnect. */
+  private wasOpen = false;
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
@@ -66,6 +72,10 @@ export class RealtimeClient {
       this.unanswered = 0;
       this.watch(socket);
       for (const room of this.rooms) socket.send(JSON.stringify({ action: 'join', room }));
+      const again = this.wasOpen;
+      this.wasOpen = true;
+      for (const listener of this.openListeners) listener();
+      if (again) for (const listener of this.reconnectListeners) listener();
     };
     socket.onmessage = (message: MessageEvent) => {
       this.unanswered = 0;
@@ -136,6 +146,8 @@ export class RealtimeClient {
 
   close(): void {
     this.closed = true;
+    // Closed on purpose (signed out, another user): the next open is a fresh start, not a reconnect.
+    this.wasOpen = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.unwatch();
@@ -172,6 +184,29 @@ export class RealtimeClient {
     }
   }
 
+  /**
+   * Called each time a socket opens and its rooms are joined, the first open included. A room hears
+   * nothing before it is joined, so a screen that read its state over HTTP before the very first
+   * open (or while the socket was down) reads it again here. Returns the unsubscribe.
+   */
+  onOpen(listener: () => void): () => void {
+    this.openListeners.add(listener);
+    return () => {
+      this.openListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Called each time the socket comes back after being lost: events sent while it was down are not
+   * replayed, so a screen showing live state reads it again here. Returns the unsubscribe.
+   */
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
+    };
+  }
+
   on<K extends WsEventName>(event: K, listener: Listener<K>): () => void {
     const set = this.listeners.get(event) ?? new Set();
     set.add(listener as Listener<WsEventName>);
@@ -187,5 +222,4 @@ export const room = {
   order: (orderId: string) => `order:${orderId}`,
   customer: (customerId: string) => `customer:${customerId}`,
   courier: (courierId: string) => `courier:${courierId}`,
-  store: (storeId: string) => `store:${storeId}`,
 };

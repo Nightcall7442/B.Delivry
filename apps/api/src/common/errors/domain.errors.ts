@@ -119,3 +119,10 @@ export class TenantNotResolvedError extends AppError {
     super(ERROR_CODE.TENANT_NOT_RESOLVED, 400, 'Tenant could not be resolved for this request');
   }
 }
+
+/**
+ * Someone else moved the record first (the desk answered while the platform acted on its own): the
+ * outcome the platform wanted is moot, and nothing is to be retried.
+ */
+export const isLostRace = (error: unknown): boolean =>
+  error instanceof ConflictError || error instanceof InvalidStateTransitionError;

@@ -56,7 +56,7 @@ export function registerFavoritesSaleHandlers(events: EventBus, deps: FavoritesS
         { jobId: key },
       );
     };
-    // The seller's request waits for this: in batches, not one round trip per saver.
+    // The desk's request waits for this: in batches, not one round trip per saver.
     for (let i = 0; i < savers.length; i += ENQUEUE_BATCH) {
       await Promise.all(savers.slice(i, i + ENQUEUE_BATCH).map(tell));
     }

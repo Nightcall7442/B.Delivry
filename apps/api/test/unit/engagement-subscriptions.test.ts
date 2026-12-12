@@ -15,6 +15,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext, type RequestContext } from '../../src/common/types/request-context.js';
 import { SubscriptionsRepository } from '../../src/modules/subscriptions/repository/subscriptions.repository.js';
 import { SubscriptionsService } from '../../src/modules/subscriptions/service/subscriptions.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -43,8 +44,6 @@ const asCustomer = as('cust-1', [ROLE.CUSTOMER], { customerId: 'cust-1' });
 const asOtherCustomer = as('cust-2', [ROLE.CUSTOMER], { customerId: 'cust-2' });
 const asVendor = as('vendor-1', [ROLE.VENDOR], { vendorId: 'vendor-1' });
 const asPlatform = systemContext(TENANT, 'job', 'ru');
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 function service(existing = 0) {
   const created: Record<string, unknown>[] = [];
@@ -76,6 +75,8 @@ function service(existing = 0) {
           storeId: 'store-1',
           addressId: 'a1',
           paymentMethod: 'CASH',
+          // «Не дороже» at checkout.
+          overrunPercent: 0,
           items: [{ productId: 'p1', name: { ru: 'Помидоры' }, unit: 'KG', quantity: 2 }],
         };
       },
@@ -95,7 +96,7 @@ function service(existing = 0) {
       },
     },
     notifications: { async send() {}, async sendDirect() {} },
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, created };
@@ -111,6 +112,15 @@ describe('starting a subscription', () => {
       items: [{ productId: 'p1', name: { ru: 'Помидоры' }, unit: 'KG', quantity: 2 }],
     });
     expect(JSON.stringify(created[0]?.['items'])).not.toMatch(/price/i);
+  });
+
+  it('keeps the order’s bill-limit choice, unless the request names another', async () => {
+    const { svc, created } = service();
+    await runWithContext(asCustomer, () => svc.create({ orderId: 'o1', weekday: 6, hour: 8 }));
+    await runWithContext(asCustomer, () =>
+      svc.create({ orderId: 'o1', weekday: 3, hour: 8, overrunPercent: 20 }),
+    );
+    expect(created.map((row) => row['overrunPercent'])).toEqual([0, 20]);
   });
 
   it('is not made from somebody else’s order, and not by a caller with no customer profile', async () => {

@@ -1,7 +1,7 @@
 /**
  * «Стать продавцом»: a stall or a corner shop applies from the site, the way Go Bazar and Bazara
  * invite merchants in. The desk calls, agrees the place and the commission, and approves; from then
- * on the seller stocks the stall in Bazar Seller.
+ * on the desk runs the stall — its goods, prices, orders and customers' requests.
  */
 'use client';
 

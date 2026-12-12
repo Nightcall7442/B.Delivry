@@ -3,7 +3,6 @@
  */
 import { PERMISSION } from '@bazar/constants';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import { ForbiddenError, NotFoundError } from '../../../common/errors/domain.errors.js';
 import { cached, type CacheStore } from '../../../infrastructure/redis/cache.js';
 import type { AnalyticsRepository } from '../repository/analytics.repository.js';
 import type { AnalyticsQuery, DashboardStats, Granularity, SalesReport } from '../types/index.js';
@@ -47,13 +46,8 @@ export class AnalyticsService extends BaseService {
 
   /** Top queries and the ones the catalogue could not answer, last `days` days. */
   async demand(input: { days: number; storeId?: string | undefined }) {
-    this.authorize(PERMISSION.ANALYTICS_READ);
-    // Across the bazaar it is for every vendor; what was searched inside one stall is that stall's.
-    if (input.storeId !== undefined && !this.isStaff()) {
-      const store = await this.repository.storeOwner(input.storeId);
-      if (store === null) throw new NotFoundError('Store', input.storeId);
-      this.authorize(PERMISSION.ANALYTICS_READ, store);
-    }
+    // What the bazaar searched for, and inside one stall: the desk stocks the shelves from it.
+    this.authorizeDesk();
     const since = new Date(Date.now() - input.days * 86_400_000);
     return this.repository.demand(this.tenantId(), since, input.storeId);
   }
@@ -67,13 +61,7 @@ export class AnalyticsService extends BaseService {
     this.cache = deps.cache;
   }
 
-  /** The desk (operators, admins) is whoever may read every order; a token without a vendorId is not that. */
-  private isStaff(): boolean {
-    if (this.context().system === true) return true;
-    return this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY);
-  }
-
-  /** Numbers across every stall and courier of the bazaar: the desk's. A vendor reads their own through sales(). */
+  /** Numbers across every stall and courier of the bazaar: the desk's (operators, admins). */
   private authorizeDesk(): void {
     this.authorize(PERMISSION.ANALYTICS_READ);
     this.authorize(PERMISSION.ORDER_READ_ANY);
@@ -107,21 +95,15 @@ export class AnalyticsService extends BaseService {
   }
 
   async sales(input: AnalyticsQuery): Promise<SalesReport> {
-    this.authorize(PERMISSION.ANALYTICS_READ);
-    // A vendor's report is their own stalls, whatever the query says; without a vendor on the
-    // token they are nobody's, never the desk.
-    let query = input;
-    if (!this.isStaff()) {
-      const vendorId = this.currentUser().vendorId;
-      if (vendorId === undefined) throw new ForbiddenError('Vendor profile required');
-      query = { ...input, vendorId };
-    }
+    // Sales are the desk's to read: the stalls are run from there.
+    this.authorizeDesk();
+    const query = input;
 
     const granularity: Granularity = query.granularity ?? 'day';
     const from = query.from ?? new Date(Date.now() - 30 * 86400 * 1000);
     const to = query.to ?? new Date();
 
-    const key = `sales:${this.tenantId()}:${from.toISOString()}:${to.toISOString()}:${granularity}:${query.cityId ?? ''}:${query.storeId ?? ''}:${query.vendorId ?? ''}`;
+    const key = `sales:${this.tenantId()}:${from.toISOString()}:${to.toISOString()}:${granularity}:${query.cityId ?? ''}:${query.storeId ?? ''}`;
 
     return cached(
       this.cache,

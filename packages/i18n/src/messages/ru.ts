@@ -120,7 +120,7 @@ export const ru = {
     'Утренний слот — с базара к завтраку: продавцы отпускают самое свежее, курьер привозит к началу окна.',
   'checkout.payment': 'Оплата',
   'checkout.onlineHint':
-    'Оплата после взвешивания: курьер сфотографирует весы, вы увидите точный итог и оплатите через Payme или Click.',
+    'Оплата — когда курьер заберёт заказ у продавца: всё уже взвешено, вы увидите точный итог и оплатите через Payme или Click.',
   'checkout.emptyStore': 'В корзине этой точки пусто.',
   'checkout.addItems': 'Добавить товары',
   'checkout.serviceFee': 'Сервисный сбор',
@@ -134,6 +134,13 @@ export const ru = {
   'checkout.reason.outOfZone': 'Сюда пока не возим — выберите адрес в зоне доставки',
   'checkout.reason.storeClosed': 'Точка сейчас закрыта',
   'checkout.reason.windowStarted': 'Это окно уже началось — выберите следующее',
+  // Credit counts the bill limit, not the first total: the way out is a smaller limit.
+  'checkout.reason.creditLimit':
+    'С запасом на вес заказ не помещается в лимит по счёту — выберите «Не дороже» или уберите часть товаров',
+  'checkout.reason.invoiceOff': 'Оплата по счёту для вас пока не включена — выберите другой способ',
+  // The wallet is held to the bill limit too, and to what other BALANCE orders are promised.
+  'checkout.reason.balanceShort':
+    'С запасом на вес баланса на этот заказ не хватает — выберите «Не дороже» или другой способ оплаты',
   'checkout.closedPickSlot': 'Ряды сейчас закрыты — соберём и привезём в выбранное окно.',
   'checkout.noWindows':
     'Всю неделю здесь не работают — окон доставки нет. Возьмите у другого прилавка.',
@@ -150,7 +157,9 @@ export const ru = {
   'order.chat': 'Написать курьеру',
   'order.payNow': 'Итог после взвешивания — {amount}. Оплатите онлайн:',
   'order.payLater':
-    'Оплата после взвешивания: как только курьер взвесит товар, здесь появится точный итог и кнопка оплаты.',
+    'Оплата — когда курьер заберёт заказ у продавца: здесь появятся точный итог по весам и кнопка оплаты.',
+  'order.payBalanceShort':
+    'На балансе не хватило на заказ — {amount}. Оплатите онлайн или курьеру при получении:',
   'order.arrived': 'Курьер ждёт у подъезда{entrance}. Если не можете выйти — позвоните ему.',
   'order.where': 'Куда',
   'order.number': 'Заказ {number}',
@@ -304,10 +313,10 @@ export const ru = {
     'Зачёркнута самая низкая цена товара за последние {days} дней — поднять цену вчера, чтобы «скинуть» сегодня, не выйдет. Скидку, которую не меняли {days} дней, снимаем сами.',
   'help.haggle.title': 'Можно поторговаться?',
   'help.haggle.body':
-    'Да: в корзине нажмите «Попросить скидку» и назовите цену. Продавец отвечает в течение {hours} ч, согласованная цена держится {holds} ч.',
+    'Да: в корзине нажмите «Попросить скидку» и назовите цену. Наш диспетчер спросит продавца и ответит здесь в течение {hours} ч, согласованная цена держится {holds} ч.',
   'help.wish.title': 'Как попросить «без кости» или «покрупнее»?',
   'help.wish.body':
-    'Под строкой в корзине — «+ пожелание продавцу». Его увидят продавец при сборке и курьер при взвешивании.',
+    'Под строкой в корзине — «+ пожелание продавцу». Его увидят диспетчер и курьер, который покупает и взвешивает ваш заказ.',
   'help.payment.title': 'Как оплатить?',
   'help.payment.body':
     'Наличными или картой курьеру, через Payme / Click или с баланса в приложении. Компаниям — по счёту с отсрочкой.',
@@ -410,7 +419,7 @@ export const ru = {
   'haggle.pending': 'Ждём продавца: {price} / {unit}',
   'haggle.accepted': 'Ваша цена {price} / {unit} до {time}',
   'haggle.declined': 'Продавец не уступил',
-  'haggle.hint': 'Продавец ответит в приложении — цена будет ваша на сутки.',
+  'haggle.hint': 'Ответ придёт сюда: диспетчер спросит продавца — цена будет ваша на сутки.',
   'menu.list': 'Список покупок',
   'list.title': 'Список покупок',
   'list.intro': 'Продиктуйте, напишите или сфотографируйте бумажный список — корзину соберём мы.',
@@ -542,7 +551,7 @@ export const ru = {
   'status.PENDING.title': 'Принимаем заказ',
   'status.PENDING.hint': 'Проверяем наличие товаров у продавца',
   'status.CONFIRMED.title': 'Заказ подтверждён',
-  'status.CONFIRMED.hint': 'Продавец начал собирать',
+  'status.CONFIRMED.hint': 'Курьер купит и взвесит всё у прилавка',
   'status.SEARCHING_COURIER.title': 'Ищем курьера',
   'status.SEARCHING_COURIER.hint': 'Обычно это занимает пару минут',
   'status.COURIER_ASSIGNED.title': 'Курьер едет за заказом',
@@ -586,14 +595,43 @@ export const ru = {
   'paymentStatus.REFUNDED': 'Возврат выполнен',
   'paymentStatus.PARTIALLY_REFUNDED': 'Частичный возврат',
   'substitution.CALL.title': 'Позвонить мне',
-  'substitution.CALL.hint': 'Курьер уточнит замену по телефону',
-  'substitution.CALL.courier': 'Если чего-то нет — позвонить клиенту',
+  'substitution.CALL.hint': 'Курьер спросит в приложении, что сделать',
+  'substitution.CALL.courier':
+    'Если чего-то нет — спросить клиента в приложении и ждать ответа по таймеру',
   'substitution.REPLACE.title': 'Заменить похожим',
   'substitution.REPLACE.hint': 'Тот же продукт по той же или меньшей цене',
   'substitution.REPLACE.courier': 'Если чего-то нет — заменить похожим, не дороже',
   'substitution.REMOVE.title': 'Убрать из заказа',
   'substitution.REMOVE.hint': 'Просто вычесть из счёта',
   'substitution.REMOVE.courier': 'Если чего-то нет — убрать из заказа',
+  // The bill limit: how much heavier weighed goods may come out, chosen at checkout.
+  'overrun.title': 'Если весовой товар выйдет тяжелее',
+  'overrun.0': 'Не дороже',
+  'overrun.10': 'до +10%',
+  'overrun.20': 'до +20%',
+  'overrun.limit': 'Итого не больше {amount}',
+  // A trip over several stalls is several orders: each is held to its own limit.
+  'overrun.perStall': 'Лимит у каждого продавца свой:',
+  'overrun.limitStall': '{store}: не больше {amount}',
+  'order.billLimit': 'Не дороже: {amount}',
+  'order.billLimitStall': 'Не дороже за покупки у этого продавца: {amount}',
+  // The courier's question when the stall has no such line and the customer asked to be called.
+  'subAsk.title': 'У продавца нет: {name}',
+  'subAsk.replace': 'Заменить похожим',
+  'subAsk.replaceHint': 'Похожий товар — по той же цене или дешевле',
+  'subAsk.remove': 'Убрать из заказа',
+  'subAsk.left': 'осталось {time}',
+  'subAsk.fallback.REPLACE': 'Если не ответите — заменим похожим',
+  'subAsk.fallback.REMOVE': 'Если не ответите — уберём',
+  'subAsk.failed': 'Не получилось отправить ответ — попробуйте ещё раз',
+  'subAsk.settled': 'Чего не было у продавца',
+  'subAsk.done.REPLACE': '{name}: заменили похожим',
+  'subAsk.done.REMOVE': '{name}: убрали',
+  'subAsk.by.customer': 'ваш ответ',
+  'subAsk.by.desk': 'договорились по телефону',
+  'subAsk.by.timeout': 'время вышло',
+  // The Android notification channel for order news (shown in the system settings).
+  'push.channel': 'Заказы',
   'unit.KG': 'кг',
   'unit.G': 'г',
   'unit.PCS': 'шт',
@@ -771,7 +809,7 @@ export const ru = {
   'menu.seller': 'Стать продавцом',
   'seller.title': 'Стать продавцом',
   'seller.intro':
-    'Лавка на базаре или магазин у дома — продавайте через Bazar: покупатели рядом видят ваш прилавок, курьер забирает заказ сам.',
+    'Лавка на базаре или магазин у дома — продавайте через Bazar: покупатели рядом видят ваш прилавок, заказы ведёт наш диспетчер, курьер забирает их сам.',
   'seller.perkCounter': 'Прилавок в приложении',
   'seller.perkCourier': 'Курьер заберёт сам',
   'seller.perkPayout': 'Выплаты за заказы',
@@ -783,7 +821,7 @@ export const ru = {
   'seller.apply': 'Отправить заявку',
   'seller.pending': 'Заявка у нас — позвоним, договоримся о месте и комиссии.',
   'seller.approved':
-    'Вы продавец: откройте Bazar Seller, войдите по этому номеру и заведите прилавок.',
+    'Вы продавец Bazar: прилавок заведёт наш оператор — позвоним, уточним товары и цены. Заказы и вопросы покупателей тоже ведём мы.',
   'seller.declined': 'Сейчас не получилось — напишите в поддержку, разберёмся.',
   // ---------------------------------------------------------------- «Индекс базара»
   'menu.prices': 'Цены базара',
@@ -815,11 +853,12 @@ export const ru = {
   'prices.teaserLine': 'Что почём сегодня и как за неделю',
   'prices.shareText': 'Цены базара сегодня — {city}',
   // ---------------------------------------------------------------- «Покажите товар»
-  'look.title': 'Живое фото от продавца',
+  'look.title': 'Живое фото с прилавка',
   'look.ask': 'Покажите товар',
-  'look.askHint': 'Продавец снимет его на прилавке прямо сейчас и пришлёт фото',
-  'look.waiting': 'Попросили — продавец пришлёт фото сюда и уведомлением',
-  'look.lapsed': 'Продавец не успел ответить — попросите ещё раз',
+  'look.askHint':
+    'Пришлём свежее фото с прилавка — от диспетчера, курьера или с весов, со временем съёмки',
+  'look.waiting': 'Попросили — фото придёт сюда и уведомлением',
+  'look.lapsed': 'Фото не успели прислать — попросите ещё раз',
   'look.tooMany': 'Сначала дождитесь ответа на прежние просьбы',
   'look.failed': 'Не получилось попросить — попробуйте ещё раз',
   'look.closed': 'Прилавок сейчас закрыт — попросите фото, когда он откроется',

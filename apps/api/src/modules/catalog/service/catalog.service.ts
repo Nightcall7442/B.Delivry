@@ -119,7 +119,7 @@ export class CatalogService extends BaseService {
   }
 
   /**
-   * Reserves stock for a confirmed order. Sellers who do not track stock
+   * Reserves stock for a confirmed order. Stalls that do not track stock
    * (stock === null) always succeed; that is the normal case at a bazaar.
    */
   async reserve(items: { productId: string; quantity: number }[]): Promise<void> {

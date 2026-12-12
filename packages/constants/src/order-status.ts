@@ -70,22 +70,16 @@ export const ACTIVE_ORDER_STATUSES: readonly OrderStatus[] = ALL_ORDER_STATUSES.
 );
 
 /**
- * A customer may cancel on their own up to pickup. After PICKED_UP the goods are
- * already bought and carried, so cancellation goes through support.
+ * A customer may cancel on their own until the courier reaches the stall. From there the courier is
+ * buying and weighing (WEIGHING_STATUSES) with the customer's money on the counter, so a
+ * cancellation goes through support and the desk, which decide what the trip and the goods cost.
  */
 export const CUSTOMER_CANCELLABLE_STATUSES: readonly OrderStatus[] = [
   ORDER_STATUS.PENDING,
   ORDER_STATUS.CONFIRMED,
   ORDER_STATUS.SEARCHING_COURIER,
   ORDER_STATUS.COURIER_ASSIGNED,
-  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
 ];
-
-/**
- * Until the goods are in the courier's hands a stall that cannot gather them may decline the order.
- * The same window the customer has: after pickup it is support's to decide.
- */
-export const STORE_CANCELLABLE_STATUSES: readonly OrderStatus[] = CUSTOMER_CANCELLABLE_STATUSES;
 
 /** Statuses a courier owns: they are the actor that moves the order forward. */
 export const COURIER_DRIVEN_STATUSES: readonly OrderStatus[] = [
@@ -102,6 +96,16 @@ export const isTerminalOrderStatus = (status: OrderStatus): boolean =>
 
 export const canTransitionOrderStatus = (from: OrderStatus, to: OrderStatus): boolean =>
   ORDER_STATUS_TRANSITIONS[from].includes(to);
+
+/**
+ * The courier is at the stall, buying and weighing: the scale may change the bill, and the
+ * customer may answer the courier's question about a missing line. Before this nothing is bought;
+ * from PICKED_UP the goods are in the bag.
+ */
+export const WEIGHING_STATUSES: readonly OrderStatus[] = [
+  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
+  ORDER_STATUS.PICKING_UP,
+];
 
 /**
  * What the courier does when the stall is out of something. Chosen at

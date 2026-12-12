@@ -7,7 +7,10 @@ import {
   latSchema,
   lngSchema,
   listQuerySchema,
+  minuteOfDaySchema,
+  percentSchema,
   positiveMoneySchema,
+  weekdaySchema,
 } from '@bazar/validation';
 import { z } from 'zod';
 
@@ -37,7 +40,7 @@ export const createTariffSchema = z.object({
   freeDistanceMeters: z.coerce.number().int().min(0).max(50_000).default(0),
   minFee: positiveMoneySchema,
   maxFee: positiveMoneySchema.optional(),
-  commissionPercent: z.coerce.number().min(0).max(100).default(0),
+  commissionPercent: percentSchema.default(0),
   serviceFee: positiveMoneySchema.optional(),
   freeDeliveryThreshold: positiveMoneySchema.optional(),
   minOrder: positiveMoneySchema.optional(),
@@ -47,17 +50,11 @@ export const updateTariffSchema = createTariffSchema.partial().extend({
   active: z.boolean().optional(),
 });
 
-const minuteOfDay = z.coerce
-  .number()
-  .int()
-  .min(0)
-  .max(24 * 60);
-
 export const createSurgeRuleSchema = z.object({
   tariffId: idSchema,
-  weekdays: z.array(z.coerce.number().int().min(0).max(6)).max(7).default([]),
-  fromMinute: minuteOfDay,
-  toMinute: minuteOfDay,
+  weekdays: z.array(weekdaySchema).max(7).default([]),
+  fromMinute: minuteOfDaySchema,
+  toMinute: minuteOfDaySchema,
   // Below 1 it would be a discount, not surge; above 3 it is almost certainly
   // a typo that would price an order out of reach.
   multiplier: z.coerce.number().min(1).max(3),

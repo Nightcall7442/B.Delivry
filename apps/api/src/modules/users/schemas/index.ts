@@ -7,6 +7,7 @@ import { ROLE } from '@bazar/constants';
 import {
   idSchema,
   listQuerySchema,
+  passwordSchema,
   updateProfileSchema as baseProfileSchema,
   userListQuerySchema,
 } from '@bazar/validation';
@@ -36,7 +37,7 @@ export const setRolesSchema = z.object({
 });
 
 export const setPasswordSchema = z.object({
-  password: z.string().min(8).max(128),
+  password: passwordSchema,
 });
 
 export type UsersListQuery = z.infer<typeof usersListQuerySchema>;

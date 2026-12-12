@@ -22,10 +22,19 @@ import type {
   ProductPriceTier,
   Store,
   StoreSchedule,
+  SubstitutionAsk,
   Tenant,
   User,
 } from '@prisma/client';
-import type { Currency } from '@bazar/constants';
+import {
+  dueAtDoor,
+  isOverrunPercent,
+  type Currency,
+  type PaymentMethod,
+  type PaymentStatus,
+  type SubstitutionAnswer,
+  type SubstitutionAnsweredBy,
+} from '@bazar/constants';
 import type {
   AddressDto,
   CartSubscriptionDto,
@@ -41,6 +50,7 @@ import type {
   MoneyDto,
   OrderDto,
   OrderItemDto,
+  OrderReviewDto,
   OrderStatusHistoryDto,
   PaymentDto,
   ProductDto,
@@ -48,13 +58,12 @@ import type {
   PublicTenantDto,
   StoreDto,
   StoreScheduleDto,
+  SubstitutionAskDto,
   TenantBrandingDto,
   TenantDto,
   Translated,
   UserDto,
 } from '@bazar/types';
-import { isStallOnlyView } from '../../modules/orders/domain/order-party.js';
-import { getContext } from '../tenant/tenant-context.js';
 import type { CustomerWithUser } from '../../modules/customers/index.js';
 import type { HaggleRow } from '../../modules/haggle/index.js';
 import type { LookRow } from '../../modules/looks/index.js';
@@ -177,6 +186,8 @@ export function toProductDto(
     images: [...row.images].sort((a, b) => a.sortOrder - b.sortOrder).map(toImageDto),
     available: row.available,
     stock: decimal(row.stock),
+    // Absent on a row cached before the column existed: read as «not hidden», never as a crash.
+    hiddenUntil: row.hiddenUntil ? new Date(row.hiddenUntil).toISOString() : null,
     rating: row.rating,
     reviewCount: row.reviewCount,
   };
@@ -233,6 +244,7 @@ export function toStatusHistoryDto(row: OrderStatusHistory): OrderStatusHistoryD
 export type OrderRow = Order & {
   items: OrderItem[];
   statusHistory: OrderStatusHistory[];
+  substitutionAsks: SubstitutionAsk[];
   delivery?: Pick<Delivery, 'id' | 'status' | 'courierId' | 'etaAt'> | null;
   customer?: {
     id: string;
@@ -242,7 +254,6 @@ export type OrderRow = Order & {
   store: Pick<
     Store,
     | 'id'
-    | 'vendorId'
     | 'name'
     | 'type'
     | 'status'
@@ -256,19 +267,28 @@ export type OrderRow = Order & {
   >;
 };
 
-/**
- * The stall's view of an order: what to gather and hand to the courier. Who the customer is and
- * where they live is the courier's and the desk's business — a stall that only owns the order's
- * store gets the first name and nothing to call or find. The customer, the desk and the order's own
- * courier keep the full order.
- */
-function shownToStallOnly(row: OrderRow): boolean {
-  const user = getContext()?.user;
-  return user !== null && user !== undefined && isStallOnlyView(user, row);
+/** Milliseconds a question has left at `now`; 0 once answered or past its deadline. */
+export const askMsLeft = (
+  ask: { answer: string | null; dueAt: Date | string },
+  now: number = Date.now(),
+): number => (ask.answer !== null ? 0 : Math.max(0, new Date(ask.dueAt).getTime() - now));
+
+export function toSubstitutionAskDto(row: SubstitutionAsk): SubstitutionAskDto {
+  return {
+    id: row.id,
+    orderItemId: row.orderItemId,
+    fallback: row.fallback as SubstitutionAnswer,
+    answer: row.answer as SubstitutionAnswer | null,
+    answeredBy: row.answeredBy as SubstitutionAnsweredBy | null,
+    dueAt: iso(row.dueAt),
+    msLeft: askMsLeft(row),
+    answeredAt: row.answeredAt === null ? null : iso(row.answeredAt),
+    createdAt: iso(row.createdAt),
+  };
 }
 
-export function toOrderDto(row: OrderRow): OrderDto {
-  const stallOnly = shownToStallOnly(row);
+/** `review` is the desk's alone: callers pass it only for staff. */
+export function toOrderDto(row: OrderRow, review: OrderReviewDto | null = null): OrderDto {
   return {
     id: row.id,
     tenantId: row.tenantId,
@@ -297,39 +317,30 @@ export function toOrderDto(row: OrderRow): OrderDto {
       discount: money(row.discount, row.currency),
       total: money(row.total, row.currency),
     },
-    address: stallOnly
-      ? {
-          cityId: row.addressCityId,
-          formatted: '',
-          street: null,
-          house: null,
-          apartment: null,
-          entrance: null,
-          floor: null,
-          landmark: null,
-          instructions: null,
-          point: null,
-        }
-      : {
-          cityId: row.addressCityId,
-          formatted: row.addressFormatted,
-          street: row.addressStreet,
-          house: row.addressHouse,
-          apartment: row.addressApartment,
-          entrance: row.addressEntrance,
-          floor: row.addressFloor,
-          landmark: row.addressLandmark,
-          instructions: row.addressInstructions,
-          point: point(row.addressLat, row.addressLng),
-        },
+    address: {
+      cityId: row.addressCityId,
+      formatted: row.addressFormatted,
+      street: row.addressStreet,
+      house: row.addressHouse,
+      apartment: row.addressApartment,
+      entrance: row.addressEntrance,
+      floor: row.addressFloor,
+      landmark: row.addressLandmark,
+      instructions: row.addressInstructions,
+      point: point(row.addressLat, row.addressLng),
+    },
     paymentMethod: row.paymentMethod,
     paymentStatus: row.paymentStatus,
     // The customer's note is for the courier at the door (intercom code, landmark).
-    comment: stallOnly ? null : row.comment,
+    comment: row.comment,
     vendorComment: row.vendorComment,
     substitutionPolicy: row.substitutionPolicy,
-    recipientName: stallOnly ? null : row.recipientName,
-    recipientPhone: stallOnly ? null : row.recipientPhone,
+    review,
+    substitutionAsks: row.substitutionAsks.map(toSubstitutionAskDto),
+    // Null on orders placed before the limit existed: no limit to show.
+    billLimit: row.billLimit === null ? null : money(row.billLimit, row.currency),
+    recipientName: row.recipientName,
+    recipientPhone: row.recipientPhone,
     groupId: row.groupId,
     dueAt: row.dueAt === null ? null : iso(row.dueAt),
     scheduledFor: row.scheduledFor === null ? null : iso(row.scheduledFor),
@@ -343,7 +354,7 @@ export function toOrderDto(row: OrderRow): OrderDto {
       ? {
           id: row.customer.id,
           firstName: row.customer.user.firstName,
-          phone: stallOnly ? '' : row.customer.user.phone,
+          phone: row.customer.user.phone,
         }
       : null,
     delivery: row.delivery
@@ -354,16 +365,42 @@ export function toOrderDto(row: OrderRow): OrderDto {
           etaAt: row.delivery.etaAt === null ? null : iso(row.delivery.etaAt),
         }
       : null,
-    statusHistory: row.statusHistory.map((entry) =>
-      stallOnly ? { ...toStatusHistoryDto(entry), actorId: null } : toStatusHistoryDto(entry),
-    ),
+    statusHistory: row.statusHistory.map(toStatusHistoryDto),
   };
 }
 
+/** What the trip reads of its order: its name on the lists, and the bill still due at the door. */
+interface TripOrder {
+  number: string;
+  storeId?: string;
+  store: { name: Prisma.JsonValue };
+  paymentMethod?: PaymentMethod;
+  paymentStatus?: PaymentStatus;
+  total?: number;
+  currency?: string;
+}
+
+/** The order's unpaid bill as the courier collects it; null without the order's money fields. */
+function doorDueOf(order: TripOrder | undefined): DeliveryDto['dueAtDoor'] {
+  if (
+    order?.paymentMethod === undefined ||
+    order.paymentStatus === undefined ||
+    order.total === undefined
+  ) {
+    return null;
+  }
+  const due = dueAtDoor({
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    total: order.total,
+  });
+  return due === null
+    ? null
+    : { amount: money(due.amount, order.currency ?? 'UZS'), method: due.method };
+}
+
 /** The courier's trip. The courier profile is a tracking concern, not sent here. */
-export function toDeliveryDto(
-  row: Delivery & { order?: { number: string; store: { name: Prisma.JsonValue } } },
-): DeliveryDto {
+export function toDeliveryDto(row: Delivery & { order?: TripOrder }): DeliveryDto {
   return {
     id: row.id,
     tenantId: row.tenantId,
@@ -371,6 +408,7 @@ export function toDeliveryDto(
     updatedAt: iso(row.updatedAt),
     orderId: row.orderId,
     orderNumber: row.order?.number ?? null,
+    storeId: row.order?.storeId ?? null,
     storeName: row.order ? translated(row.order.store.name) : null,
     courierId: row.courierId,
     courier: null,
@@ -388,6 +426,7 @@ export function toDeliveryDto(
     proofType: row.proofType,
     proofUrl: row.proofUrl,
     handoverCode: row.handoverCode,
+    dueAtDoor: doorDueOf(row.order),
     failureReason: row.failureReason,
     attemptCount: row.attemptCount,
   };
@@ -585,6 +624,7 @@ export function toSubscriptionDto(row: SubscriptionWithNames): CartSubscriptionD
     addressText: row.addressText,
     paymentMethod: row.paymentMethod,
     items: row.items as unknown as CartSubscriptionDto['items'],
+    overrunPercent: isOverrunPercent(row.overrunPercent) ? row.overrunPercent : null,
     weekday: row.weekday,
     hour: row.hour,
     active: row.active,
@@ -645,6 +685,7 @@ export function toLookDto(row: LookRow, now: Date = new Date()): ProductLookDto 
     status: row.photoUrl !== null ? 'ANSWERED' : row.expiresAt > now ? 'WAITING' : 'LAPSED',
     photoUrl: row.photoUrl,
     answeredAt: row.answeredAt === null ? null : iso(row.answeredAt),
+    source: row.source as ProductLookDto['source'],
     expiresAt: iso(row.expiresAt),
   };
 }

@@ -30,7 +30,7 @@ export const isFinished = (trip: Pick<LedgerTrip, 'status'>): boolean =>
   trip.status === DELIVERY_STATUS.CANCELLED;
 
 /** When it ended, in ms: the hand-over stamp, else the last time the row moved (a failed trip has no other). */
-export const finishedAt = (trip: Pick<LedgerTrip, 'deliveredAt' | 'updatedAt'>): number =>
+const finishedAt = (trip: Pick<LedgerTrip, 'deliveredAt' | 'updatedAt'>): number =>
   Date.parse(trip.deliveredAt ?? trip.updatedAt);
 
 /**
@@ -73,7 +73,7 @@ export function tripTime(trip: Pick<LedgerTrip, 'deliveredAt' | 'updatedAt'>): s
 function dayLabel(index: number, today: number): string {
   if (index === today) return 'Сегодня';
   if (index === today - 1) return 'Вчера';
-  // Noon UTC of that date is the same date on any phone from UTC−11 to UTC+11 (`t.date` reads the device's).
+  // Noon UTC of that date is 17:00 of the same date on the Tashkent clock `t.date` reads.
   const date = createT('ru').date(new Date(index * DAY_MS + DAY_MS / 2));
   const year = new Date(index * DAY_MS).getUTCFullYear();
   return year === new Date(today * DAY_MS).getUTCFullYear() ? date : `${date} ${year}`;

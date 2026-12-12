@@ -23,6 +23,7 @@ import { GROUND, HALL, SUBSTITUTION_TEXT, TONE, alpha, hallLight, plural } from 
 import { formatMoney } from '@bazar/utils/money';
 import { formatUzPhone } from '@bazar/utils/phone';
 import type { DeliveryDto, DeliveryOfferDto, OrderDto } from '@bazar/types';
+import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
@@ -39,7 +40,9 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Paper, capital, sceneFont } from '@/components/scene';
+import { StallLooks } from '@/components/StallLooks';
 import { WeighingSheet } from '@/components/WeighingSheet';
+import { doorLines } from '@/features/door';
 import { useShift } from '@/features/shift';
 
 const DEFAULT_CENTER = { lat: 41.3111, lng: 69.2797 };
@@ -94,7 +97,15 @@ export function ShiftScreen() {
     decline,
     advance,
     fail,
+    reload,
   } = useShift();
+  // Why the weighing sheet closed on its own (the order was cancelled or moved under it): the card
+  // it lived on may be gone after the reload, so the reason is kept here, until tapped away or the
+  // next delivery takes the card.
+  const [notice, setNotice] = useState<{ text: string; deliveryId: string } | null>(null);
+  useEffect(() => {
+    if (active && notice && active.id !== notice.deliveryId) setNotice(null);
+  }, [active, notice]);
 
   const markers: MapMarker[] = [
     ...(position ? [{ id: 'me', point: position, kind: 'courier' as const }] : []),
@@ -165,6 +176,15 @@ export function ShiftScreen() {
         <View style={s.grip} />
         <ScrollView contentContainerStyle={s.sheetContent} keyboardShouldPersistTaps="handled">
           {error ? <Text style={s.error}>{error}</Text> : null}
+          {notice ? (
+            <Pressable
+              onPress={() => setNotice(null)}
+              accessibilityRole="alert"
+              accessibilityHint="Нажмите, чтобы скрыть"
+            >
+              <Text style={s.error}>{notice.text}</Text>
+            </Pressable>
+          ) : null}
 
           {active ? (
             <ActiveCard
@@ -173,6 +193,10 @@ export function ShiftScreen() {
               busy={busy}
               onAdvance={advance}
               onFail={fail}
+              onGone={(text) => {
+                setNotice({ text, deliveryId: active.id });
+                reload().catch(() => undefined);
+              }}
             />
           ) : offers.length > 0 ? (
             offers.map((offer) => (
@@ -206,6 +230,8 @@ export function ShiftScreen() {
               <RNText style={s.signOutAction}>Выйти</RNText>
             </RNText>
           </Pressable>
+          {/* Which build is installed: the first thing to check when a screen looks out of date. */}
+          <RNText style={s.version}>v{Constants.expoConfig?.version ?? '?'}</RNText>
         </ScrollView>
       </View>
     </View>
@@ -273,12 +299,15 @@ function ActiveCard({
   busy,
   onAdvance,
   onFail,
+  onGone,
 }: {
   delivery: DeliveryDto;
   siblings: DeliveryDto[];
   busy: boolean;
   onAdvance: (handoverCode?: string) => void;
   onFail: (reason: string) => void;
+  /** The order left the stall while the scale sheet was open: the shift is read again. */
+  onGone: (reason: string) => void;
 }) {
   const step = STEP[delivery.status];
   const atDoor = delivery.status === 'AT_DROPOFF';
@@ -293,12 +322,19 @@ function ActiveCard({
   if (weighing) {
     return (
       <Paper style={s.active} flat>
+        {/* Keyed by order: another order on this card starts a fresh sheet, never one with the
+            last order's lines, questions or a late response still landing. */}
         <WeighingSheet
+          key={delivery.orderId}
           orderId={delivery.orderId}
           busy={busy}
           onDone={() => {
             setWeighing(false);
             onAdvance();
+          }}
+          onGone={(reason) => {
+            setWeighing(false);
+            onGone(reason);
           }}
         />
         <Pressable onPress={() => setWeighing(false)} style={{ alignSelf: 'center', padding: 8 }}>
@@ -326,8 +362,16 @@ function ActiveCard({
           </Text>
         ) : null}
       </View>
+      {/* Before the handover: what to take at the door, as the server books it. */}
+      {doorLines([delivery, ...siblings]).map((line) => (
+        <RNText key={line} style={s.due}>
+          {line}
+        </RNText>
+      ))}
       {toPickup ? <PickupNotes orderId={delivery.orderId} /> : null}
       {toPickup ? siblings.map((row) => <PickupNotes key={row.id} orderId={row.orderId} />) : null}
+      {/* At the counter: customers' «Покажите товар» for this stall, one shot each. */}
+      {delivery.status === 'AT_PICKUP' ? <StallLooks trip={[delivery, ...siblings]} /> : null}
 
       <Pressable onPress={() => setChat((v) => !v)} style={{ marginTop: 8 }} hitSlop={6}>
         <RNText style={s.link}>{chat ? 'Скрыть чат' : 'Чат с клиентом'}</RNText>
@@ -527,6 +571,14 @@ const s = StyleSheet.create({
   label: { ...capital, color: TONE.inkSoft },
   payout: { ...capital, color: TONE.inkSoft, fontVariant: ['tabular-nums'] },
   address: { fontFamily: sceneFont.ui, ...scale.lead, color: HALL.ink, marginTop: 2 },
+  // The money to take at the door: read at a glance with the bag in one hand.
+  due: {
+    fontFamily: sceneFont.heavy,
+    ...scale.lead,
+    color: HALL.ink,
+    fontVariant: ['tabular-nums'],
+    marginTop: 8,
+  },
   // Lead, not body: one thumb on a scooter — the link keeps the height it had in Caveat.
   link: {
     fontFamily: sceneFont.uiHeavy,
@@ -587,6 +639,13 @@ const s = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   signOut: { alignSelf: 'center', paddingVertical: 8 },
+  version: {
+    fontFamily: sceneFont.ui,
+    fontSize: 12,
+    color: TONE.inkSoft,
+    alignSelf: 'center',
+    paddingBottom: 8,
+  },
   signOutAction: {
     fontFamily: sceneFont.uiHeavy,
     color: HALL.pomegranate,

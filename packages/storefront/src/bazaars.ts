@@ -18,7 +18,7 @@ export interface Bazaar {
   photo: string;
 }
 
-export const BAZAARS: readonly Bazaar[] = [
+const BAZAARS: readonly Bazaar[] = [
   {
     key: 'chorsu',
     name: { ru: 'Чорсу', uz: 'Chorsu' },

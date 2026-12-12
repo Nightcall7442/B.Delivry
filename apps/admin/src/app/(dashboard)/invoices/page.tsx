@@ -1,13 +1,16 @@
 'use client';
 
+import { SETTLED_INVOICE_STATUSES, isOpenInvoice } from '@bazar/constants';
 import { tr } from '@bazar/storefront';
 import type { OrderDto } from '@bazar/types';
 import { formatMoney } from '@bazar/utils/money';
+import { formatUzPhone } from '@bazar/utils/phone';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
+import { PageNote } from '@/features/page-note';
 import { api } from '@/lib/api';
-import { formatUzPhone } from '@bazar/utils/phone';
+import { deskDate } from '@/lib/desk-day';
 
 /** B2B invoices: what is open, what is overdue; the bank transfer arrived → "Оплачен". */
 export default function InvoicesPage() {
@@ -31,7 +34,8 @@ export default function InvoicesPage() {
       setNote('Не получилось');
     }
   };
-  const open = rows.filter((o) => o.paymentStatus !== 'CAPTURED' && o.status !== 'CANCELLED');
+  // The same «open» the API holds credit to: a refunded or called-off invoice is owed by nobody.
+  const open = rows.filter(isOpenInvoice);
   const overdue = open.filter((o) => o.dueAt !== null && Date.parse(o.dueAt) < Date.now());
 
   return (
@@ -49,8 +53,7 @@ export default function InvoicesPage() {
           </div>
         ))}
       </div>
-      {/* On the ground, not on paper: ochre as text, the one accent that reads there. */}
-      {note ? <p className="mt-2 text-sm text-[var(--ochre-light)]">{note}</p> : null}
+      <PageNote text={note} />
       <div className="card mt-3 overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-left">
@@ -72,8 +75,9 @@ export default function InvoicesPage() {
               </tr>
             ) : null}
             {rows.map((order) => {
-              const late = order.dueAt !== null && Date.parse(order.dueAt) < Date.now();
-              const paid = order.paymentStatus === 'CAPTURED';
+              const owed = isOpenInvoice(order);
+              const late = owed && order.dueAt !== null && Date.parse(order.dueAt) < Date.now();
+              const paid = SETTLED_INVOICE_STATUSES.includes(order.paymentStatus);
               return (
                 <tr key={order.id}>
                   <td className="px-4 py-2">
@@ -86,19 +90,19 @@ export default function InvoicesPage() {
                     {order.customer?.firstName ?? ''}{' '}
                     {order.customer?.phone ? formatUzPhone(order.customer.phone) : ''}
                   </td>
-                  <td className={`px-4 py-2 ${late && !paid ? 'text-danger' : ''}`}>
-                    {order.dueAt ? new Date(order.dueAt).toLocaleDateString('ru-RU') : '—'}
+                  <td className={`px-4 py-2 ${late ? 'text-danger' : ''}`}>
+                    {order.dueAt ? deskDate(new Date(order.dueAt)) : '—'}
                   </td>
                   <td className="px-4 py-2 text-right tabular-nums">
                     {formatMoney(order.totals.total.amount)}
                   </td>
                   <td className="px-4 py-2">
                     <span className={`badge ${paid ? 'badge-ok' : ''}`}>
-                      {paid ? 'оплачен' : late ? 'просрочен' : 'ждёт оплаты'}
+                      {paid ? 'оплачен' : !owed ? 'отменён' : late ? 'просрочен' : 'ждёт оплаты'}
                     </span>
                   </td>
                   <td className="px-4 py-2 text-right">
-                    {!paid && order.status !== 'CANCELLED' ? (
+                    {owed ? (
                       <button
                         type="button"
                         className="btn-primary"

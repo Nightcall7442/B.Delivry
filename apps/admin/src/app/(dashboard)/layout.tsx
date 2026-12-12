@@ -1,33 +1,35 @@
 'use client';
 
+import { PERMISSION, type Permission } from '@bazar/constants';
+import { formatUzPhone } from '@bazar/utils/phone';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, type ReactNode } from 'react';
 
 import { useAuth } from '@/features/auth';
-import { formatUzPhone } from '@bazar/utils/phone';
 
-const NAV = [
+/**
+ * The sections, each with the permission its page needs to show anything: settings and the brand are
+ * read and written only with settings:write, so an operator is not sent to a page that can only 403.
+ */
+const NAV: readonly { href: string; label: string; needs?: Permission }[] = [
   { href: '/orders', label: 'Заказы' },
+  { href: '/requests', label: 'Запросы' },
+  { href: '/automation', label: 'Автопилот' },
   { href: '/couriers', label: 'Курьеры' },
   { href: '/stores', label: 'Прилавки' },
   { href: '/vendors', label: 'Продавцы' },
   { href: '/companies', label: 'Компании' },
   { href: '/invoices', label: 'Счета' },
   { href: '/demand', label: 'Спрос' },
-  { href: '/brand', label: 'Бренд' },
-  { href: '/settings', label: 'Настройки' },
-];
-/** The vendor cabinet: their orders and their stalls, nothing about couriers. */
-const VENDOR_NAV = [
-  { href: '/stores', label: 'Мои прилавки' },
-  { href: '/orders', label: 'Заказы' },
+  { href: '/brand', label: 'Бренд', needs: PERMISSION.SETTINGS_WRITE },
+  { href: '/settings', label: 'Настройки', needs: PERMISSION.SETTINGS_WRITE },
 ];
 
 export default function DashboardLayout({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { user, ready, isStaff, isVendor, signOut } = useAuth();
+  const { user, ready, isStaff, signOut } = useAuth();
 
   useEffect(() => {
     if (ready && (!user || !isStaff)) router.replace('/login');
@@ -43,7 +45,8 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
   if (!ready || !user || !isStaff) return null;
 
-  const nav = (isVendor ? VENDOR_NAV : NAV).map((item) => (
+  const allowed = NAV.filter((item) => !item.needs || user.permissions.includes(item.needs));
+  const nav = allowed.map((item) => (
     <Link
       key={item.href}
       href={item.href}
@@ -95,9 +98,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
         <div className="font-display text-headline font-bold">
           Bazar<span style={{ color: 'var(--ochre)' }}>.</span>
         </div>
-        <div className="font-display mt-1 text-lead italic text-ink-muted">
-          {isVendor ? 'за прилавком' : 'диспетчерская'}
-        </div>
+        <div className="font-display mt-1 text-lead italic text-ink-muted">диспетчерская</div>
         <nav className="mt-7 flex flex-col gap-2">{nav}</nav>
         <div
           className="mt-auto pt-4"

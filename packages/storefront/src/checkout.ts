@@ -3,8 +3,17 @@
  * on the map into a saved address and explain the API's refusals in words.
  */
 import { isApiError, type ApiClient } from '@bazar/api-client';
-import { SAME_BAZAAR_METERS } from '@bazar/constants';
-import { haversineMeters } from '@bazar/maps';
+import {
+  ACTIVE_ORDER_STATUSES,
+  ERROR_CODE,
+  ORDER_STATUS,
+  PAID_PAYMENT_STATUSES,
+  PAYMENT_METHOD,
+  PAYMENT_STATUS,
+  type OrderStatus,
+  type PaymentMethod,
+  type PaymentStatus,
+} from '@bazar/constants';
 import type { MoneyDto, OrderQuoteDto } from '@bazar/types';
 import { createT, type MessageKey } from '@bazar/i18n';
 
@@ -54,30 +63,75 @@ export async function startOnlinePayment(
   }
 }
 
+/** The goods have left the stall and are on their way: every line is weighed, the bill is final. */
+const ON_THE_WAY: readonly OrderStatus[] = [
+  ORDER_STATUS.PICKED_UP,
+  ORDER_STATUS.IN_DELIVERY,
+  ORDER_STATUS.COURIER_ARRIVED,
+];
+
 /**
- * Online orders are paid after the stall has weighed the goods: the customer
- * pays for what is actually in the bag, never an estimate. Until then the
- * order screen explains the wait instead of showing a pay button.
+ * Online orders are paid once the goods have left the stall: by then every line is weighed, so the
+ * customer pays for what is actually in the bag, never an estimate or a bill still being weighed.
+ * Before that the order screen explains the wait instead of showing a pay button; at the door the
+ * courier takes whatever is still unpaid. A BALANCE order is charged at pickup by itself, and when
+ * the wallet was short then it is due the same way.
  */
 export function onlinePaymentDue(order: {
-  paymentMethod: string;
-  paymentStatus: string;
-  status: string;
-  items: { actualQuantity: number | null }[];
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  status: OrderStatus;
 }): 'not-online' | 'paid' | 'waiting' | 'due' {
-  if (order.paymentMethod !== 'ONLINE') return 'not-online';
-  if (order.paymentStatus === 'CAPTURED' || order.paymentStatus === 'AUTHORIZED') return 'paid';
-  if (['CANCELLED', 'FAILED', 'REFUNDED'].includes(order.status)) return 'not-online';
-  const weighed = order.items.some((item) => item.actualQuantity !== null);
-  const pickedUp = ['PICKED_UP', 'IN_DELIVERY', 'COURIER_ARRIVED', 'DELIVERED'].includes(
-    order.status,
-  );
-  return weighed || pickedUp ? 'due' : 'waiting';
+  if (
+    PAID_PAYMENT_STATUSES.includes(order.paymentStatus) ||
+    order.paymentStatus === PAYMENT_STATUS.AUTHORIZED
+  ) {
+    return 'paid';
+  }
+  const onTheWay = ON_THE_WAY.includes(order.status);
+  if (order.paymentMethod === PAYMENT_METHOD.ONLINE) {
+    if (onTheWay) return 'due';
+    return ACTIVE_ORDER_STATUSES.includes(order.status) ? 'waiting' : 'not-online';
+  }
+  const walletShort =
+    order.paymentMethod === PAYMENT_METHOD.BALANCE && order.paymentStatus === PAYMENT_STATUS.FAILED;
+  return walletShort && onTheWay ? 'due' : 'not-online';
 }
+
+/** The API's code for both credit refusals (`ERROR_CODE.CREDIT_LIMIT` in apps/api). */
+const CREDIT_LIMIT_CODE = 'CREDIT_LIMIT';
+/** The API's credit refusal for an INVOICE order that is not switched on for the customer. */
+const INVOICE_OFF_REASON = 'Invoice payment is not enabled';
+
+/**
+ * The credit refusals by code: the API checks the open invoices plus this order's bill limit (the
+ * total and the chosen share for heavier weighed goods), so «Не дороже» is often the way to fit.
+ */
+function creditReasonText(error: { code: string; message: string }, locale: string): string | null {
+  if (error.code !== CREDIT_LIMIT_CODE) return null;
+  return createT(locale)(
+    error.message === INVOICE_OFF_REASON
+      ? 'checkout.reason.invoiceOff'
+      : 'checkout.reason.creditLimit',
+  );
+}
+
+/**
+ * A BALANCE order the wallet does not cover: the API holds it to the bill limit (the total and the
+ * chosen share for heavier weighed goods), less what other BALANCE orders still at their stalls are
+ * promised. «Не дороже» or another way to pay is the way out.
+ */
+const balanceReasonText = (error: { code: string }, locale: string): string | null =>
+  error.code === ERROR_CODE.INSUFFICIENT_BALANCE
+    ? createT(locale)('checkout.reason.balanceShort')
+    : null;
 
 export const describeOrderError = (error: unknown, locale = 'ru'): string =>
   isApiError(error)
-    ? (orderReasonText(error.message, locale) ?? `${error.message} (${error.code})`)
+    ? (orderReasonText(error.message, locale) ??
+      creditReasonText(error, locale) ??
+      balanceReasonText(error, locale) ??
+      `${error.message} (${error.code})`)
     : createT(locale)('common.error');
 
 /**
@@ -147,14 +201,4 @@ export function combineQuotes(quotes: readonly OrderQuoteDto[]): OrderQuoteDto |
     heavy: quotes.some((q) => q.heavy),
     heavySurcharge: sum((q) => q.heavySurcharge),
   };
-}
-
-/** Stalls close enough to be one bazaar: the cart may offer a single trip for them. */
-export function sameBazaar(
-  points: ReadonlyArray<{ lat: number; lng: number }>,
-  maxMeters = SAME_BAZAAR_METERS,
-): boolean {
-  const [first, ...rest] = points;
-  if (first === undefined || rest.length === 0) return false;
-  return rest.every((point) => haversineMeters(first, point) <= maxMeters);
 }

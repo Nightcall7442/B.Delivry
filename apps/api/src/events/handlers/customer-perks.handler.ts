@@ -5,13 +5,15 @@
  *   delivery.delivered       → cashback lands; a referred newcomer's first
  *                              order pays both sides their bonus
  *   order PICKED_UP          → an order paid "from balance" is charged now,
- *                              after weighing, when the total is final
+ *                              after weighing, when the total is final; a short
+ *                              wallet asks for Payme, Click or cash at the door
  */
 import {
   CASHBACK,
   ORDER_STATUS,
   PAYMENT_METHOD,
   PAYMENT_PURPOSE,
+  PAYMENT_STATUS,
   PLUS,
   PROMOTION,
   REFERRAL_BONUS_MINOR,
@@ -173,10 +175,20 @@ export function registerCustomerPerksHandlers(events: EventBus, deps: PerksDeps)
     await runWithContext(systemContext(event.tenantId, `balance:${event.id}`, 'uz'), async () => {
       const order = await deps.orders.get(event.payload.orderId);
       if (order.paymentMethod !== PAYMENT_METHOD.BALANCE) return;
-      // A short balance leaves the payment FAILED; the order screen then offers Payme/Click.
-      await deps.payments
-        .create({ orderId: order.id, method: PAYMENT_METHOD.BALANCE })
-        .catch(() => undefined);
+      // Anything but a short wallet is a fault, and the bus logs it: it is not swallowed here.
+      const payment = await deps.payments.chargeOrderFromWallet(order.id);
+      if (payment?.status !== PAYMENT_STATUS.FAILED) return;
+      // A short wallet leaves the payment FAILED: the order screen offers Payme and Click, and the
+      // courier takes what is unpaid at the door. The customer hears it now, not at the door.
+      await tell({
+        tenantId: event.tenantId,
+        userId: order.customerId,
+        template: TEMPLATE.PAYMENT_FAILED,
+        params: { orderNumber: order.number },
+        orderId: order.id,
+        deepLink: `/orders/${order.id}`,
+        idempotencyKey: `notify:balance-short:${order.id}`,
+      });
     });
   });
 }

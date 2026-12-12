@@ -1,10 +1,14 @@
 'use client';
 
+import { PERMISSION } from '@bazar/constants';
 import type { VendorRowDto, VendorStatus } from '@bazar/types';
+import { formatUzPhone } from '@bazar/utils/phone';
 import { useEffect, useState } from 'react';
 
-import { api } from '@/lib/api';
-import { formatUzPhone } from '@bazar/utils/phone';
+import { useAuth } from '@/features/auth';
+import { deskDate } from '@/features/labels';
+import { PageNote } from '@/features/page-note';
+import { api, apiErrorText } from '@/lib/api';
 
 const LEGAL: Record<VendorRowDto['legalType'], string> = {
   UNREGISTERED: 'без регистрации',
@@ -13,11 +17,14 @@ const LEGAL: Record<VendorRowDto['legalType'], string> = {
 };
 
 /**
- * «Стать продавцом»: applications from the app and the site. Approving lets the seller stock a stall
- * in Bazar Seller from their next sign-in (the VENDOR role comes with it); their stalls still need
- * their own review on «Точки» before customers see them.
+ * «Стать продавцом»: applications from the app and the site. Approving makes the seller someone the
+ * platform pays out to; the desk then opens and runs their stall on «Прилавки» — the seller does not
+ * work in the system.
  */
 export default function VendorsPage() {
+  const { user } = useAuth();
+  // Operators read the applications (vendor:read); deciding them is vendor:write, the admins'.
+  const canDecide = user?.permissions.includes(PERMISSION.VENDOR_WRITE) ?? false;
   const [pending, setPending] = useState<VendorRowDto[]>([]);
   const [active, setActive] = useState<VendorRowDto[]>([]);
   const [note, setNote] = useState<string | null>(null);
@@ -39,8 +46,8 @@ export default function VendorsPage() {
       await api().vendors.setStatus(row.id, status);
       setNote(`${row.displayName}: ${said}`);
       load();
-    } catch {
-      setNote('Не сохранилось');
+    } catch (cause) {
+      setNote(apiErrorText(cause, 'Не сохранилось'));
     }
   };
 
@@ -101,15 +108,14 @@ export default function VendorsPage() {
                 <div className="text-xs text-ink-muted">{formatUzPhone(row.phone)}</div>
               </td>
               <td className={`px-4 py-2 tabular-nums ${pendingRows ? '' : 'text-right'}`}>
-                {pendingRows
-                  ? new Date(row.createdAt).toLocaleDateString('ru-RU', {
-                      day: 'numeric',
-                      month: 'long',
-                    })
-                  : row._count.stores}
+                {pendingRows ? deskDate(row.createdAt) : row._count.stores}
               </td>
               <td className="px-4 py-2 text-right">
-                {pendingRows ? (
+                {!canDecide ? (
+                  <span className="text-xs text-ink-muted">
+                    {pendingRows ? 'решает администратор' : ''}
+                  </span>
+                ) : pendingRows ? (
                   <>
                     <button
                       type="button"
@@ -144,10 +150,9 @@ export default function VendorsPage() {
       <h1 className="font-display text-headline font-extrabold">Продавцы</h1>
       <p className="mt-1 text-sm text-ink-muted">
         Заявки «Стать продавцом» из приложения и с сайта. Позвоните, договоритесь о месте и комиссии
-        — и одобрите: продавец сможет завести точку в Bazar Seller.
+        — и одобрите, а прилавок, цены и остатки заведите сами на «Прилавках».
       </p>
-      {/* On the ground, not on paper: ochre as text, the one accent that reads there. */}
-      {note ? <p className="mt-2 text-sm text-[var(--ochre-light)]">{note}</p> : null}
+      <PageNote text={note} />
       <h2 className="mt-4 font-display text-lead font-bold">Заявки</h2>
       {table(pending, true)}
       <h2 className="mt-6 font-display text-lead font-bold">Работают</h2>

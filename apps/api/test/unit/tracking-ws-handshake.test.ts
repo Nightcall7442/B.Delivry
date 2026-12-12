@@ -12,8 +12,7 @@ import fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { UnauthorizedError } from '../../src/common/errors/index.js';
 import { registerWebsocket } from '../../src/websocket/index.js';
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
+import { silentLogger } from '../support/index.js';
 
 const jwt = (exp: number) =>
   [
@@ -45,7 +44,7 @@ async function serve(options: { verifyDelayMs?: number } = {}) {
   const verified: string[] = [];
   const container = {
     pubsub: { subscribe: async () => {}, publish: async () => {} },
-    logger,
+    logger: silentLogger,
     prisma: {},
     services: {
       tokens: {

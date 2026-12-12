@@ -1,11 +1,12 @@
 'use client';
 
 import { isApiError } from '@bazar/api-client';
+import { formatUzPhone } from '@bazar/utils/phone';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
 import { useAuth } from '@/features/auth';
-import { formatUzPhone } from '@bazar/utils/phone';
+import { apiErrorText } from '@/lib/api';
 
 const ERROR_TEXT: Record<string, string> = {
   INVALID_OTP: 'Код не подошёл.',
@@ -29,7 +30,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (ready && user && isStaff) router.replace(user.vendorId ? '/stores' : '/orders');
+    if (ready && user && isStaff) router.replace('/orders');
   }, [ready, user, isStaff, router]);
 
   const run = async (action: () => Promise<void>) => {
@@ -38,8 +39,10 @@ export default function LoginPage() {
     try {
       await action();
     } catch (cause) {
+      // The sign-in's own codes first, then the desk's usual Russian — never the API's English.
       setError(
-        isApiError(cause) ? (ERROR_TEXT[cause.code] ?? cause.message) : 'Что-то пошло не так',
+        (isApiError(cause) ? ERROR_TEXT[cause.code] : undefined) ??
+          apiErrorText(cause, 'Что-то пошло не так'),
       );
     } finally {
       setBusy(false);
@@ -56,7 +59,7 @@ export default function LoginPage() {
           За прилавком
         </div>
         <p className="font-display mt-2 text-lead italic" style={{ color: 'var(--cream-muted)' }}>
-          Вход по номеру продавца или сотрудника — без паролей.
+          Вход по номеру сотрудника — без паролей.
         </p>
         <form
           className="card mt-6 w-full p-6"

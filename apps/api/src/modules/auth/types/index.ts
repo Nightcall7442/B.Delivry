@@ -46,7 +46,6 @@ export interface UserWithRoles {
   roles: Role[];
   customerId: string | null;
   courierId: string | null;
-  vendorId: string | null;
   extraPermissions: string[];
 }
 

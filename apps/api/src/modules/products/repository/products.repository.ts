@@ -45,7 +45,7 @@ export class ProductsRepository extends BaseRepository {
       ...this.tenantScope(),
       deletedAt: null,
       // What the viewer may see is the floor; `storeId`, `availableOnly` and the rest only narrow
-      // it. The seller's own shelf (every good, sold out too) is the owner's alone.
+      // it. The full shelf (every good, sold out too) is the desk's alone.
       AND: [visibleProductWhere(currentViewer(), { soldOutToo: false })],
       ...(filters.storeId !== undefined ? { storeId: filters.storeId } : {}),
       ...(filters.categoryId !== undefined ? { categoryId: filters.categoryId } : {}),
@@ -138,7 +138,10 @@ export class ProductsRepository extends BaseRepository {
         ...(input.weightGrams !== undefined ? { weightGrams: input.weightGrams } : {}),
         ...(input.tags !== undefined ? { tags: input.tags } : {}),
         ...(input.stock !== undefined ? { stock: input.stock } : {}),
-        ...(input.available !== undefined ? { available: input.available } : {}),
+        // Switching a good on or off by hand is the desk's last word, as `setAvailability` is: it
+        // clears a courier's report, else the delayed restore would put back on sale a good the
+        // desk had just turned off (its report's time is still set and, soon enough, past).
+        ...(input.available !== undefined ? { available: input.available, hiddenUntil: null } : {}),
         // Appended, never overwritten: this is what settles "it cost less
         // yesterday" arguments.
         ...(priceChanged && input.price !== undefined
@@ -189,7 +192,7 @@ export class ProductsRepository extends BaseRepository {
 
   /**
    * Ends those sales: the price stays, the struck one goes. The condition is checked again in the
-   * write, so a cut the seller made in between stands.
+   * write, so a cut the desk made in between stands.
    */
   async endStaleSales(ids: string[], since: Date): Promise<number> {
     if (ids.length === 0) return 0;
@@ -261,8 +264,68 @@ export class ProductsRepository extends BaseRepository {
     ]);
   }
 
+  /** The desk's hand: whatever a courier's report set, this is the last word, so it clears it. */
   async setAvailability(id: string, available: boolean): Promise<void> {
-    await this.prisma.product.update({ where: this.scoped({ id }), data: { available } });
+    await this.prisma.product.update({
+      where: this.scoped({ id }),
+      data: { available, hiddenUntil: null },
+    });
+  }
+
+  /**
+   * Off sale until `until`: `hidden` if it was on sale. A good already off on an earlier courier
+   * report is `extended` to the later time — a fresh report says the stall is still out, so the hours
+   * run from it, never shorter. A good the desk switched off by hand (no `hiddenUntil`) is not
+   * touched: the desk's word stands.
+   */
+  async hideUntil(id: string, until: Date): Promise<'hidden' | 'extended' | null> {
+    const hidden = await this.prisma.product.updateMany({
+      where: this.scoped({ id, available: true, deletedAt: null }),
+      data: { available: false, hiddenUntil: until },
+    });
+    if (hidden.count > 0) return 'hidden';
+    const extended = await this.prisma.product.updateMany({
+      where: this.scoped({
+        id,
+        available: false,
+        deletedAt: null,
+        hiddenUntil: { not: null, lt: until },
+      }),
+      data: { hiddenUntil: until },
+    });
+    return extended.count > 0 ? 'extended' : null;
+  }
+
+  /**
+   * Back on sale once its time is up — only if it is still off on that report: the desk may have
+   * switched it by hand since, which cleared `hiddenUntil`. A later report only ever moves the time
+   * on (`hideUntil`), so the restore queued for an earlier time finds it not due and leaves it.
+   */
+  async restoreIfDue(id: string, now: Date): Promise<boolean> {
+    const { count } = await this.prisma.product.updateMany({
+      where: this.scoped({ id, ...dueForRestore(now) }),
+      data: { available: true, hiddenUntil: null },
+    });
+    return count > 0;
+  }
+
+  /**
+   * Every good of the tenant whose report's time is up, back on sale at once — the sweep for the
+   * delayed restores that were lost (a queue flushed, a job dropped). The stalls are named so their
+   * cached shelves can go; the write checks the condition again, so a good the desk switched by
+   * hand in between stays as the desk left it.
+   */
+  async restoreAllDue(now: Date): Promise<{ count: number; storeIds: string[] }> {
+    const due = await this.prisma.product.findMany({
+      where: this.scoped(dueForRestore(now)),
+      select: { id: true, storeId: true },
+    });
+    if (due.length === 0) return { count: 0, storeIds: [] };
+    const { count } = await this.prisma.product.updateMany({
+      where: this.scoped({ id: { in: due.map((row) => row.id) }, ...dueForRestore(now) }),
+      data: { available: true, hiddenUntil: null },
+    });
+    return { count, storeIds: [...new Set(due.map((row) => row.storeId))] };
   }
 
   /** Soft delete: past order items keep pointing at this row. */
@@ -311,6 +374,15 @@ export class ProductsRepository extends BaseRepository {
     });
     return row?.id ?? null;
   }
+}
+
+/** Off sale on a courier's report whose time is up (a good the desk switched off has no time). */
+function dueForRestore(now: Date) {
+  return {
+    available: false,
+    deletedAt: null,
+    hiddenUntil: { lte: now },
+  } satisfies Prisma.ProductWhereInput;
 }
 
 /** On sale, and the price not changed on or after `since`. */

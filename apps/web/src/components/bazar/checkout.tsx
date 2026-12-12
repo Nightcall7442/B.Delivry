@@ -6,13 +6,18 @@
 'use client';
 
 import {
+  OVERRUN_PERCENT_DEFAULT,
   PAYMENT_METHOD,
   SUBSTITUTION_POLICY,
+  type OverrunPercent,
   type PaymentMethod,
   type SubstitutionPolicy,
 } from '@bazar/constants';
 import {
   addressLabel,
+  agreedLineTotal,
+  balanceCovers,
+  checkoutBillLimit,
   combineQuotes,
   defaultSubstitution,
   deliverySlots,
@@ -20,17 +25,21 @@ import {
   ensureServerAddress,
   forgottenProducts,
   freeDeliveryProgress,
-  haggleFor,
+  hasWeighedLines,
   isOpenAt,
   type MapStoreDto,
   orderLine,
   orderReasonText,
+  overrunChoices,
   paymentMethodText,
   photo,
   plusActive,
+  priceLines,
+  stallBillLimits,
   substitutionText,
   TOP_UP_KG,
   tr,
+  tripBillLimit,
   unitLabel,
 } from '@bazar/storefront';
 import type { HaggleDto, OrderQuoteDto, ProductDto } from '@bazar/types';
@@ -90,19 +99,6 @@ export function BazaarCheckout({
       .then(setHaggles)
       .catch(() => undefined);
   }, [user]);
-  // A haggled price stands where it is below the line's own (list or quantity price), as the
-  // order prices it.
-  const lineTotal = (line: {
-    product: { id: string };
-    quantity: number;
-    unitPrice: { amount: number };
-    total: { amount: number };
-  }) => {
-    const agreed = haggleFor(haggles, line.product.id);
-    return agreed?.status === 'ACCEPTED' && agreed.offeredPrice
-      ? Math.round(Math.min(agreed.offeredPrice.amount, line.unitPrice.amount) * line.quantity)
-      : line.total.amount;
-  };
 
   const allGroups = useMemo(() => groupByStore(products, quantities), [products, quantities]);
   const group = useMemo(
@@ -185,7 +181,7 @@ export function BazaarCheckout({
   const [forSomeone, setForSomeone] = useState(false);
   const [recipientName, setRecipientName] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
-  // Pay from balance: cashback, refunds, referral bonuses. Charged after weighing.
+  // Pay from balance: cashback, refunds, referral bonuses. Charged when the goods leave the stall.
   const [balance, setBalance] = useState(0);
   useEffect(() => {
     if (!user) return;
@@ -194,11 +190,16 @@ export function BazaarCheckout({
       .then((wallet) => setBalance(wallet.amount))
       .catch(() => undefined);
   }, [user]);
-  // A shop swaps a missing item for the same thing; at a stall the seller calls first.
+  // A shop swaps a missing item for the same thing; at a stall the customer is asked first.
   const [policy, setPolicy] = useState<SubstitutionPolicy>(defaultSubstitution(store));
+  // Weighed goods come out a little heavier at the stall: how much more the customer accepts.
+  const [overrun, setOverrun] = useState<OverrunPercent>(OVERRUN_PERCENT_DEFAULT);
   const [apartment, setApartment] = useState(address?.apartment ?? '');
   const [entrance, setEntrance] = useState(address?.entrance ?? '');
   const [quote, setQuote] = useState<OrderQuoteDto | null>(null);
+  // Cross-bazaar: each stall's own quote, in the trip's order (leader first). The API holds each
+  // stall's order to its own bill limit, so the limit is shown per stall, not for the sum.
+  const [stallQuotes, setStallQuotes] = useState<readonly OrderQuoteDto[]>([]);
   const [quoting, setQuoting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -216,6 +217,7 @@ export function BazaarCheckout({
   useEffect(() => {
     if (!user || !address || items.length === 0) {
       setQuote(null);
+      setStallQuotes([]);
       return;
     }
     let alive = true;
@@ -228,23 +230,27 @@ export function BazaarCheckout({
               stores: groupStores,
               ...(slot ? { scheduledFor: slot } : {}),
             })
-            .then((quotes) => combineQuotes(quotes))
-        : api().orders.quote({
-            storeId: store.id,
-            point: address.point,
-            items,
-            ...(slot ? { scheduledFor: slot } : {}),
-          });
+            .then((quotes) => ({ combined: combineQuotes(quotes), parts: quotes }))
+        : api()
+            .orders.quote({
+              storeId: store.id,
+              point: address.point,
+              items,
+              ...(slot ? { scheduledFor: slot } : {}),
+            })
+            .then((single) => ({ combined: single, parts: [single] }));
     request
       .then((result) => {
         if (!alive) return;
-        setQuote(result);
+        setQuote(result.combined);
+        setStallQuotes(result.parts);
         setError(null);
       })
       .catch((e) => {
         if (!alive) return;
         // A refused re-quote must not leave the last deliverable quote enabling the button.
         setQuote(null);
+        setStallQuotes([]);
         setError(describeOrderError(e, locale));
       })
       .finally(() => alive && setQuoting(false));
@@ -254,6 +260,25 @@ export function BazaarCheckout({
   }, [user, address, items, store.id, followers.length, groupStores, locale, slot]);
 
   const totals = quote?.totals;
+  // The trip's stalls in its order, each line priced as the receipt shows it.
+  const stalls = [{ store, group }, ...followers].map((part) => ({
+    store: part.store,
+    lines: priceLines(part.group?.lines ?? [], haggles),
+  }));
+  // Every line of the trip: what the weighed share is taken of.
+  const pricedLines = stalls.flatMap((stall) => stall.lines);
+  const weighedGoods = hasWeighedLines(pricedLines);
+  // One limit per stall with weighed goods, from that stall's own quote.
+  const stallLimits = stallBillLimits(stalls, stallQuotes, overrun);
+  // The wallet has to cover the most the whole trip may come to, or the API refuses BALANCE.
+  const billLimit = tripBillLimit(stalls, stallQuotes, overrun);
+  const walletCovers = balanceCovers(balance, billLimit);
+  // A choice the wallet no longer covers (a bigger basket, a wider limit) falls back to cash.
+  useEffect(() => {
+    if (payment === PAYMENT_METHOD.BALANCE && billLimit !== null && !walletCovers) {
+      setPayment(PAYMENT_METHOD.CASH);
+    }
+  }, [payment, billLimit, walletCovers]);
   const deliverable = quote?.deliverable ?? false;
   // Why the order cannot be placed right now, in the customer's words.
   const blocker = quote && !deliverable ? orderReasonText(quote.reason, locale) : null;
@@ -280,6 +305,7 @@ export function BazaarCheckout({
         ...(comment.trim() ? { comment: comment.trim() } : {}),
         ...(vendorComment.trim() ? { vendorComment: vendorComment.trim() } : {}),
         substitutionPolicy: policy,
+        ...(weighedGoods ? { overrunPercent: overrun } : {}),
         ...(slot ? { scheduledFor: slot } : {}),
         ...(forSomeone && recipientPhone.trim()
           ? { recipientName: recipientName.trim(), recipientPhone: recipientPhone.trim() }
@@ -429,7 +455,12 @@ export function BazaarCheckout({
           <div className={s.rcSection}>{t('checkout.when')}</div>
           <div className={s.chips}>
             {openNow ? (
-              <button type="button" className={chip(slot === null)} onClick={() => setSlot(null)}>
+              <button
+                type="button"
+                className={chip(slot === null)}
+                aria-pressed={slot === null}
+                onClick={() => setSlot(null)}
+              >
                 {t('checkout.asap')}
                 {quote?.deliverable ? ` · ${t('common.eta', { minutes: quote.etaMinutes })}` : ''}
               </button>
@@ -439,6 +470,7 @@ export function BazaarCheckout({
                 key={option.id}
                 type="button"
                 className={chip(slot === option.startsAt)}
+                aria-pressed={slot === option.startsAt}
                 onClick={() => setSlot(option.startsAt)}
               >
                 {option.label}
@@ -467,6 +499,7 @@ export function BazaarCheckout({
                 key={option}
                 type="button"
                 className={chip(policy === option)}
+                aria-pressed={policy === option}
                 title={substitution[option].hint}
                 onClick={() => setPolicy(option)}
               >
@@ -475,12 +508,51 @@ export function BazaarCheckout({
             ))}
           </div>
           <p className={s.rcHint}>{substitution[policy].hint}</p>
+          {weighedGoods ? (
+            <>
+              <p className={s.rcHint}>{t('overrun.title')}</p>
+              <div className={s.chips}>
+                {overrunChoices(locale).map((option) => (
+                  <button
+                    key={option.percent}
+                    type="button"
+                    className={chip(overrun === option.percent)}
+                    aria-pressed={overrun === option.percent}
+                    onClick={() => setOverrun(option.percent)}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+              {stallLimits ? (
+                <>
+                  <p className={s.rcHint}>{t('overrun.perStall')}</p>
+                  <ul className={s.rcHint} style={{ listStyle: 'none', padding: 0 }}>
+                    {stallLimits.map((row) => (
+                      <li key={row.store.id}>
+                        {t('overrun.limitStall', {
+                          store: tr(row.store.name, locale),
+                          amount: t.money(row.limit),
+                        })}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : totals && followers.length === 0 ? (
+                <p className={s.rcHint}>
+                  {t('overrun.limit', {
+                    amount: t.money(checkoutBillLimit(totals.total.amount, pricedLines, overrun)),
+                  })}
+                </p>
+              ) : null}
+            </>
+          ) : null}
 
           <div className={s.rcSection}>{t('checkout.payment')}</div>
           <ul className={s.rcLines}>
             {[
               ...METHODS,
-              ...(balance > 0 ? [{ method: PAYMENT_METHOD.BALANCE, icon: <Card /> }] : []),
+              ...(walletCovers ? [{ method: PAYMENT_METHOD.BALANCE, icon: <Card /> }] : []),
               ...(business?.approved
                 ? [{ method: PAYMENT_METHOD.INVOICE, icon: <Banknote /> }]
                 : []),
@@ -560,7 +632,7 @@ export function BazaarCheckout({
                           ) : null}
                         </span>
                       </span>
-                      <span className={s.rcSum}>{t.money(lineTotal(line))}</span>
+                      <span className={s.rcSum}>{t.money(agreedLineTotal(line, haggles))}</span>
                     </li>
                   ))}
                 </ul>

@@ -6,7 +6,7 @@
  */
 'use client';
 
-import { ORDER_STATUS, isTerminalOrderStatus } from '@bazar/constants';
+import { ORDER_STATUS, PAYMENT_METHOD, isTerminalOrderStatus } from '@bazar/constants';
 import {
   ONLINE_PROVIDERS,
   SLOT_HOURS,
@@ -21,12 +21,14 @@ import {
   paymentMethodText,
   paymentStatusText,
   repeatQuantities,
+  shownBillLimit,
   slotLabel,
   slotTime,
   startOnlinePayment,
   tr,
   unitLabel,
 } from '@bazar/storefront';
+import { useAskClock } from '@bazar/storefront/react';
 import { createT, type MessageKey } from '@bazar/i18n';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -43,14 +45,34 @@ import { useLiveOrder } from '@/features/orders';
 import { api } from '@/lib/api';
 
 import s from './bazar.module.css';
+import { SubstitutionQuestions, SubstitutionSummary } from './substitution-asks';
 
 const VEHICLES = ['FOOT', 'BICYCLE', 'SCOOTER', 'MOTORBIKE', 'CAR', 'VAN'];
+
+/** The courier's photo is a URL from another device: only a web link is shown or opened. */
+const isHttpUrl = (url: string): boolean => /^https?:\/\//i.test(url);
+
+/**
+ * A URL as a CSS `url("…")` value. Quoted, with the characters that could end the string or the
+ * declaration percent-encoded, so a crafted link cannot add CSS of its own.
+ */
+const cssUrl = (url: string): string =>
+  `url("${url.replace(/["'\\()\t\n\f\r ]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)}")`;
 
 export function BazaarOrder({ orderId, locale }: { orderId: string; locale: string }) {
   const t = createT(locale);
   const { user, ready: authReady } = useAuth();
-  const { order, courier, courierInfo, etaMinutes, cancellable, ready, cancel } =
-    useLiveOrder(orderId);
+  const {
+    order,
+    courier,
+    courierInfo,
+    etaMinutes,
+    cancellable,
+    ready,
+    cancel,
+    answerSubstitution,
+  } = useLiveOrder(orderId);
+  const askClock = useAskClock(order?.substitutionAsks ?? [], order?.status ?? null);
   const [confirming, setConfirming] = useState(false);
   const [chat, setChat] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -196,6 +218,7 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
 
   const payDue = onlinePaymentDue(order);
   const weighed = order.items.some((item) => item.actualQuantity !== null);
+  const billLimit = shownBillLimit(order);
   const home = order.address.point ?? order.store.point ?? DEFAULT_POINT;
   const stall = order.store.point ?? home;
   // Follow the courier while there is one; otherwise show the whole trip.
@@ -273,6 +296,14 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
         {/* Room for the map to show through while the courier is out. */}
         {!terminal ? <div className={s.mapWindow} /> : null}
 
+        {/* The courier is at the stall and a line is missing: the answer cannot wait below. */}
+        <SubstitutionQuestions
+          order={order}
+          locale={locale}
+          now={askClock}
+          onAnswer={answerSubstitution}
+        />
+
         {courierInfo && !terminal ? (
           <section className={`${s.receipt} ${s.sheet}`}>
             <div className={s.rcVendor} style={{ margin: 0 }}>
@@ -314,7 +345,14 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
         {payDue === 'due' ? (
           <section className={`${s.receipt} ${s.sheet}`}>
             <p className={s.rcName}>
-              {t('order.payNow', { amount: t.money(order.totals.total.amount) })}
+              {t(
+                order.paymentMethod === PAYMENT_METHOD.BALANCE
+                  ? 'order.payBalanceShort'
+                  : 'order.payNow',
+                {
+                  amount: t.money(order.totals.total.amount),
+                },
+              )}
             </p>
             <div className={s.chips}>
               {ONLINE_PROVIDERS.map((option) => (
@@ -351,6 +389,8 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
             })}
           </p>
         ) : null}
+
+        <SubstitutionSummary order={order} locale={locale} now={askClock} />
 
         <section className={s.receipt}>
           <div className={s.rcHead}>
@@ -406,14 +446,14 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
                 className={s.rcLine}
                 style={{ alignItems: 'center', padding: '10px 0' }}
               >
-                {item.weighingPhotoUrl ? (
+                {item.weighingPhotoUrl && isHttpUrl(item.weighingPhotoUrl) ? (
                   <a
                     href={item.weighingPhotoUrl}
                     target="_blank"
                     rel="noreferrer"
                     className={`photo-grade ${s.thumb}`}
                     style={{
-                      backgroundImage: `url(${item.weighingPhotoUrl})`,
+                      backgroundImage: cssUrl(item.weighingPhotoUrl),
                       width: 44,
                       height: 44,
                     }}
@@ -464,6 +504,15 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
               <dd>{t.money(order.totals.total.amount)}</dd>
             </div>
           </dl>
+          {billLimit !== null ? (
+            // The promise from checkout: weighed goods may come out heavier, the bill not past this.
+            // A trip over several stalls is one order per stall, each held to its own limit.
+            <p className={s.rcHint}>
+              {t(order.groupId ? 'order.billLimitStall' : 'order.billLimit', {
+                amount: t.money(billLimit),
+              })}
+            </p>
+          ) : null}
           {weighed ? <span className={s.stamp}>{t('receipt.weighed')}</span> : null}
           {order.comment ? <p className={`${s.rcHint} ${s.rcPre}`}>{order.comment}</p> : null}
 

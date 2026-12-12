@@ -39,6 +39,15 @@ export class StoresRepository extends BaseRepository {
     };
   }
 
+  /** A vendor of this tenant whose account still exists: who a new stall may pay out to. */
+  async vendorExists(vendorId: string): Promise<boolean> {
+    const vendor = await this.prisma.vendor.findFirst({
+      where: { id: vendorId, ...this.tenantScope(), user: { deletedAt: null } },
+      select: { id: true },
+    });
+    return vendor !== null;
+  }
+
   async vendorIsShut(vendorId: string): Promise<boolean> {
     const shut = await this.prisma.vendor.findFirst({
       where: { id: vendorId, ...this.tenantScope(), status: { in: [...SHUT_VENDOR_STATUSES] } },
@@ -113,11 +122,11 @@ export class StoresRepository extends BaseRepository {
       ...this.tenantScope(),
       deletedAt: null,
       AND: [visibleStoreWhere(currentViewer())],
-      // The shelf shows live stalls unless asked otherwise. The cabinet's own list (`mine`) is the
-      // caller's stalls whatever their status: a stall in review is still theirs to open.
+      // The shelf shows live stalls unless asked otherwise. The desk's list (`anyStatus`) is every
+      // stall whatever its status: a stall in review is still the desk's to open.
       ...(filters.status !== undefined
         ? { status: filters.status }
-        : filters.mine === true
+        : filters.anyStatus === true
           ? {}
           : { status: 'ACTIVE' as const }),
       ...(filters.cityId !== undefined ? { cityId: filters.cityId } : {}),
@@ -149,11 +158,7 @@ export class StoresRepository extends BaseRepository {
     return this.prisma.store.update({ where: { id }, data, include: STORE_INCLUDE });
   }
 
-  /**
-   * The same write, but only while the stall is still in the status it was checked in: an owner's
-   * edit that read the stall before the desk suspended it must not write over the suspension.
-   * Null when the status moved in between.
-   */
+  /** The same write, only while the stall still has the status the caller read; null if not. */
   async updateWhileIn(
     id: string,
     status: Store['status'],

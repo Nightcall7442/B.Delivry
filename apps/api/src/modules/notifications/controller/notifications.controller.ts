@@ -6,7 +6,12 @@ import { BaseController } from '../../../common/base/base.controller.js';
 import { body, query } from '../../../middleware/validation.middleware.js';
 import type { NotificationsService } from '../service/notifications.service.js';
 import type { TelegramBotService } from '../service/telegram-bot.service.js';
-import type { NotificationListQuery, PreferencesInput, PushTokenInput } from '../schemas/index.js';
+import type {
+  NotificationListQuery,
+  PreferencesInput,
+  PushTokenInput,
+  PushTokenRemovalInput,
+} from '../schemas/index.js';
 
 export class NotificationsController extends BaseController {
   constructor(
@@ -50,6 +55,11 @@ export class NotificationsController extends BaseController {
   registerPushToken = async (request: FastifyRequest, reply: FastifyReply) => {
     const input = body<PushTokenInput>(request);
     await this.service.registerPushToken(input.token, input.platform, input.deviceId);
+    this.noContent(reply);
+  };
+
+  unregisterPushToken = async (request: FastifyRequest, reply: FastifyReply) => {
+    await this.service.unregisterPushToken(body<PushTokenRemovalInput>(request).token);
     this.noContent(reply);
   };
 }

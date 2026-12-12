@@ -2,7 +2,7 @@
  * Orders business logic. Order lifecycle: creation, state machine, status history, cancellation, repeat order.
  */
 import { randomUUID } from 'node:crypto';
-import { haversineMeters } from '@bazar/maps';
+import { haversineMeters, type LatLng } from '@bazar/maps';
 import {
   type Currency,
   DEFAULT_CURRENCY,
@@ -11,15 +11,17 @@ import {
   ORDER_STATUS,
   type OrderStatus,
   PAYMENT_METHOD,
-  PAYMENT_STATUS,
   PERMISSION,
   type PaymentMethod,
   type PaymentStatus,
   SAME_BAZAAR_METERS,
+  OVERRUN_PERCENT_DEFAULT,
+  isOverrunPercent,
   SUBSTITUTION_POLICY,
   VEHICLE_AVG_SPEED_KMH,
   STORE_TYPE,
-  WEIGHTED_UNITS,
+  WEIGHING_STATUSES,
+  isOpenInvoice,
 } from '@bazar/constants';
 import { add, money, multiply, sumMoney, zero, type Money } from '@bazar/payments';
 import { unitPriceFor } from '@bazar/storefront';
@@ -37,12 +39,18 @@ import {
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { runInTransaction } from '../../../database/transaction.js';
 import { createEvent } from '../../../events/event-bus.js';
-import { ordersCreated, orderStatusChanges } from '../../../infrastructure/telemetry/metrics.js';
+import {
+  billLimitRejections,
+  ordersCreated,
+  orderStatusChanges,
+} from '../../../infrastructure/telemetry/metrics.js';
 import type { AddressesService } from '../../addresses/service/addresses.service.js';
 import type { CartService } from '../../cart/service/cart.service.js';
 import type { CatalogService } from '../../catalog/service/catalog.service.js';
 import type { PricingService } from '../../pricing/service/pricing.service.js';
+import type { Quote } from '../../pricing/types/index.js';
 import type { PromotionsService } from '../../promotions/service/promotions.service.js';
+import type { AppliedCoupon } from '../../promotions/types/index.js';
 import type { StoresService } from '../../stores/service/stores.service.js';
 import type { OpenStore } from '../../stores/types/index.js';
 import type { HaggleService } from '../../haggle/service/haggle.service.js';
@@ -53,9 +61,16 @@ import {
   type Actor,
   type CourierAction,
 } from '../domain/order-state-machine.js';
-import { ORDER_EVENT } from '../domain/order.events.js';
+import { ORDER_EVENT, orderRef, type OrderEventPayloads } from '../domain/order.events.js';
 import { standingOn } from '../domain/order-party.js';
-import { boughtSoFar, isBuyableQuantity, WEIGHING_STATUSES } from '../domain/order-weighing.js';
+import {
+  billLimit,
+  freshScalePhotos,
+  isBuyableQuantity,
+  newlyMissing,
+  replacedGoods,
+  replacedLineIds,
+} from '../domain/order-weighing.js';
 import type { OrdersRepository, OrderWithRelations } from '../repository/orders.repository.js';
 import type {
   ActualQuantity,
@@ -75,9 +90,28 @@ export interface OrdersServiceDeps extends ServiceDeps {
   addresses: AddressesService;
   pricing: PricingService;
   promotions: PromotionsService;
-  /** Tenant switch: skip the operator review step. */
-  autoConfirm: (tenantId: string) => Promise<boolean>;
+  /**
+   * The desk's autopilot: decides a just-placed order and says whether it confirms itself now. It
+   * also starts the desk's clock on the orders it leaves to a person.
+   */
+  decideOnPlacement: (orderId: string) => Promise<boolean>;
   haggle: HaggleService;
+  /**
+   * Before a weighing is written: substitution questions whose time is up get the clock's answer,
+   * so the bill is checked against what now stands.
+   */
+  settleOverdueAsks: (orderId: string) => Promise<void>;
+  /**
+   * Whether a scale photo is a file the upload route wrote into the weighing folder. It is shown to
+   * the customer and may answer «Покажите товар» publicly. The container builds it from the same
+   * storage config the upload route writes with.
+   */
+  isWeighingPhoto: (url: string) => boolean;
+  /**
+   * What the customer's wallet holds now, in minor units. The ledger is the payments module's, and
+   * that module is built on this one, so the container hands the reading in.
+   */
+  walletBalanceOf: (customerId: string) => Promise<number>;
 }
 
 export class OrdersService extends BaseService {
@@ -90,7 +124,10 @@ export class OrdersService extends BaseService {
   private readonly addresses: AddressesService;
   private readonly pricing: PricingService;
   private readonly promotions: PromotionsService;
-  private readonly autoConfirm: (tenantId: string) => Promise<boolean>;
+  private readonly settleOverdueAsks: (orderId: string) => Promise<void>;
+  private readonly isWeighingPhoto: (url: string) => boolean;
+  private readonly decideOnPlacement: (orderId: string) => Promise<boolean>;
+  private readonly walletBalanceOf: (customerId: string) => Promise<number>;
 
   constructor(deps: OrdersServiceDeps) {
     super(deps);
@@ -103,7 +140,10 @@ export class OrdersService extends BaseService {
     this.addresses = deps.addresses;
     this.pricing = deps.pricing;
     this.promotions = deps.promotions;
-    this.autoConfirm = deps.autoConfirm;
+    this.decideOnPlacement = deps.decideOnPlacement;
+    this.settleOverdueAsks = deps.settleOverdueAsks;
+    this.isWeighingPhoto = deps.isWeighingPhoto;
+    this.walletBalanceOf = deps.walletBalanceOf;
   }
 
   /**
@@ -154,29 +194,18 @@ export class OrdersService extends BaseService {
       );
     }
 
-    // Priced exactly as the quote the customer was shown: the stall's own minimum and free-delivery
-    // threshold, and the goods' weight for the car surcharge, as `quote` passes them.
-    const quote = await this.pricing.quote({
+    // Priced exactly as the quote the customer was shown.
+    const quote = await this.priceTrip({
       from: { lat: store.lat, lng: store.lng },
       to: { lat: address.lat, lng: address.lng },
-      subtotal,
       cityId: address.cityId,
-      ...(input.scheduledFor !== undefined ? { at: input.scheduledFor } : {}),
-      weightGrams: items.reduce(
-        (sum, item) => sum + (item.weightGrams ?? 0) * Number(item.quantity),
-        0,
-      ),
-      ...(store.minOrder !== null ? { minOrder: money(store.minOrder, currency) } : {}),
-      ...(store.freeDeliveryThreshold !== null
-        ? { freeDeliveryThreshold: money(store.freeDeliveryThreshold, currency) }
-        : {}),
-      ...(coupon !== null ? { discount: coupon.discount } : {}),
-      ...(plus || coupon?.freeDelivery === true || input.groupFollower === true
-        ? { freeDelivery: true }
-        : {}),
-      ...(input.groupSubtotal !== undefined
-        ? { thresholdSubtotal: money(input.groupSubtotal, currency) }
-        : {}),
+      at: input.scheduledFor,
+      store,
+      items,
+      subtotal,
+      coupon,
+      plus,
+      group: input,
     });
 
     if (!quote.deliverable) {
@@ -187,14 +216,20 @@ export class OrdersService extends BaseService {
       );
     }
 
-    const totals: OrderTotals = {
-      subtotal: quote.subtotal,
-      deliveryFee: quote.deliveryFee,
-      serviceFee: quote.serviceFee,
-      discount: quote.discount,
-      total: quote.total,
-    };
-    if (dueAt !== null) await this.assertCredit(customerId, totals.total.amount);
+    const totals = quotedTotals(quote);
+    // The customer's own limit: the total now, and their chosen share of the weighed goods on top.
+    const overrunPercent = input.overrunPercent ?? OVERRUN_PERCENT_DEFAULT;
+    const limit = billLimit(
+      totals.total.amount,
+      items.map((item) => ({ unit: item.unit, total: item.total.amount })),
+      overrunPercent,
+    );
+    // Credit covers what the customer agreed the bill may come to, not just the first figure.
+    if (dueAt !== null) await this.assertCredit(customerId, limit);
+    // The wallet is held to the same limit: it is charged at pickup, for what the scale says.
+    if (input.paymentMethod === PAYMENT_METHOD.BALANCE) {
+      await this.assertWalletCovers(customerId, limit);
+    }
 
     const order = await runInTransaction(this.prisma, async (tx) => {
       const created = await this.repository.create(
@@ -210,6 +245,8 @@ export class OrdersService extends BaseService {
           comment: input.comment ?? null,
           vendorComment: input.vendorComment ?? null,
           substitutionPolicy: input.substitutionPolicy ?? SUBSTITUTION_POLICY.CALL,
+          billLimit: limit,
+          overrunPercent,
           scheduledFor: input.scheduledFor ?? null,
           // A slot is promised by the end of its window; ASAP by the ETA shown at checkout.
           promisedAt:
@@ -220,7 +257,7 @@ export class OrdersService extends BaseService {
           addressId: input.addressId,
           // A group's followers ride on the leader's trip: no second payout.
           courierFee: input.groupFollower === true ? 0 : quote.courierFee.amount,
-          // The vendor's own rate when the desk set one, else the zone tariff's.
+          // The stall's own rate when the desk set one, else the zone tariff's.
           commissionPercent: store.commissionPercent ?? quote.commissionPercent,
           currency,
           recipientName: input.recipientName ?? null,
@@ -250,11 +287,7 @@ export class OrdersService extends BaseService {
     // recalling an SMS if the transaction had rolled back.
     await this.publish(
       createEvent(ORDER_EVENT.CREATED, {
-        orderId: order.id,
-        number: order.number,
-        customerId,
-        storeId: input.storeId,
-        cityId: address.cityId,
+        ...orderRef(order),
         total: totals.total.amount,
         currency,
         paymentMethod: input.paymentMethod,
@@ -262,9 +295,9 @@ export class OrdersService extends BaseService {
       }),
     );
 
-    // Cash orders need no payment step, so a tenant that trusts its stores can
-    // send them straight to the courier search.
-    if (input.paymentMethod === PAYMENT_METHOD.CASH && (await this.autoConfirm(this.tenantId()))) {
+    // The autopilot's look: an order its rules pass goes straight to the courier search (whatever
+    // the method — all are paid after confirming); the rest wait for the desk, with the reasons.
+    if (await this.decideOnPlacement(order.id)) {
       return this.confirm(order.id, true);
     }
 
@@ -273,7 +306,7 @@ export class OrdersService extends BaseService {
 
   /**
    * Cross-bazaar: several stalls of one bazaar in one courier trip. One order
-   * per stall (each vendor confirms and gets paid for its own), one delivery
+   * per stall (each is confirmed, and its stall paid, on its own), one delivery
    * fee on the first, and a shared group id the dispatch follows.
    */
   async createGroup(input: CreateGroupInput): Promise<OrderWithRelations[]> {
@@ -374,9 +407,7 @@ export class OrdersService extends BaseService {
    * error, because the screen has to explain it, not crash on it.
    */
   async quote(input: QuoteOrderInput): Promise<OrderQuote> {
-    const user = this.currentUser();
-    const customerId = user.customerId;
-    if (customerId === undefined) throw new ForbiddenError('Customer profile required');
+    const customerId = this.callerCustomerId();
     await this.assertMayOrder(customerId);
 
     const store = await this.stores.get(input.storeId);
@@ -412,28 +443,18 @@ export class OrdersService extends BaseService {
     const plus = await this.isPlus(customerId);
     // The slot the customer picked, or this minute for «as soon as possible».
     const openAt = input.scheduledFor === undefined ? new Date() : new Date(input.scheduledFor);
-    const quote = await this.pricing.quote({
+    const quote = await this.priceTrip({
       from: { lat: Number(store.lat), lng: Number(store.lng) },
       to,
-      subtotal,
       cityId,
       // Surge at the window, as create charges it.
-      ...(input.scheduledFor !== undefined ? { at: openAt } : {}),
-      weightGrams: items.reduce(
-        (sum, item) => sum + (item.weightGrams ?? 0) * Number(item.quantity),
-        0,
-      ),
-      ...(store.minOrder !== null ? { minOrder: money(store.minOrder, currency) } : {}),
-      ...(store.freeDeliveryThreshold !== null
-        ? { freeDeliveryThreshold: money(store.freeDeliveryThreshold, currency) }
-        : {}),
-      ...(coupon !== null ? { discount: coupon.discount } : {}),
-      ...(plus || coupon?.freeDelivery === true || input.groupFollower === true
-        ? { freeDelivery: true }
-        : {}),
-      ...(input.groupSubtotal !== undefined
-        ? { thresholdSubtotal: money(input.groupSubtotal, currency) }
-        : {}),
+      at: input.scheduledFor !== undefined ? openAt : undefined,
+      store,
+      items,
+      subtotal,
+      coupon,
+      plus,
+      group: input,
     });
 
     const started = input.scheduledFor !== undefined && openAt.getTime() <= Date.now();
@@ -449,18 +470,55 @@ export class OrdersService extends BaseService {
             : 'Store is closed',
       distanceMeters: quote.distanceMeters,
       etaMinutes: this.etaMinutesFor(store, quote.distanceMeters),
-      totals: {
-        subtotal: quote.subtotal,
-        deliveryFee: quote.deliveryFee,
-        serviceFee: quote.serviceFee,
-        discount: quote.discount,
-        total: quote.total,
-      },
+      totals: quotedTotals(quote),
       minOrder: quote.minOrder,
       freeDeliveryThreshold: quote.freeDeliveryThreshold,
       heavy: quote.heavy,
       heavySurcharge: quote.heavySurcharge,
     };
+  }
+
+  /**
+   * The one pricing call behind both checkout and creation, so an order is charged exactly as it
+   * was quoted: the stall's own minimum and free-delivery threshold, the goods' weight for the car
+   * surcharge, the coupon, and whatever makes delivery free (Plus, the coupon, a group's trip).
+   */
+  private priceTrip(trip: {
+    from: LatLng;
+    to: LatLng;
+    cityId: string | undefined;
+    at: Date | undefined;
+    store: { minOrder: number | null; freeDeliveryThreshold: number | null };
+    items: PricedItem[];
+    subtotal: Money;
+    coupon: AppliedCoupon | null;
+    plus: boolean;
+    group: Pick<QuoteOrderInput, 'groupFollower' | 'groupSubtotal'>;
+  }): Promise<Quote> {
+    const { store, coupon, group, subtotal } = trip;
+    const currency = subtotal.currency;
+    return this.pricing.quote({
+      from: trip.from,
+      to: trip.to,
+      subtotal,
+      ...(trip.cityId !== undefined ? { cityId: trip.cityId } : {}),
+      ...(trip.at !== undefined ? { at: trip.at } : {}),
+      weightGrams: trip.items.reduce(
+        (sum, item) => sum + (item.weightGrams ?? 0) * Number(item.quantity),
+        0,
+      ),
+      ...(store.minOrder !== null ? { minOrder: money(store.minOrder, currency) } : {}),
+      ...(store.freeDeliveryThreshold !== null
+        ? { freeDeliveryThreshold: money(store.freeDeliveryThreshold, currency) }
+        : {}),
+      ...(coupon !== null ? { discount: coupon.discount } : {}),
+      ...(trip.plus || coupon?.freeDelivery === true || group.groupFollower === true
+        ? { freeDelivery: true }
+        : {}),
+      ...(group.groupSubtotal !== undefined
+        ? { thresholdSubtotal: money(group.groupSubtotal, currency) }
+        : {}),
+    });
   }
 
   private async priceItems(
@@ -519,20 +577,21 @@ export class OrdersService extends BaseService {
     });
   }
 
+  /**
+   * The desk takes the order: it has called the stall (or knows the counter) and the goods will be
+   * there. Or the autopilot does, for an order its rules pass (`automatic`).
+   */
   async confirm(orderId: string, automatic = false): Promise<OrderWithRelations> {
+    if (!automatic) await this.assertDeskOn(orderId, 'Orders are confirmed by the desk');
     const order = await this.changeStatus(
       orderId,
       ORDER_STATUS.CONFIRMED,
-      automatic ? 'system' : await this.actorFor(orderId),
+      automatic ? 'system' : 'staff',
     );
 
     await this.publish(
       createEvent(ORDER_EVENT.CONFIRMED, {
-        orderId: order.id,
-        number: order.number,
-        customerId: order.customerId,
-        storeId: order.storeId,
-        cityId: order.addressCityId,
+        ...orderRef(order),
         autoConfirmed: automatic,
         scheduledFor: order.scheduledFor === null ? null : order.scheduledFor.toISOString(),
         priority: await this.isPlus(order.customerId),
@@ -543,28 +602,32 @@ export class OrdersService extends BaseService {
   }
 
   /**
-   * Who is asking to move this order, as the state machine knows them: the desk, or the vendor of
-   * the stall it was placed with. Anybody else — another stall's vendor included — is refused, so
-   * holding `order:update` is never enough on its own.
+   * Orders are run by the desk (operators, admins): confirming, declining and every override. So
+   * holding `order:update` is never enough on its own — the caller must be the desk of this tenant,
+   * asked once the order is known to exist (404 before 403, as for every order).
    */
-  private async actorFor(orderId: string): Promise<'staff' | 'store'> {
-    const order = await this.getOrThrow(orderId);
-    const standing = standingOn(this.currentUser(), order);
-    if (standing.staff) return 'staff';
-    if (standing.store) return 'store';
-    throw new ForbiddenError('Not an order of your stall');
+  private async assertDeskOn(orderId: string, message: string): Promise<void> {
+    await this.getOrThrow(orderId);
+    this.assertDesk(message);
   }
 
-  /** The operator override behind `PATCH /orders/:id/status`: any legal move, the desk only. */
+  /**
+   * The operator override behind `PATCH /orders/:id/status`: any legal move, the desk only — with
+   * two that are more than a status. Confirming starts the courier search, so it goes through
+   * `confirm` like the desk's own button. Delivered books the courier's payout, the cash they hold
+   * and what was paid at the door, all of which hang off the trip: the desk marks it on the delivery
+   * (`DeliveryService.completeByDesk`), never on the order alone.
+   */
   async changeStatusAsStaff(
     orderId: string,
     to: OrderStatus,
     comment?: string,
   ): Promise<OrderWithRelations> {
-    const order = await this.getOrThrow(orderId);
-    if (!standingOn(this.currentUser(), order).staff) {
-      throw new ForbiddenError('Only the desk may move an order to any status');
+    await this.assertDeskOn(orderId, 'Only the desk may move an order to any status');
+    if (to === ORDER_STATUS.DELIVERED) {
+      throw new ConflictError('Finish or fail the trip from the delivery, not from the order');
     }
+    if (to === ORDER_STATUS.CONFIRMED) return this.confirm(orderId);
     return this.changeStatus(orderId, to, 'staff', comment);
   }
 
@@ -578,9 +641,14 @@ export class OrdersService extends BaseService {
     to: OrderStatus,
     actor: Actor,
     comment?: string,
+    /** Move only from this status: a caller that decided on what it read says so. */
+    only?: { from: OrderStatus },
   ): Promise<OrderWithRelations> {
     const order = await this.getOrThrow(orderId);
     const from = order.status;
+    if (only !== undefined && from !== only.from) {
+      throw new ConflictError(`The order is ${from}, no longer ${only.from}`);
+    }
 
     // Before the transition table, so the 409 below never tells a stranger what state the order is in.
     if (actor === 'courier') this.assertCarriedByCaller(order);
@@ -599,11 +667,7 @@ export class OrdersService extends BaseService {
 
     await this.publish(
       createEvent(ORDER_EVENT.STATUS_CHANGED, {
-        orderId: order.id,
-        number: order.number,
-        customerId: order.customerId,
-        storeId: order.storeId,
-        cityId: order.addressCityId,
+        ...orderRef(order),
         from,
         to,
         actorId,
@@ -611,37 +675,26 @@ export class OrdersService extends BaseService {
       }),
     );
 
-    if (to === ORDER_STATUS.DELIVERED) {
-      await this.publish(
-        createEvent(ORDER_EVENT.DELIVERED, {
-          orderId: order.id,
-          number: order.number,
-          customerId: order.customerId,
-          storeId: order.storeId,
-          cityId: order.addressCityId,
-          courierId: order.courierId,
-          deliverySeconds: Math.round((Date.now() - order.placedAt.getTime()) / 1000),
-        }),
-      );
-    }
-
     return this.getOrThrow(orderId);
   }
 
   /**
-   * A courier's verb on the order they carry. Finishing or failing the trip is not one of them: it
-   * has to go through the delivery, which is where the handover is checked, the payout is booked
-   * and the cash the courier collected becomes the courier's debt.
+   * A courier's verb on the order they carry, at the stall only. Anything from pickup on is not one
+   * of them: it has to go through the delivery, which is where removed lines leave the bill and open
+   * questions hold the bag before it leaves, the handover is checked, the payout is booked and the
+   * cash the courier collected becomes the courier's debt. An order moved on alone would leave its
+   * trip behind at the stall.
    */
   async courierAction(
     orderId: string,
     action: CourierAction,
     comment?: string,
   ): Promise<OrderWithRelations> {
-    if (action === 'delivered' || action === 'failed') {
+    const to = COURIER_ACTION_STATUS[action];
+    if (!AT_THE_STALL.includes(to)) {
       throw new ConflictError('Finish or fail the trip from the delivery, not from the order');
     }
-    return this.changeStatus(orderId, COURIER_ACTION_STATUS[action], 'courier', comment);
+    return this.changeStatus(orderId, to, 'courier', comment);
   }
 
   /**
@@ -657,43 +710,57 @@ export class OrdersService extends BaseService {
   }
 
   /**
-   * Cancellation, from whichever side asked. A customer may only cancel before
-   * pickup; after that the goods are bought and paid for at the stall, so it
-   * goes through support and becomes a refund decision.
+   * Cancellation, from whichever side asked. A customer may only cancel until
+   * the courier reaches the stall (`CUSTOMER_CANCELLABLE_STATUSES`); from there
+   * the goods are being bought and paid for, so it goes through support and
+   * becomes a refund decision.
    */
   async cancel(orderId: string, reason: string): Promise<OrderWithRelations> {
     const order = await this.getOrThrow(orderId);
     const standing = standingOn(this.currentUser(), order);
 
     // The permission says the role may cancel; the standing says this order is theirs to cancel —
-    // its customer, its stall's vendor, or the desk.
+    // its customer, or the desk (which also declines for a stall that cannot gather the goods).
     this.authorize(PERMISSION.ORDER_CANCEL);
-    const actor: Actor = standing.customer
-      ? 'customer'
-      : standing.staff
-        ? 'staff'
-        : standing.store
-          ? 'store'
-          : 'system';
-    if (actor === 'system') throw new ForbiddenError('Not your order');
+    if (!standing.customer && !standing.staff) throw new ForbiddenError('Not your order');
+    const actor: Actor = standing.customer ? 'customer' : 'staff';
 
     const updated = await this.changeStatus(orderId, ORDER_STATUS.CANCELLED, actor, reason);
+    await this.publishCancelled(order, reason, actor === 'customer' ? 'customer' : 'staff');
+    return updated;
+  }
 
+  /**
+   * The platform says no: the desk did not answer in time and the tenant would rather decline than
+   * keep the customer waiting. Same event as any cancel, so the customer is told and any money held
+   * goes back by itself. Only a still-waiting order: one the desk confirmed in the last second is
+   * theirs (the system may otherwise cancel from almost any status).
+   */
+  async cancelBySystem(orderId: string, reason: string): Promise<OrderWithRelations> {
+    this.assertSystem('Only the platform cancels so');
+    const order = await this.getOrThrow(orderId);
+    const updated = await this.changeStatus(orderId, ORDER_STATUS.CANCELLED, 'system', reason, {
+      from: ORDER_STATUS.PENDING,
+    });
+    await this.publishCancelled(order, reason, 'system');
+    return updated;
+  }
+
+  /** Told the same way whoever cancelled: the customer hears of it, and held money comes back. */
+  private async publishCancelled(
+    order: OrderWithRelations,
+    reason: string,
+    cancelledBy: OrderEventPayloads['order.cancelled']['cancelledBy'],
+  ): Promise<void> {
     await this.publish(
       createEvent(ORDER_EVENT.CANCELLED, {
-        orderId: order.id,
-        number: order.number,
-        customerId: order.customerId,
-        storeId: order.storeId,
-        cityId: order.addressCityId,
+        ...orderRef(order),
         reason,
-        cancelledBy: actor === 'customer' ? 'customer' : actor === 'store' ? 'store' : 'staff',
+        cancelledBy,
         // Anything already paid online has to come back.
         refundable: order.paymentStatus === 'CAPTURED' || order.paymentStatus === 'AUTHORIZED',
       }),
     );
-
-    return updated;
   }
 
   /**
@@ -706,13 +773,22 @@ export class OrdersService extends BaseService {
    * It changes what the customer owes, so it is the courier carrying this order, at the stall, on
    * lines of this order, with numbers a scale or a count could show — and something must be left
    * to deliver: an empty bag is a failed order (`POST /delivery/:id/fail`), not a repriced one.
+   * Lines the customer (or the clock) took out are written off with any report, even an empty one:
+   * that is how pickup makes sure none of them leaves the stall on the bill.
    */
   async reprice(orderId: string, actuals: ActualQuantity[]): Promise<OrderWithRelations> {
-    const order = await this.getOrThrow(orderId);
-    this.assertCarriedByCaller(order);
-    if (!WEIGHING_STATUSES.includes(order.status)) {
-      throw new ConflictError('The bill can only change while the courier is buying at the stall');
+    const carried = await this.getOrThrow(orderId);
+    this.assertCarriedByCaller(carried);
+    if (!WEIGHING_STATUSES.includes(carried.status)) {
+      throw new ConflictError(
+        'The bill can only change while the courier is buying at the stall',
+        ERROR_CODE.WEIGHING_CLOSED,
+      );
     }
+    // Questions the clock should have answered by now are answered first, then read back with the
+    // order: the answers below are what stands.
+    await this.settleOverdueAsks(orderId);
+    const order = await this.getOrThrow(orderId);
 
     // Ids are matched against this order's own lines, never against the table: an id from another
     // order is simply not a line here.
@@ -720,68 +796,53 @@ export class OrdersService extends BaseService {
     if (new Set(actuals.map((actual) => actual.orderItemId)).size !== actuals.length) {
       throw new ConflictError('Each item may be weighed once');
     }
+    // The report's own mistakes. The rest — the customer's answers, the money, the limit, something
+    // left to deliver — is the order's state, checked on the row the write locks (the repository).
     for (const actual of actuals) {
       const item = lines.get(actual.orderItemId);
       if (item === undefined) throw new ConflictError('Only items of this order can be repriced');
       if (!isBuyableQuantity(item.unit, Number(item.quantity), actual.actualQuantity)) {
-        throw new ConflictError('The quantity is out of range for the ordered one');
+        throw new ConflictError(
+          'The quantity is out of range for the ordered one',
+          ERROR_CODE.QUANTITY_OUT_OF_RANGE,
+        );
       }
-      if (actual.photoUrl !== undefined && !/^https?:\/\//i.test(actual.photoUrl)) {
-        throw new ConflictError('The scale photo must be a web address');
-      }
-    }
-    // What each line ends up as: this report, else an earlier one, else what was ordered.
-    const bought = (item: (typeof order.items)[number]) =>
-      actuals.find((actual) => actual.orderItemId === item.id)?.actualQuantity ?? boughtSoFar(item);
-    if (order.items.every((item) => bought(item) === 0)) {
-      throw new ConflictError('Nothing is left to deliver: fail the order instead');
-    }
-    // Paid already: what goes back cannot be taken again, so from here the bill only goes down — a
-    // line found after all, or a heavier weighing, is not handed over for money that is not there.
-    if (
-      order.paymentStatus === PAYMENT_STATUS.CAPTURED ||
-      order.paymentStatus === PAYMENT_STATUS.PARTIALLY_REFUNDED
-    ) {
-      const subtotal = order.items.reduce(
-        (sum, item) => sum + Math.round(item.unitPrice * bought(item)),
-        0,
-      );
-      const total = Math.max(0, subtotal + order.deliveryFee + order.serviceFee - order.discount);
-      if (total > order.total) {
-        throw new ConflictError('The order is paid: its bill can only go down');
+      if (actual.photoUrl !== undefined && !this.isWeighingPhoto(actual.photoUrl)) {
+        throw new ConflictError(
+          'The scale photo must be one uploaded through the app',
+          ERROR_CODE.PHOTO_NOT_UPLOADED,
+        );
       }
     }
-    // Newly not there, or counted goods newly short — what the customer has not been told yet; a
-    // lighter weighing is the scale, not a shortage.
-    const missing = actuals.flatMap((actual) => {
-      const item = lines.get(actual.orderItemId);
-      if (item === undefined) return [];
-      const before = boughtSoFar(item);
-      const now = actual.actualQuantity;
-      const short = now === 0 || (!WEIGHTED_UNITS.includes(item.unit) && now < before);
-      return short && now < before
-        ? [{ orderItemId: item.id, name: item.name as Record<string, string>, quantity: now }]
-        : [];
-    });
+    // Read before the write: what is news is measured against what the customer last saw.
+    const missing = newlyMissing(order.items, actuals);
+    const replaced = replacedLineIds(order.substitutionAsks);
+    const photos = freshScalePhotos(order.items, actuals, replaced);
+    const replacedProducts = replacedGoods(order.items, actuals, replaced);
 
     const { previousTotal, total } = await runInTransaction(this.prisma, (tx) =>
       this.repository.applyActualQuantities(orderId, actuals, tx, {
         courierId: order.courierId as string,
         statuses: WEIGHING_STATUSES,
       }),
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof AppError && error.code === ERROR_CODE.BILL_LIMIT) {
+        billLimitRejections.inc();
+      }
+      throw error;
+    });
+    // An empty report only writes off what the customer took out: news only if that moved the bill.
+    if (actuals.length === 0 && total === previousTotal) return this.getOrThrow(orderId);
 
     await this.publish(
       createEvent(ORDER_EVENT.REPRICED, {
-        orderId: order.id,
-        number: order.number,
-        customerId: order.customerId,
-        storeId: order.storeId,
-        cityId: order.addressCityId,
+        ...orderRef(order),
         previousTotal,
         total,
         currency: order.currency,
         missing,
+        replaced: replacedProducts,
+        photos,
       }),
     );
 
@@ -791,8 +852,7 @@ export class OrdersService extends BaseService {
   // ------------------------------------------------------------------ chat
 
   /**
-   * The thread is the customer's, the courier's carrying the order and the desk's. A stall that
-   * only gathers the goods can read the order, not the conversation at the customer's door.
+   * The thread is the customer's, the courier's carrying the order and the desk's.
    */
   private async chatParty(
     orderId: string,
@@ -828,11 +888,7 @@ export class OrdersService extends BaseService {
     });
     await this.publish(
       createEvent(ORDER_EVENT.MESSAGE, {
-        orderId,
-        number: order.number,
-        customerId: order.customerId,
-        storeId: order.storeId,
-        cityId: order.addressCityId,
+        ...orderRef(order),
         courierId: order.courierId,
         message: {
           id: message.id,
@@ -856,11 +912,10 @@ export class OrdersService extends BaseService {
     return row?.plusUntil !== null && row?.plusUntil !== undefined && row.plusUntil > new Date();
   }
 
-  private callerCustomerId(): string {
-    const user = this.currentUser();
+  /** A customer ordering for themselves: `order:create`, and a customer profile to order as. */
+  private customerPlacingOrder(): string {
     this.authorize(PERMISSION.ORDER_CREATE);
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return user.customerId;
+    return this.callerCustomerId();
   }
 
   /**
@@ -868,9 +923,9 @@ export class OrdersService extends BaseService {
    * as itself and as nobody else, whatever the caller passes in.
    */
   private orderingCustomerId(asCustomerId?: string): string {
-    if (asCustomerId === undefined) return this.callerCustomerId();
+    if (asCustomerId === undefined) return this.customerPlacingOrder();
     if (this.context().system === true) return asCustomerId;
-    if (asCustomerId === this.callerCustomerId()) return asCustomerId;
+    if (asCustomerId === this.customerPlacingOrder()) return asCustomerId;
     throw new ForbiddenError('Orders are placed as yourself');
   }
 
@@ -886,7 +941,6 @@ export class OrdersService extends BaseService {
     }
   }
 
-  /** Straight-line ride time at scooter speed plus the store's own preparation. */
   /**
    * B2B credit: an INVOICE order needs an operator-approved company, and the
    * open invoices plus this one must fit the limit. Returns the due date.
@@ -913,20 +967,43 @@ export class OrdersService extends BaseService {
     }
   }
 
+  /**
+   * The wallet is charged when the goods leave the stall, for what the scale says: it has to cover
+   * the most the bill may come to, less what other BALANCE orders still at their stalls are already
+   * promised. Short now means short at pickup, so the order is refused here, not failed there.
+   */
+  private async assertWalletCovers(customerId: string, limit: number): Promise<void> {
+    const [balance, committed] = await Promise.all([
+      this.walletBalanceOf(customerId),
+      this.repository.balanceCommitted(customerId),
+    ]);
+    if (balance - committed < limit) {
+      throw new AppError(
+        ERROR_CODE.INSUFFICIENT_BALANCE,
+        422,
+        'The balance does not cover the bill limit',
+      );
+    }
+  }
+
   /** An operator saw the bank transfer: the invoice is paid. */
   async markInvoicePaid(orderId: string): Promise<OrderWithRelations> {
     this.authorize(PERMISSION.ORDER_UPDATE);
     const order = await this.get(orderId);
-    // `order:update` is every vendor's: the stall must not be able to mark its own invoice paid.
-    if (!standingOn(this.currentUser(), order).staff) {
-      throw new ForbiddenError('Only the desk marks an invoice paid');
-    }
+    // `order:update` alone is not the desk's: only staff mark an invoice paid.
+    this.assertDesk('Only the desk marks an invoice paid');
     if (order.paymentMethod !== PAYMENT_METHOD.INVOICE) {
       throw new ConflictError('Only invoice orders are marked paid by hand');
+    }
+    // A cancelled or failed order is owed by nobody (a transfer for it is the desk's to send back),
+    // and an invoice paid once is not paid again, even when some or all of it went back since.
+    if (!isOpenInvoice(order)) {
+      throw new ConflictError('This invoice is not open: the order was called off or is paid');
     }
     return order;
   }
 
+  /** Straight-line ride time at scooter speed plus the store's own preparation. */
   private etaMinutesFor(store: { preparationMinutes: number }, distanceMeters: number): number {
     const rideMinutes = ((distanceMeters / 1000) * 1.3) / (VEHICLE_AVG_SPEED_KMH.SCOOTER / 60);
     return Math.ceil(store.preparationMinutes + rideMinutes + 5);
@@ -945,12 +1022,11 @@ export class OrdersService extends BaseService {
     return order;
   }
 
-  /** Who may see this order without staff rights: the customer, the courier, the stall's vendor. */
+  /** Who may see this order without staff rights: the customer and the courier carrying it. */
   private partiesOf(order: OrderWithRelations) {
     return {
       tenantId: order.tenantId,
       customerId: order.customerId,
-      vendorId: order.store.vendorId,
       ...(order.courierId !== null ? { courierId: order.courierId } : {}),
     };
   }
@@ -964,15 +1040,11 @@ export class OrdersService extends BaseService {
     this.authorize(PERMISSION.ORDER_READ);
 
     const scoped: OrderListFilters = { ...filters };
-    if (!user.permissions.includes(PERMISSION.ORDER_READ_ANY)) {
-      // The seller app asks for its stalls' orders: an account that is also somebody's customer
-      // (the owner ordering for themselves) still sees the stall's orders there. Everyone else —
-      // the customer app included, even with a storeId — gets what their own identity owns.
-      if (filters.as === 'store' && user.vendorId !== undefined) {
-        scoped.vendorId = user.vendorId;
-      } else if (user.customerId !== undefined) scoped.customerId = user.customerId;
+    if (!this.isDesk()) {
+      // Everyone but the desk — the customer app included, even with a storeId — gets what their
+      // own identity owns.
+      if (user.customerId !== undefined) scoped.customerId = user.customerId;
       else if (user.courierId !== undefined) scoped.courierId = user.courierId;
-      else if (user.vendorId !== undefined) scoped.vendorId = user.vendorId;
       else throw new ForbiddenError('No orders visible to this account');
     }
 
@@ -982,7 +1054,7 @@ export class OrdersService extends BaseService {
   /** Repeat order: same store, same items, priced fresh at today's rates. */
   async repeat(orderId: string, addressId?: string): Promise<OrderWithRelations> {
     const previous = await this.get(orderId);
-    // The stall that gathered it and the courier that carried it may read the order, not reorder it:
+    // The desk and the courier that carried it may read the order, not reorder it:
     // a repeat is the customer's own basket again, at their own door.
     if (!standingOn(this.currentUser(), previous).customer) {
       throw new ForbiddenError('Only the customer repeats an order');
@@ -992,6 +1064,11 @@ export class OrdersService extends BaseService {
       storeId: previous.storeId,
       addressId: addressId ?? (await this.addresses.defaultFor(previous.customerId)),
       paymentMethod: previous.paymentMethod,
+      // The bill limit they chose then («Не дороже» stays «Не дороже»); the default for an order
+      // placed before the choice was kept.
+      ...(isOverrunPercent(previous.overrunPercent)
+        ? { overrunPercent: previous.overrunPercent }
+        : {}),
       items: previous.items
         .filter((item) => item.productId !== null)
         .map((item) => ({
@@ -1068,8 +1145,23 @@ export class OrdersService extends BaseService {
 /** Local aliases so the service reads like the contract it implements. */
 type OrderQuote = OrderQuoteDto;
 
+/** What the customer is charged, as the pricing quoted it. */
+const quotedTotals = (quote: Quote): OrderTotals => ({
+  subtotal: quote.subtotal,
+  deliveryFee: quote.deliveryFee,
+  serviceFee: quote.serviceFee,
+  discount: quote.discount,
+  total: quote.total,
+});
+
 /** Stores a customer walks between with one courier: the rows of a bazaar. */
 const STALL_TYPES: readonly string[] = [STORE_TYPE.BAZAAR_STALL, STORE_TYPE.ENTREPRENEUR];
+
+/** Where a courier's own verb may move an order: up to the counter, never past it (`courierAction`). */
+const AT_THE_STALL: readonly OrderStatus[] = [
+  ORDER_STATUS.COURIER_ARRIVED_PICKUP,
+  ORDER_STATUS.PICKING_UP,
+];
 type QuoteOrderInput = Omit<QuoteOrderDto, 'items'> & {
   items?: CreateOrderInput['items'];
   groupFollower?: boolean | undefined;

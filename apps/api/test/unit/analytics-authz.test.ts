@@ -1,41 +1,25 @@
 /**
- * `analytics:read` is held by every vendor, and the routes asked for nothing more — so a vendor
- * could read the whole bazaar's dashboard, every stall's takings and every courier's earnings, and
- * a vendor-role token without a vendorId got an unscoped sales report. The desk is whoever may read
- * every order (`order:read_any`); a missing vendorId is never that.
+ * The bazaar's numbers are the desk's: whoever may read every order (`order:read_any`) on top of
+ * `analytics:read`. Vendors no longer run their stalls, so the vendor role reads nothing here —
+ * not the dashboard, not a stall's takings, not even what was searched for inside their own stall.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
-import { ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
+import { ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { MemoryCache } from '../../src/infrastructure/redis/cache.js';
 import { AnalyticsRepository } from '../../src/modules/analytics/repository/analytics.repository.js';
 import { AnalyticsService } from '../../src/modules/analytics/service/analytics.service.js';
 import type { AnalyticsQuery } from '../../src/modules/analytics/types/index.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const STALL_VENDOR = 'vendor-stall';
-
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asStallVendor = as(['VENDOR'], { vendorId: STALL_VENDOR });
-const asOtherVendor = as(['VENDOR'], { vendorId: 'vendor-other' });
-/** Holds the vendor role but no vendor profile rides on the token. */
-const asVendorWithoutProfile = as(['VENDOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+/** A stall's vendor: the role carries no permissions now, the desk runs the stall. */
+const asStallVendor = contextAs(['VENDOR']);
+/** A vendor who also shops at the bazaar. */
+const asVendorShopper = contextAs(['VENDOR', 'CUSTOMER'], { customerId: 'cust-2' });
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
 const asJob = systemContext('t1', 'job:reports', 'uz');
 
 function service() {
@@ -46,10 +30,6 @@ function service() {
     couriers: 0,
     dashboard: 0,
     demand: [] as (string | undefined)[],
-  };
-  const stores: Record<string, { vendorId: string; tenantId: string }> = {
-    'st-stall': { vendorId: STALL_VENDOR, tenantId: 't1' },
-    'st-other': { vendorId: 'vendor-other', tenantId: 't1' },
   };
   const repository = {
     async salesTotals(query: AnalyticsQuery) {
@@ -84,14 +64,11 @@ function service() {
       seen.demand.push(storeId);
       return { top: [], unmet: [] };
     },
-    async storeOwner(id: string) {
-      return stores[id] ?? null;
-    },
   };
   const svc = new AnalyticsService({
     repository,
     cache: new MemoryCache(),
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, seen };
@@ -108,8 +85,8 @@ describe('the numbers of the whole bazaar', () => {
     }
   });
 
-  it('are refused to a vendor, with or without a vendor profile, and to a customer', async () => {
-    for (const who of [asStallVendor, asVendorWithoutProfile, asCustomer]) {
+  it('are refused to a vendor, a vendor who also shops, and a customer', async () => {
+    for (const who of [asStallVendor, asVendorShopper, asCustomer]) {
       const { svc, seen } = service();
       await expect(runWithContext(who, () => svc.dashboard())).rejects.toBeInstanceOf(
         ForbiddenError,
@@ -132,22 +109,15 @@ describe('the numbers of the whole bazaar', () => {
 });
 
 describe('a sales report', () => {
-  it('is forced to the vendor’s own stalls, whatever the query says', async () => {
-    const { svc, seen } = service();
-    await runWithContext(asStallVendor, () =>
-      svc.sales({ storeId: 'st-other', vendorId: 'vendor-other' }),
-    );
-    expect(seen.totals[0]?.vendorId).toBe(STALL_VENDOR);
-    expect(seen.series[0]?.vendorId).toBe(STALL_VENDOR);
-  });
-
-  it('is refused to a vendor-role token with no vendor profile, never read as the desk', async () => {
-    const { svc, seen } = service();
-    await expect(
-      runWithContext(asVendorWithoutProfile, () => svc.sales({})),
-    ).rejects.toBeInstanceOf(ForbiddenError);
-    expect(seen.totals).toEqual([]);
-    expect(seen.series).toEqual([]);
+  it('is refused to a vendor, a vendor who also shops, and a customer', async () => {
+    for (const who of [asStallVendor, asVendorShopper, asCustomer]) {
+      const { svc, seen } = service();
+      await expect(
+        runWithContext(who, () => svc.sales({ storeId: 'st-stall' })),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      expect(seen.totals).toEqual([]);
+      expect(seen.series).toEqual([]);
+    }
   });
 
   it('covers the whole bazaar, or the stall it is asked for, for the desk', async () => {
@@ -155,8 +125,7 @@ describe('a sales report', () => {
       const { svc, seen } = service();
       await runWithContext(who, () => svc.sales({}));
       await runWithContext(who, () => svc.sales({ storeId: 'st-other' }));
-      expect(seen.totals.map((query) => query.vendorId)).toEqual([undefined, undefined]);
-      expect(seen.totals[1]?.storeId).toBe('st-other');
+      expect(seen.totals.map((query) => query.storeId)).toEqual([undefined, 'st-other']);
     }
   });
 
@@ -164,38 +133,31 @@ describe('a sales report', () => {
     const { svc, seen } = service();
     await runWithContext(asJob, () => svc.sales({}));
     expect(seen.totals).toHaveLength(1);
-    expect(seen.totals[0]?.vendorId).toBeUndefined();
+    expect(seen.totals[0]?.storeId).toBeUndefined();
   });
 });
 
 describe('what people searched for', () => {
-  it('is open to every vendor across the bazaar', async () => {
-    const { svc, seen } = service();
-    await runWithContext(asStallVendor, () => svc.demand({ days: 30 }));
-    await runWithContext(asVendorWithoutProfile, () => svc.demand({ days: 30 }));
-    expect(seen.demand).toEqual([undefined, undefined]);
+  it('across the bazaar and inside one stall is the desk’s', async () => {
+    for (const who of [asAdmin, asOperator]) {
+      const { svc, seen } = service();
+      await runWithContext(who, () => svc.demand({ days: 30 }));
+      await runWithContext(who, () => svc.demand({ days: 30, storeId: 'st-stall' }));
+      expect(seen.demand).toEqual([undefined, 'st-stall']);
+    }
   });
 
-  it('inside one stall is that stall’s: its vendor and the desk, nobody else', async () => {
-    for (const who of [asStallVendor, asAdmin, asOperator]) {
+  it('is refused to a vendor, even for their own stall, and to a customer', async () => {
+    for (const who of [asStallVendor, asVendorShopper, asCustomer]) {
       const { svc, seen } = service();
-      await runWithContext(who, () => svc.demand({ days: 30, storeId: 'st-stall' }));
-      expect(seen.demand).toEqual(['st-stall']);
-    }
-    for (const who of [asOtherVendor, asVendorWithoutProfile]) {
-      const { svc, seen } = service();
+      await expect(runWithContext(who, () => svc.demand({ days: 30 }))).rejects.toBeInstanceOf(
+        ForbiddenError,
+      );
       await expect(
         runWithContext(who, () => svc.demand({ days: 30, storeId: 'st-stall' })),
       ).rejects.toBeInstanceOf(ForbiddenError);
       expect(seen.demand).toEqual([]);
     }
-  });
-
-  it('for a stall that does not exist is a 404 to a vendor', async () => {
-    const { svc } = service();
-    await expect(
-      runWithContext(asStallVendor, () => svc.demand({ days: 30, storeId: 'st-nowhere' })),
-    ).rejects.toBeInstanceOf(NotFoundError);
   });
 });
 
@@ -223,15 +185,6 @@ describe('the sales chart', () => {
   }
   const from = new Date('2026-09-01T00:00:00Z');
   const to = new Date('2026-09-30T00:00:00Z');
-
-  it('is narrowed to the vendor’s stalls like the totals are, not just to the tenant', async () => {
-    const { repository, captured } = raw();
-    await runWithContext(asStallVendor, () =>
-      repository.series({ from, to, vendorId: STALL_VENDOR }, 'day'),
-    );
-    expect(captured[0]?.values).toContain(STALL_VENDOR);
-    expect(captured[0]?.text).toContain('"vendorId"');
-  });
 
   it('honours the store and city filters too', async () => {
     const { repository, captured } = raw();

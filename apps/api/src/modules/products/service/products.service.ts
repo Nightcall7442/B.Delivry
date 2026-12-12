@@ -1,5 +1,5 @@
 /**
- * Products business logic. Vendor-side catalog management and price history.
+ * Products business logic. The desk's catalogue management and price history.
  */
 import type { ProductUnit } from '@bazar/constants';
 import {
@@ -15,6 +15,7 @@ import { slugify } from '@bazar/utils';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import {
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   ValidationError,
 } from '../../../common/errors/domain.errors.js';
@@ -40,7 +41,7 @@ interface Buyable {
   available: boolean;
   stock: { toString(): string } | number | null;
 }
-/** On the counter for a customer: switched on, and some left when the seller counts it. */
+/** On the counter for a customer: switched on, and some left when the stall counts it. */
 const buyable = (product: Buyable): boolean =>
   product.available && (product.stock === null || Number(product.stock) > 0);
 
@@ -92,7 +93,7 @@ export class ProductsService extends BaseService {
     }
 
     // Slug generated once from the first available name and kept forever, so
-    // links and search stay stable when the seller renames the product.
+    // links and search stay stable when the product is renamed.
     const base = input.name.uz ?? input.name.ru ?? input.name.en ?? 'product';
     const slug = `${slugify(base)}-${Date.now().toString(36).slice(-4)}`;
 
@@ -146,7 +147,7 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * «Честная скидка». The seller types the new price only; the struck-through one is what the good
+   * «Честная скидка». The desk types the new price only; the struck-through one is what the good
    * cost — the lowest price of the last `SALE.REFERENCE_DAYS` days, from the price history — so a
    * price raised yesterday to be «cut» today shows no discount at all. The reference is measured
    * anew on every cut, sale prices included: a deeper cut is struck through at the price it cut, and
@@ -241,7 +242,7 @@ export class ProductsService extends BaseService {
    * Quantity prices — «от 10 кг по 16 000» for the café buying by the sack, «3 шт за 10 000» for the
    * third melon — set all at once, an empty list taking them off. A ladder down from above the
    * smallest order, under the list price, three steps at most (@bazar/storefront tierProblem, the
-   * same answer the seller's sheet gives). Orders and the clients price lines by it.
+   * same answer the desk's sheet gives). Orders and the clients price lines by it.
    */
   async setTiers(
     id: string,
@@ -357,7 +358,7 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * The button a seller actually uses: goods run out mid-morning at a bazaar
+   * The button the desk actually uses: goods run out mid-morning at a bazaar
    * and go back on sale in the afternoon.
    */
   async setAvailability(id: string, available: boolean): Promise<void> {
@@ -366,6 +367,53 @@ export class ProductsService extends BaseService {
     await this.repository.setAvailability(id, available);
     await this.invalidate(product.storeId);
     await this.announceIfBack(product, { ...product, available });
+  }
+
+  /**
+   * A courier at the stall found this good missing: it comes off sale so the next customers are not
+   * sold what the stall does not have, and goes back by itself at `until` (`restoreHidden`). Only
+   * the platform does this — on the courier's report, never on a request. `extended`: it was off on
+   * an earlier report already and now stays off until the later time; the shelf did not change.
+   */
+  async hideAsMissing(
+    id: string,
+    until: Date,
+  ): Promise<{ storeId: string; name: Record<string, string>; extended: boolean } | null> {
+    this.assertSystem('Only the platform hides so');
+    const product = await this.repository.findById(id);
+    if (product === null) return null;
+    const outcome = await this.repository.hideUntil(id, until);
+    if (outcome === null) return null;
+    if (outcome === 'hidden') await this.invalidate(product.storeId);
+    return {
+      storeId: product.storeId,
+      name: product.name as Record<string, string>,
+      extended: outcome === 'extended',
+    };
+  }
+
+  /**
+   * The report's time is up: back on sale. Not announced as «снова в наличии» — nobody saw it
+   * come back; the hours were a guess that the stall restocks, and favourites deserve more than that.
+   */
+  async restoreHidden(id: string, now: Date = new Date()): Promise<boolean> {
+    this.assertSystem('Only the platform restores so');
+    const product = await this.repository.findById(id);
+    if (product === null || !(await this.repository.restoreIfDue(id, now))) return false;
+    await this.invalidate(product.storeId);
+    return true;
+  }
+
+  /**
+   * The sweep behind `restoreHidden`: every good of the tenant whose report's time is up goes back
+   * on sale, so a delayed restore that was lost does not leave it off for good. Not announced
+   * either, for the same reason. Returns how many came back.
+   */
+  async restoreAllDue(now: Date = new Date()): Promise<number> {
+    this.assertSystem('Only the platform restores so');
+    const { count, storeIds } = await this.repository.restoreAllDue(now);
+    for (const storeId of storeIds) await this.invalidate(storeId);
+    return count;
   }
 
   /**
@@ -396,8 +444,8 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * Who changed the price, and when, is the stall's and the desk's: `product:write` is held by
-   * every vendor for the whole tenant, so it alone let any of them read any other's history.
+   * Who changed the price, and when, is the desk's: `product:write` alone is a permission, not
+   * the stall's ownership, so the stall is checked as for any write.
    */
   async priceHistory(id: string) {
     const product = await this.get(id);
@@ -406,16 +454,16 @@ export class ProductsService extends BaseService {
   }
 
   /**
-   * Writing to a store's catalogue requires owning that store, or being staff. The desk owns no
-   * stall and edits any shelf of the tenant (it still needs `product:write`, which operators lack);
-   * a vendor — and a token with no vendorId is no vendor — only their own.
+   * Writing to a store's catalogue is the desk's: it keeps every shelf's prices and stock. It needs
+   * `product:write` (operators and admins hold it) and to be the desk, within the store's tenant.
    */
   private async assertOwnsStore(storeId: string): Promise<void> {
+    // No resource for can(): there is no product:write_any, and the desk owns no stall. Refused
+    // before the lookup, so nobody else learns which stall ids exist; the tenant is checked after.
+    this.authorize(PERMISSION.PRODUCT_WRITE);
+    if (!currentViewer().staff) throw new ForbiddenError('Shelves are kept by the desk');
     const store = await this.stores.get(storeId);
-    this.authorize(
-      PERMISSION.PRODUCT_WRITE,
-      currentViewer().staff ? undefined : { tenantId: store.tenantId, vendorId: store.vendorId },
-    );
+    if (store.tenantId !== this.tenantId()) throw new NotFoundError('Store', storeId);
   }
 
   private async invalidate(storeId: string): Promise<void> {

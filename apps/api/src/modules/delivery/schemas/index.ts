@@ -2,7 +2,14 @@
  * Delivery request/response Zod schemas (reuse @bazar/validation where shared).
  */
 import { DELIVERY_STATUS } from '@bazar/constants';
-import { idSchema, isoDateSchema, latSchema, lngSchema, listQuerySchema } from '@bazar/validation';
+import {
+  idSchema,
+  isoDateSchema,
+  latSchema,
+  lngSchema,
+  listQuerySchema,
+  reasonSchema,
+} from '@bazar/validation';
 import { z } from 'zod';
 
 export const deliveryIdParamsSchema = z.object({ id: idSchema });
@@ -40,14 +47,14 @@ export const completeDeliverySchema = z.object({
 });
 
 export const failDeliverySchema = z.object({
-  reason: z.string().trim().min(3).max(500),
+  reason: reasonSchema,
   photoUrl: photoUrl.optional(),
 });
 
 export const assignDeliverySchema = z.object({ courierId: idSchema });
 
 export const releaseDeliverySchema = z.object({
-  reason: z.string().trim().min(3).max(500),
+  reason: reasonSchema,
 });
 
 export type DeliveryListQuery = z.infer<typeof deliveryListQuerySchema>;

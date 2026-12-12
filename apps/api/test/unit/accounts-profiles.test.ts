@@ -1,45 +1,30 @@
 /**
- * Customer and vendor profiles. Blocking a customer and suspending or rejecting a vendor were stored but
- * never enforced, never ended a session and (ids straight into `update({ where: { id } })`) were not
- * tenant-scoped. Reading one customer or vendor, a vendor's payout and editing a vendor asked `can()`
+ * Customer and vendor profiles. Blocking a customer was stored but never enforced, never ended a
+ * session and (ids straight into `update({ where: { id } })`) was not tenant-scoped; nor were a
+ * vendor's status writes. Reading one customer or vendor, a vendor's payout and editing a vendor asked `can()`
  * with a resource, and the matrix has no `_any` twin for those permissions, so every operator and admin
  * was refused (only a SUPER_ADMIN got through) while the rule that was meant to keep strangers out
- * relied on the permission alone. Who reads or edits what now follows the roles.
+ * relied on the permission alone. Who reads or edits what now follows the roles, and the vendor role
+ * holds none of them: the desk runs the stalls and reads the vendors.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { CustomersRepository } from '../../src/modules/customers/repository/customers.repository.js';
 import { customersListQuerySchema } from '../../src/modules/customers/schemas/index.js';
 import { CustomersService } from '../../src/modules/customers/service/customers.service.js';
 import { VendorsRepository } from '../../src/modules/vendors/repository/vendors.repository.js';
 import { VendorsService } from '../../src/modules/vendors/service/vendors.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}, userId?: string) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: userId ?? `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' }, { userId: 'user-cust-1' });
+const asStranger = contextAs(['CUSTOMER'], { customerId: 'cust-2' }, { userId: 'user-cust-2' });
+/** The vendor behind v1. The role holds no permissions now: the desk runs the stalls. */
+const asVendor = contextAs(['VENDOR'], {}, { userId: 'user-vendor-1' });
+const asOtherVendor = contextAs(['VENDOR'], {}, { userId: 'user-vendor-2' });
 
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' }, 'user-cust-1');
-const asStranger = as(['CUSTOMER'], { customerId: 'cust-2' }, 'user-cust-2');
-const asVendor = as(['VENDOR'], { vendorId: 'v1' }, 'user-vendor-1');
-const asOtherVendor = as(['VENDOR'], { vendorId: 'v2' }, 'user-vendor-2');
-/** Holds the role, but no profile rides on the token. */
-const asVendorWithoutProfile = as(['VENDOR'], {}, 'user-vendor-3');
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const events = { async publish() {} };
 
 // ------------------------------------------------------------------ customers
@@ -120,7 +105,7 @@ function customers(
         calls.logoutAll.push(userId);
       },
     },
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { svc, calls };
@@ -250,7 +235,7 @@ describe('reading one customer', () => {
   it('a token with no customer profile reads nobody', async () => {
     const { svc, calls } = customers();
     await expect(
-      runWithContext(as(['COURIER'], { courierId: 'c1' }), () => svc.get('cust-1')),
+      runWithContext(contextAs(['COURIER'], { courierId: 'c1' }), () => svc.get('cust-1')),
     ).rejects.toBeInstanceOf(ForbiddenError);
     expect(calls.lookups).toEqual([]);
   });
@@ -385,7 +370,6 @@ function vendors(options: { row?: Record<string, unknown> | null; userRoles?: st
   const calls = {
     update: [] as unknown[],
     setStatus: [] as unknown[],
-    logoutAll: [] as string[],
     lookups: [] as string[],
     payouts: [] as string[],
   };
@@ -420,54 +404,18 @@ function vendors(options: { row?: Record<string, unknown> | null; userRoles?: st
         };
       },
     },
-    auth: {
-      async logoutAll(userId: string) {
-        calls.logoutAll.push(userId);
-      },
-    },
-    logger,
+    logger: silentLogger,
     events,
   } as never);
   return { svc, calls };
 }
 
-describe('a vendor the desk has shut', () => {
-  it('a suspended or rejected vendor is refused on their own row and payout, a PENDING one is not', async () => {
-    for (const status of ['SUSPENDED', 'REJECTED']) {
-      const { svc, calls } = vendors({ row: vendorRow({ status }) });
-      await expect(runWithContext(asVendor, () => svc.me())).rejects.toBeInstanceOf(ForbiddenError);
-      await expect(runWithContext(asVendor, () => svc.myPayout())).rejects.toBeInstanceOf(
-        ForbiddenError,
-      );
-      await expect(runWithContext(asVendor, () => svc.get('v1'))).rejects.toBeInstanceOf(
-        ForbiddenError,
-      );
-      expect(calls.payouts).toEqual([]);
-    }
-    // A new seller opens the cabinet while the desk looks at them.
-    for (const status of ['PENDING', 'ACTIVE']) {
-      const { svc } = vendors({ row: vendorRow({ status }) });
-      await expect(runWithContext(asVendor, () => svc.me())).resolves.toMatchObject({ id: 'v1' });
-      await expect(runWithContext(asVendor, () => svc.myPayout())).resolves.toMatchObject({
-        vendorId: 'v1',
-      });
-    }
-  });
-});
-
 describe('changing a vendor’s status', () => {
-  it('suspending or rejecting ends their sessions at once; approving or reinstating does not', async () => {
-    for (const status of ['SUSPENDED', 'REJECTED'] as const) {
+  it('is set by an admin: approving, suspending, rejecting and reinstating', async () => {
+    for (const status of ['ACTIVE', 'SUSPENDED', 'REJECTED', 'PENDING'] as const) {
       const { svc, calls } = vendors();
       await runWithContext(asAdmin, () => svc.setStatus('v1', status));
       expect(calls.setStatus).toEqual([['v1', status]]);
-      expect(calls.logoutAll).toEqual(['user-vendor-1']);
-    }
-    for (const status of ['ACTIVE', 'PENDING'] as const) {
-      const { svc, calls } = vendors();
-      await runWithContext(asAdmin, () => svc.setStatus('v1', status));
-      expect(calls.setStatus).toEqual([['v1', status]]);
-      expect(calls.logoutAll).toEqual([]);
     }
   });
 
@@ -481,7 +429,6 @@ describe('changing a vendor’s status', () => {
     ).rejects.toBeInstanceOf(NotFoundError);
     expect(calls.setStatus).toEqual([]);
     expect(calls.update).toEqual([]);
-    expect(calls.logoutAll).toEqual([]);
   });
 
   it('is the admin’s: an operator and the vendor themselves are refused (a vendor cannot approve themselves)', async () => {
@@ -500,7 +447,6 @@ describe('changing a vendor’s status', () => {
       runWithContext(asAdmin, () => svc.setStatus('v1', 'SUSPENDED')),
     ).rejects.toBeInstanceOf(ForbiddenError);
     expect(calls.setStatus).toEqual([]);
-    expect(calls.logoutAll).toEqual([]);
   });
 
   it('puts the tenant into the writes themselves', async () => {
@@ -524,34 +470,30 @@ describe('changing a vendor’s status', () => {
 });
 
 describe('reading and editing a vendor', () => {
-  it('the desk reads any vendor of its tenant and its payout: operators and admins', async () => {
+  it('the desk reads any vendor of its tenant and its payout, whatever its status: operators and admins', async () => {
     for (const who of [asAdmin, asOperator]) {
-      const { svc } = vendors();
-      await expect(runWithContext(who, () => svc.get('v1'))).resolves.toMatchObject({ id: 'v1' });
-      await expect(runWithContext(who, () => svc.payout('v1'))).resolves.toMatchObject({
-        vendorId: 'v1',
-      });
+      for (const status of ['ACTIVE', 'PENDING', 'SUSPENDED', 'REJECTED']) {
+        const { svc } = vendors({ row: vendorRow({ status }) });
+        await expect(runWithContext(who, () => svc.get('v1'))).resolves.toMatchObject({ id: 'v1' });
+        await expect(runWithContext(who, () => svc.payout('v1'))).resolves.toMatchObject({
+          vendorId: 'v1',
+        });
+      }
     }
   });
 
-  it('a vendor reads their own row and payout and no other vendor’s, and a stranger learns nothing about ids', async () => {
-    const own = vendors();
-    await expect(runWithContext(asVendor, () => own.svc.get('v1'))).resolves.toMatchObject({
-      id: 'v1',
-    });
-    await expect(runWithContext(asVendor, () => own.svc.payout('v1'))).resolves.toMatchObject({
-      vendorId: 'v1',
-    });
-
-    for (const who of [asOtherVendor, asVendorWithoutProfile, asCustomer]) {
-      const other = vendors();
-      await expect(runWithContext(who, () => other.svc.get('v1'))).rejects.toBeInstanceOf(
-        ForbiddenError,
-      );
-      await expect(runWithContext(who, () => other.svc.payout('v1'))).rejects.toBeInstanceOf(
-        ForbiddenError,
-      );
-      expect(other.calls.payouts).toEqual([]);
+  it('a vendor reads nothing, not even their own row and payout, nor does a customer', async () => {
+    for (const status of ['ACTIVE', 'PENDING', 'SUSPENDED']) {
+      for (const who of [asVendor, asOtherVendor, asCustomer]) {
+        const { svc, calls } = vendors({ row: vendorRow({ status }) });
+        await expect(runWithContext(who, () => svc.get('v1'))).rejects.toBeInstanceOf(
+          ForbiddenError,
+        );
+        await expect(runWithContext(who, () => svc.payout('v1'))).rejects.toBeInstanceOf(
+          ForbiddenError,
+        );
+        expect(calls.payouts).toEqual([]);
+      }
     }
     // Refused before the lookup, so 403 for a real id and an invented one alike.
     const probe = vendors();

@@ -30,6 +30,7 @@ import {
   PaymeMerchantApi,
 } from '../../src/modules/payments/service/payme-merchant.js';
 import { PaymentsService } from '../../src/modules/payments/service/payments.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 const TOTAL = 5_000_000;
@@ -266,9 +267,8 @@ function world() {
     },
   });
 
-  const logger = { error() {}, warn() {}, info() {}, debug() {} };
   const svc = new PaymentsService({
-    logger,
+    logger: silentLogger,
     events: {
       async publish(event: { name: string }) {
         published.push(event.name);
@@ -288,7 +288,7 @@ function world() {
   return {
     svc,
     repository,
-    logger,
+    logger: silentLogger,
     order,
     payments,
     ledger,

@@ -1,7 +1,7 @@
 /**
  * Cart subscription DTOs: the same basket placed automatically every week.
  */
-import type { PaymentMethod, ProductUnit } from '@bazar/constants';
+import type { OverrunPercent, PaymentMethod, ProductUnit } from '@bazar/constants';
 
 import type { Id, TenantEntity, Translated } from './common.js';
 
@@ -20,6 +20,8 @@ export interface CartSubscriptionDto extends TenantEntity {
   addressText: string;
   paymentMethod: PaymentMethod;
   items: SubscriptionItemDto[];
+  /** The bill-limit choice each weekly order is placed with; null — the default. */
+  overrunPercent: OverrunPercent | null;
   /** Local weekday, 0 = Sunday … 6 = Saturday. */
   weekday: number;
   /** Start hour of the delivery window. */
@@ -35,10 +37,13 @@ export interface CreateSubscriptionDto {
   orderId: Id;
   weekday: number;
   hour: number;
+  /** Omit to keep the order's own choice. */
+  overrunPercent?: OverrunPercent;
 }
 
 export interface UpdateSubscriptionDto {
   active?: boolean;
+  overrunPercent?: OverrunPercent;
   weekday?: number;
   hour?: number;
 }

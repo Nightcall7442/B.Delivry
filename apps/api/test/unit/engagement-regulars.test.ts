@@ -1,34 +1,23 @@
 /**
- * «Свой продавец»: the stall sees, on an order it holds, how many times this customer came back,
- * what they take and what they asked for, and keeps a note of its own. Only through its own order:
- * another stall, and the customer themselves, get the NotFound a stranger gets. The customer sees
- * their own standing at a stall.
+ * «Свой продавец»: the desk sees, on an order of a stall, how many times this customer came back to
+ * that stall, what they take and what they asked for, and keeps the stall's note. Only the desk:
+ * the stall's vendor (who does not work in the system) and the customer themselves get the
+ * NotFound a stranger gets. The customer sees their own standing at a stall.
  *
  * Real RegularsService over a small in-memory Prisma; the summaries are tested on their own.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { ORDER_STATUS } from '@bazar/constants';
 import { describe, expect, it } from 'vitest';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { usualOf, wishesOf } from '../../src/modules/regulars/domain/regular.js';
 import { RegularsService } from '../../src/modules/regulars/service/regulars.service.js';
+import { contextAs, type CallerIds, silentLogger } from '../support/index.js';
 
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
-const base = systemContext('t1', 'r1', 'ru');
-const as = (roles: string[], extra: Record<string, string>) =>
-  ({
-    ...base,
-    system: undefined,
-    user: {
-      id: 'user-1',
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...extra,
-    },
-  }) as never;
-const stall = (vendorId: string) => as(['VENDOR'], { vendorId });
+/** One person throughout, whatever hat they wear. */
+const as = (roles: string[], ids: CallerIds = {}) => contextAs(roles, ids, { userId: 'user-1' });
+const desk = as(['OPERATOR']);
+/** The vendor the stall pays out to: holds the role, runs nothing. */
+const vendor = as(['VENDOR']);
 const customer = (customerId: string) => as(['CUSTOMER'], { customerId });
 
 const line = (productId: string | null, ru: string, comment: string | null = null) => ({
@@ -63,12 +52,11 @@ describe('the stall’s memory of a customer', () => {
 function world() {
   const notes = new Map<string, string>();
   const ORDERS = [
-    // The order on the table, at Farkhod's stall (vendor v1).
+    // The order on the table, at Farkhod's stall.
     {
       id: 'o-now',
       storeId: 'st1',
       customerId: 'c1',
-      vendorId: 'v1',
       status: ORDER_STATUS.CONFIRMED,
       at: 5,
     },
@@ -76,7 +64,6 @@ function world() {
       id: 'o-1',
       storeId: 'st1',
       customerId: 'c1',
-      vendorId: 'v1',
       status: ORDER_STATUS.DELIVERED,
       at: 1,
     },
@@ -84,7 +71,6 @@ function world() {
       id: 'o-2',
       storeId: 'st1',
       customerId: 'c1',
-      vendorId: 'v1',
       status: ORDER_STATUS.DELIVERED,
       at: 3,
     },
@@ -92,7 +78,6 @@ function world() {
       id: 'o-x',
       storeId: 'st1',
       customerId: 'c1',
-      vendorId: 'v1',
       status: ORDER_STATUS.CANCELLED,
       at: 4,
     },
@@ -101,7 +86,6 @@ function world() {
       id: 'o-other',
       storeId: 'st2',
       customerId: 'c1',
-      vendorId: 'v2',
       status: ORDER_STATUS.DELIVERED,
       at: 2,
     },
@@ -140,7 +124,6 @@ function world() {
               id: row.id,
               storeId: row.storeId,
               customerId: row.customerId,
-              store: { vendorId: row.vendorId },
               placedAt: placed(row.at),
             }
           : null;
@@ -184,16 +167,16 @@ function world() {
   };
   const service = new RegularsService({
     prisma,
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { service, notes };
 }
 
-describe('on the stall’s own order', () => {
+describe('on an order of the stall, at the desk', () => {
   it('counts the delivered orders at this stall before this one, and since when', async () => {
     const { service } = world();
-    const regular = await runWithContext(stall('v1'), () => service.forOrder('o-now'));
+    const regular = await runWithContext(desk, () => service.forOrder('o-now'));
     expect(regular).toMatchObject({
       previousOrders: 2,
       since: new Date(Date.UTC(2026, 8, 1)).toISOString(),
@@ -204,18 +187,19 @@ describe('on the stall’s own order', () => {
 
   it('keeps the stall’s note, and forgets it when emptied', async () => {
     const { service, notes } = world();
-    const saved = await runWithContext(stall('v1'), () =>
-      service.setNote('o-now', '  кость отдельно  '),
-    );
+    const saved = await runWithContext(desk, () => service.setNote('o-now', '  кость отдельно  '));
     expect(saved.note).toBe('кость отдельно');
     expect(notes.get('st1:c1')).toBe('кость отдельно');
-    const forgotten = await runWithContext(stall('v1'), () => service.setNote('o-now', ' '));
+    const forgotten = await runWithContext(desk, () => service.setNote('o-now', ' '));
     expect(forgotten.note).toBeNull();
   });
 
-  it('is nobody else’s: another stall, and the customer, get NotFound', async () => {
+  it('is nobody else’s: the stall’s vendor, and the customer, get NotFound', async () => {
     const { service } = world();
-    await expect(runWithContext(stall('v2'), () => service.forOrder('o-now'))).rejects.toThrow(
+    await expect(runWithContext(vendor, () => service.forOrder('o-now'))).rejects.toThrow(
+      /not found/i,
+    );
+    await expect(runWithContext(vendor, () => service.setNote('o-now', 'свой'))).rejects.toThrow(
       /not found/i,
     );
     await expect(

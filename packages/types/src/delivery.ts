@@ -1,7 +1,7 @@
 /**
  * delivery types / DTOs.
  */
-import type { DeliveryStatus, ProofType } from '@bazar/constants';
+import type { DeliveryStatus, DoorPaymentMethod, ProofType } from '@bazar/constants';
 import type { Id, LatLngDto, MoneyDto, TenantEntity, Translated } from './common.js';
 import type { CourierPublicDto } from './courier.js';
 
@@ -13,6 +13,8 @@ export interface DeliveryDto extends TenantEntity {
   orderId: Id;
   /** The order's number and the stall's name, for lists (history); null where the row was read without the order. */
   orderNumber: string | null;
+  /** The stall's id, with its name: the courier app labels asks from that counter. */
+  storeId: Id | null;
   storeName: Translated | null;
   courierId: Id | null;
   courier: CourierPublicDto | null;
@@ -32,6 +34,12 @@ export interface DeliveryDto extends TenantEntity {
   proofUrl: string | null;
   /** Code the customer reads out on handover, when proofType is CODE. */
   handoverCode: string | null;
+  /**
+   * What the courier takes from the customer before handing the bag over, and how (`dueAtDoor` in
+   * @bazar/constants, as the order stood when this was read); null when nothing is due. Null too
+   * where the trip was read without its order.
+   */
+  dueAtDoor: { amount: MoneyDto; method: DoorPaymentMethod } | null;
   failureReason: string | null;
   /** Couriers who declined or timed out: never offered this order again. */
   attemptCount: number;
@@ -49,8 +57,14 @@ export interface DeliveryOfferDto {
   payout: MoneyDto;
   itemCount: number;
   weightGrams: number;
-  /** Absolute deadline; the client shows a countdown to it. */
+  /** Absolute deadline by the server's clock: for the record, not for counting down. */
   expiresAt: string;
+  /**
+   * Milliseconds to `expiresAt` by the server's clock when this was sent. A phone's clock may be
+   * off by minutes against a 30-second offer: a client reads the deadline as the moment it received
+   * this plus `msLeft` (`receiveOffer` in @bazar/storefront), never `expiresAt` against its own clock.
+   */
+  msLeft: number;
 }
 
 export interface AcceptDeliveryDto {

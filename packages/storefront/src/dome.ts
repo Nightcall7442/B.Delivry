@@ -258,7 +258,7 @@ export function girih({
 }
 
 /** How the tile is painted at each light: line and glaze opacities, glaze colours. */
-export const GIRIH_PAINT = {
+const GIRIH_PAINT = {
   morning: {
     line: GROUND.morning.line,
     lineOpacity: 0.2,

@@ -3,6 +3,7 @@
  */
 export * from './address.js';
 export * from './analytics.js';
+export * from './automation.js';
 export * from './api.js';
 export * from './audit.js';
 export * from './auth.js';

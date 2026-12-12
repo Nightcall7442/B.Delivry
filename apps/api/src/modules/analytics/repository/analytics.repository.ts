@@ -47,20 +47,11 @@ export class AnalyticsRepository extends BaseRepository {
     };
   }
 
-  /** Whose stall this is, as the ids `can()` compares; null when the tenant has no such store. */
-  async storeOwner(storeId: string): Promise<{ vendorId: string; tenantId: string } | null> {
-    return this.prisma.store.findFirst({
-      where: { id: storeId, ...this.tenantScope() },
-      select: { vendorId: true, tenantId: true },
-    });
-  }
-
   private orderWhere(query: AnalyticsQuery): Prisma.OrderWhereInput {
     return {
       ...this.tenantScope(),
       ...(query.cityId !== undefined ? { addressCityId: query.cityId } : {}),
       ...(query.storeId !== undefined ? { storeId: query.storeId } : {}),
-      ...(query.vendorId !== undefined ? { store: { vendorId: query.vendorId } } : {}),
       ...(query.from !== undefined || query.to !== undefined
         ? {
             placedAt: {
@@ -164,22 +155,21 @@ export class AnalyticsRepository extends BaseRepository {
     const to = query.to ?? new Date();
     const tenantId = this.tenantScope().tenantId;
 
-    // The same narrowing as orderWhere: a vendor's chart is their stalls', not the bazaar's.
+    // The same narrowing as orderWhere: a city's or one stall's chart, else the whole bazaar's.
     const conditions = [
       Prisma.sql`"tenantId" = ${tenantId}`,
       Prisma.sql`"placedAt" BETWEEN ${from} AND ${to}`,
       Prisma.sql`"status" = 'DELIVERED'`,
       ...(query.cityId !== undefined ? [Prisma.sql`"addressCityId" = ${query.cityId}`] : []),
       ...(query.storeId !== undefined ? [Prisma.sql`"storeId" = ${query.storeId}`] : []),
-      ...(query.vendorId !== undefined
-        ? [
-            Prisma.sql`"storeId" IN (SELECT "id" FROM "stores" WHERE "vendorId" = ${query.vendorId})`,
-          ]
-        : []),
     ];
 
+    // `placedAt` is a plain timestamp holding UTC (Prisma's DateTime): it is read as UTC first,
+    // then turned into Tashkent's wall clock, so a bucket is a Tashkent day (an order at 02:00
+    // there belongs to that day, not the one before). The bucket comes back as that wall-clock
+    // midnight labelled UTC: its date is the Tashkent date.
     const rows = await this.prisma.$queryRaw<{ bucket: Date; value: bigint }[]>(Prisma.sql`
-      SELECT date_trunc(${granularity}, "placedAt" AT TIME ZONE 'Asia/Tashkent') AS bucket,
+      SELECT date_trunc(${granularity}, ("placedAt" AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Tashkent') AS bucket,
              COALESCE(SUM("total"), 0)::bigint AS value
       FROM "orders"
       WHERE ${Prisma.join(conditions, ' AND ')}
@@ -213,7 +203,14 @@ export class AnalyticsRepository extends BaseRepository {
       where: {
         ...this.tenantScope(),
         status: 'DELIVERED',
-        ...(query.from !== undefined ? { deliveredAt: { gte: query.from } } : {}),
+        ...(query.from !== undefined || query.to !== undefined
+          ? {
+              deliveredAt: {
+                ...(query.from !== undefined ? { gte: query.from } : {}),
+                ...(query.to !== undefined ? { lte: query.to } : {}),
+              },
+            }
+          : {}),
       },
       _count: true,
       _sum: { payout: true },

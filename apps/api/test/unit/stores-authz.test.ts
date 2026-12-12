@@ -1,45 +1,33 @@
 /**
- * `store:write` is held by every vendor, so the stall's own edit was the only fence: a vendor could
- * PATCH `status` and approve their own stall (PENDING_REVIEW) or lift a suspension, and hand
- * themselves the platform's badges and chain. The arrivals and the report took a missing vendorId
- * on the token for "the desk". Who may do what now follows the roles, through the real `can()`.
+ * Stalls are run by the desk: the card, the hours, the morning's arrivals, the report, opening and
+ * closing a stall are the operators' and admins' (store:write and the desk marker together). What
+ * decides whether a stall trades at all — approving it out of review, suspending it and lifting
+ * that, removing it — and its chain are the admins' (vendor:write), its order minimums too
+ * (pricing:write): the desk touches no settings or money rules. A vendor is who the stall pays out
+ * to and works nothing in the system, so the VENDOR role is refused everywhere, whatever it asks
+ * for. Who may do what follows the roles, through the real `can()`.
  */
-import { effectivePermissions } from '@bazar/auth';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConflictError, ForbiddenError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
-import { StoresService } from '../../src/modules/stores/service/stores.service.js';
+import { StoresService, reportWindow } from '../../src/modules/stores/service/stores.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
 const STALL_VENDOR = 'vendor-stall';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
-const asStallVendor = as(['VENDOR'], { vendorId: STALL_VENDOR });
-const asOtherVendor = as(['VENDOR'], { vendorId: 'vendor-other' });
-/** Holds the vendor role but no vendor profile rides on the token. */
-const asVendorWithoutProfile = as(['VENDOR']);
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
+/** The stall's own vendor: the role grants nothing, and no vendor profile rides on the token. */
+const asVendor = contextAs(['VENDOR']);
 
 function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {}) {
   const updates: Record<string, unknown>[] = [];
-  /** The status the owner's guarded write was made against, and whether the desk got there first. */
-  const guarded: { against: string[]; lost: boolean } = { against: [], lost: false };
   const schedules: unknown[] = [];
+  const removed: string[] = [];
+  const created: Record<string, unknown>[] = [];
   const reads = { products: 0, orders: 0 };
+  const orderQueries: Record<string, unknown>[] = [];
   const enqueued: unknown[] = [];
   const store = {
     id: 'st1',
@@ -49,6 +37,8 @@ function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {})
     status,
     tags: [] as string[],
     chainSlug: null as string | null,
+    minOrder: null as number | null,
+    freeDeliveryThreshold: null as number | null,
     promotedUntil: null,
     schedule: [],
     ...extra,
@@ -62,14 +52,24 @@ function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {})
         updates.push(data);
         return { ...store, ...data };
       },
-      async updateWhileIn(_id: string, against: string, data: Record<string, unknown>) {
-        guarded.against.push(against);
-        if (guarded.lost) return null;
+      async updateWhileIn(_id: string, status: string, data: Record<string, unknown>) {
+        // The stall as the write sees it: `movedTo` stands for a change made meanwhile.
+        if ((extra['movedTo'] ?? store.status) !== status) return null;
         updates.push(data);
         return { ...store, ...data };
       },
       async replaceSchedule(_id: string, entries: unknown) {
         schedules.push(entries);
+      },
+      async softDelete(id: string) {
+        removed.push(id);
+      },
+      async create(data: Record<string, unknown>) {
+        created.push(data);
+        return { ...store, ...data };
+      },
+      async vendorExists(vendorId: string) {
+        return vendorId === STALL_VENDOR;
       },
     },
     prisma: {
@@ -83,9 +83,11 @@ function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {})
         },
       },
       order: {
-        async findMany() {
+        async findMany(query: Record<string, unknown>) {
           reads.orders += 1;
-          return [];
+          orderQueries.push(query);
+          // `buyers` stands for the season's customers the announcement goes to.
+          return (extra['buyers'] as unknown[] | undefined) ?? [];
         },
       },
     },
@@ -94,35 +96,73 @@ function service(status: string = 'ACTIVE', extra: Record<string, unknown> = {})
         enqueued.push(args);
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
-  return { svc, updates, schedules, reads, enqueued, guarded };
+  return { svc, updates, schedules, removed, created, reads, enqueued, orderQueries };
 }
 
 describe('editing a stall', () => {
-  it('lets the vendor of the stall change what the cabinet edits', async () => {
-    const { svc, updates, schedules } = service();
-    await runWithContext(asStallVendor, () =>
-      svc.update('st1', {
-        name: { ru: 'Новая лавка' },
-        description: { ru: 'Свежее каждый день' },
+  it('lets the desk change what the card holds, hours included', async () => {
+    for (const who of [asOperator, asAdmin]) {
+      const { svc, updates, schedules } = service('ACTIVE', {
+        chainSlug: 'korzinka',
         minOrder: 50_000,
         freeDeliveryThreshold: 300_000,
-        preparationMinutes: 20,
-        logoUrl: 'https://cdn.example/logo.png',
-        counterPhotoUrl: 'https://cdn.example/counter.jpg',
-        ownerName: 'Акмал',
-        ownerSince: 2004,
-        schedule: [{ weekday: 1, opensAt: 360, closesAt: 1080, closed: false }],
-      }),
-    );
-    expect(updates).toHaveLength(1);
-    expect(updates[0]).toMatchObject({ minOrder: 50_000, freeDeliveryThreshold: 300_000 });
-    expect(schedules).toHaveLength(1);
+      });
+      await runWithContext(who, () =>
+        svc.update('st1', {
+          name: { ru: 'Новая лавка' },
+          description: { ru: 'Свежее каждый день' },
+          // The cabinet's form posts these back as they are: no change, nothing to refuse.
+          chainSlug: 'korzinka',
+          minOrder: 50_000,
+          freeDeliveryThreshold: 300_000,
+          preparationMinutes: 20,
+          logoUrl: 'https://cdn.example/logo.png',
+          counterPhotoUrl: 'https://cdn.example/counter.jpg',
+          ownerName: 'Акмал',
+          ownerSince: 2004,
+          tags: ['halal'],
+          schedule: [{ weekday: 1, opensAt: 360, closesAt: 1080, closed: false }],
+        }),
+      );
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toMatchObject({
+        minOrder: 50_000,
+        freeDeliveryThreshold: 300_000,
+        tags: ['halal'],
+      });
+      expect(schedules).toHaveLength(1);
+    }
   });
 
-  it('lets the desk edit and moderate any stall', async () => {
+  it('leaves a stall’s standing, chain and money rules to the admins', async () => {
+    for (const [status, input] of [
+      ['PENDING_REVIEW', { status: 'ACTIVE' }],
+      ['DRAFT', { status: 'PENDING_REVIEW' }],
+      ['ACTIVE', { status: 'SUSPENDED' }],
+      ['CLOSED', { status: 'SUSPENDED' }],
+      ['SUSPENDED', { status: 'ACTIVE' }],
+      ['SUSPENDED', { status: 'CLOSED' }],
+      ['ACTIVE', { chainSlug: 'korzinka' }],
+      ['ACTIVE', { minOrder: 50_000 }],
+      ['ACTIVE', { freeDeliveryThreshold: 300_000 }],
+      ['ACTIVE', { name: { ru: 'Лавка' }, minOrder: 1 }],
+    ] as const) {
+      const { svc, updates } = service(status);
+      await expect(
+        runWithContext(asOperator, () => svc.update('st1', { ...input })),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      expect(updates).toEqual([]);
+
+      const admin = service(status);
+      await runWithContext(asAdmin, () => admin.svc.update('st1', { ...input }));
+      expect(admin.updates).toHaveLength(1);
+    }
+  });
+
+  it('lets the desk moderate any stall: approve, suspend, close, reopen, join a chain', async () => {
     const approval = service('PENDING_REVIEW');
     await runWithContext(asAdmin, () =>
       approval.svc.update('st1', { status: 'ACTIVE', tags: ['halal'], chainSlug: 'korzinka' }),
@@ -136,118 +176,121 @@ describe('editing a stall', () => {
     const suspension = service('ACTIVE');
     await runWithContext(asAdmin, () => suspension.svc.update('st1', { status: 'SUSPENDED' }));
     expect(suspension.updates[0]).toMatchObject({ status: 'SUSPENDED' });
-  });
 
-  it('is refused to another stall’s vendor, a vendor-role token with no profile, and the rest', async () => {
-    for (const who of [asOtherVendor, asVendorWithoutProfile, asCustomer, asOperator]) {
-      const { svc, updates } = service();
-      await expect(
-        runWithContext(who, () => svc.update('st1', { name: { ru: 'Чужая' } })),
-      ).rejects.toBeInstanceOf(ForbiddenError);
-      expect(updates).toEqual([]);
-    }
-  });
-
-  it('does not let a vendor approve their own stall or lift a suspension', async () => {
-    for (const status of ['DRAFT', 'PENDING_REVIEW', 'SUSPENDED']) {
-      const { svc, updates } = service(status);
-      await expect(
-        runWithContext(asStallVendor, () => svc.update('st1', { status: 'ACTIVE' })),
-      ).rejects.toBeInstanceOf(ForbiddenError);
-      await expect(
-        runWithContext(asStallVendor, () => svc.update('st1', { status: 'CLOSED' })),
-      ).rejects.toBeInstanceOf(ForbiddenError);
-      expect(updates).toEqual([]);
-    }
-  });
-
-  it('does not let a vendor suspend or send a live stall back to review', async () => {
-    for (const status of ['SUSPENDED', 'PENDING_REVIEW', 'DRAFT']) {
-      const { svc, updates } = service('ACTIVE');
-      await expect(
-        runWithContext(asStallVendor, () => svc.update('st1', { status })),
-      ).rejects.toBeInstanceOf(ForbiddenError);
-      expect(updates).toEqual([]);
-    }
-  });
-
-  it('lets the vendor close and reopen a live stall', async () => {
     const closing = service('ACTIVE');
-    await runWithContext(asStallVendor, () => closing.svc.update('st1', { status: 'CLOSED' }));
+    await runWithContext(asOperator, () => closing.svc.update('st1', { status: 'CLOSED' }));
     expect(closing.updates[0]).toMatchObject({ status: 'CLOSED' });
 
     const reopening = service('CLOSED');
-    await runWithContext(asStallVendor, () => reopening.svc.update('st1', { status: 'ACTIVE' }));
+    await runWithContext(asOperator, () => reopening.svc.update('st1', { status: 'ACTIVE' }));
     expect(reopening.updates[0]).toMatchObject({ status: 'ACTIVE' });
   });
 
-  it('does not let the owner’s status edit land over a suspension that raced it', async () => {
-    // The desk suspends between the read and the write: the guarded write finds the status moved.
-    const racing = service('ACTIVE');
-    racing.guarded.lost = true;
+  it('does not let the desk’s reopening lift a suspension made meanwhile', async () => {
+    const raced = service('CLOSED', { movedTo: 'SUSPENDED' });
     await expect(
-      runWithContext(asStallVendor, () => racing.svc.update('st1', { status: 'ACTIVE' })),
+      runWithContext(asOperator, () => raced.svc.update('st1', { status: 'ACTIVE' })),
     ).rejects.toBeInstanceOf(ConflictError);
-    expect(racing.updates).toEqual([]);
-    // The write is made against the status the check was made on.
-    expect(racing.guarded.against).toEqual(['ACTIVE']);
-
-    // The desk itself is not held to it, and an owner's edit with no status is an ordinary write.
-    const desk = service('SUSPENDED');
-    await runWithContext(asAdmin, () => desk.svc.update('st1', { status: 'ACTIVE' }));
-    const plain = service('ACTIVE');
-    await runWithContext(asStallVendor, () => plain.svc.update('st1', { minOrder: 1 }));
-    expect(desk.guarded.against).toEqual([]);
-    expect(plain.guarded.against).toEqual([]);
+    expect(raced.updates).toEqual([]);
   });
 
-  it('lets a vendor declare the badges on their own counter, but not join a chain', async () => {
-    const { svc, updates } = service();
+  it('is refused to the stall’s own vendor and to a customer, whatever they send', async () => {
+    for (const who of [asVendor, asCustomer]) {
+      for (const input of [
+        { name: { ru: 'Чужая' } },
+        { status: 'CLOSED' },
+        { status: 'ACTIVE' },
+        { tags: ['halal'] },
+        { chainSlug: 'korzinka' },
+      ]) {
+        const { svc, updates } = service();
+        await expect(runWithContext(who, () => svc.update('st1', input))).rejects.toBeInstanceOf(
+          ForbiddenError,
+        );
+        expect(updates).toEqual([]);
+      }
+    }
+  });
+});
+
+describe('the hours, opening and removing a stall', () => {
+  const week = [{ weekday: 1, opensAt: 360, closesAt: 1080, closed: false }];
+
+  it('are the desk’s; removing a stall is the admins’', async () => {
+    const hours = service();
+    await runWithContext(asOperator, () => hours.svc.setSchedule('st1', week as never));
+    expect(hours.schedules).toHaveLength(1);
+
+    const kept = service();
+    await expect(runWithContext(asOperator, () => kept.svc.remove('st1'))).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(kept.removed).toEqual([]);
+
+    const gone = service();
+    await runWithContext(asAdmin, () => gone.svc.remove('st1'));
+    expect(gone.removed).toEqual(['st1']);
+  });
+
+  it('a new stall is opened for a vendor of this tenant, and starts in review', async () => {
+    const input = { name: { ru: 'Лавка' }, type: 'BAZAAR_STALL', cityId: 'c1' };
+    const opened = service();
+    await runWithContext(asOperator, () =>
+      opened.svc.create({ ...input, vendorId: STALL_VENDOR } as never),
+    );
+    expect(opened.created).toEqual([
+      expect.objectContaining({ vendorId: STALL_VENDOR, status: 'PENDING_REVIEW' }),
+    ]);
+
+    // Another tenant's vendor, or one that never was: nothing is created.
+    const stray = service();
     await expect(
-      runWithContext(asStallVendor, () => svc.update('st1', { chainSlug: 'korzinka' })),
-    ).rejects.toBeInstanceOf(ForbiddenError);
-    expect(updates).toEqual([]);
-
-    await runWithContext(asStallVendor, () => svc.update('st1', { tags: ['halal'] }));
-    expect(updates[0]).toMatchObject({ tags: ['halal'] });
+      runWithContext(asOperator, () =>
+        stray.svc.create({ ...input, vendorId: 'vendor-elsewhere' } as never),
+      ),
+    ).rejects.toThrow(/No such vendor/);
+    expect(stray.created).toEqual([]);
   });
 
-  it('takes the whole card back from the cabinet: what is already there is no change', async () => {
-    const { svc, updates } = service('PENDING_REVIEW', {
-      tags: ['eco', 'halal'],
-      chainSlug: 'x-y',
-    });
-    await runWithContext(asStallVendor, () =>
-      svc.update('st1', {
-        status: 'PENDING_REVIEW',
-        tags: ['halal', 'eco'],
-        chainSlug: 'x-y',
-        minOrder: 10_000,
-      }),
-    );
-    expect(updates).toHaveLength(1);
-
-    const plain = service();
-    await runWithContext(asStallVendor, () =>
-      plain.svc.update('st1', { chainSlug: null, minOrder: 10_000 }),
-    );
-    expect(plain.updates).toHaveLength(1);
+  it('are refused to the vendor and to a customer', async () => {
+    for (const who of [asVendor, asCustomer]) {
+      const { svc, schedules, removed, created } = service();
+      await expect(
+        runWithContext(who, () => svc.setSchedule('st1', week as never)),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(runWithContext(who, () => svc.remove('st1'))).rejects.toBeInstanceOf(
+        ForbiddenError,
+      );
+      await expect(
+        runWithContext(who, () =>
+          svc.create({
+            vendorId: STALL_VENDOR,
+            name: { ru: 'Своя лавка' },
+            type: 'BAZAAR_STALL',
+            cityId: 'c1',
+          } as never),
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenError);
+      expect(schedules).toEqual([]);
+      expect(removed).toEqual([]);
+      expect(created).toEqual([]);
+    }
   });
 });
 
 describe('ticking off the morning’s arrivals', () => {
   const arrivals = { productIds: ['p1'], announce: false };
 
-  it('is the stall’s vendor’s, and the desk’s', async () => {
-    for (const who of [asStallVendor, asAdmin]) {
+  it('is the desk’s', async () => {
+    for (const who of [asOperator, asAdmin]) {
       const { svc, reads } = service();
       await runWithContext(who, () => svc.markArrivals('st1', arrivals));
       expect(reads.products).toBe(1);
     }
   });
 
-  it('is refused to another stall’s vendor and to a vendor-role token with no profile', async () => {
-    for (const who of [asOtherVendor, asVendorWithoutProfile, asCustomer]) {
+  it('is refused to the stall’s vendor and to a customer', async () => {
+    for (const who of [asVendor, asCustomer]) {
       const { svc, reads, enqueued } = service();
       await expect(
         runWithContext(who, () => svc.markArrivals('st1', { ...arrivals, announce: true })),
@@ -258,22 +301,97 @@ describe('ticking off the morning’s arrivals', () => {
   });
 });
 
+describe('announcing the morning’s arrivals', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('says it once per Tashkent day, not per UTC day', async () => {
+    // 01:00 on the 12th in Tashkent is still the 11th in UTC.
+    vi.useFakeTimers({ now: new Date('2026-12-11T20:00:00Z'), toFake: ['Date'] });
+    const { svc, enqueued } = service('ACTIVE', { buyers: [{ customerId: 'cust-1' }] });
+    await runWithContext(asOperator, () =>
+      svc.markArrivals('st1', { productIds: ['p1'], announce: true }),
+    );
+    const [, , payload, options] = enqueued[0] as [
+      string,
+      string,
+      Record<string, unknown>,
+      unknown,
+    ];
+    expect(payload['idempotencyKey']).toBe('arrivals:st1:2026-12-12:cust-1');
+    expect(options).toEqual({ jobId: 'arrivals:st1:2026-12-12:cust-1' });
+  });
+});
+
 describe('the stall’s report', () => {
-  it('is the stall’s vendor’s, and the desk’s', async () => {
-    for (const who of [asStallVendor, asAdmin]) {
+  it('is the desk’s', async () => {
+    for (const who of [asOperator, asAdmin]) {
       const { svc, reads } = service();
       await runWithContext(who, () => svc.report('st1'));
       expect(reads.orders).toBe(1);
     }
   });
 
-  it('is refused to another stall’s vendor and to a vendor-role token with no profile', async () => {
-    for (const who of [asOtherVendor, asVendorWithoutProfile, asCustomer]) {
+  it('is refused to the stall’s vendor and to a customer', async () => {
+    for (const who of [asVendor, asCustomer]) {
       const { svc, reads } = service();
       await expect(runWithContext(who, () => svc.report('st1'))).rejects.toBeInstanceOf(
         ForbiddenError,
       );
       expect(reads.orders).toBe(0);
+    }
+  });
+});
+
+describe('the report’s window', () => {
+  it('is Tashkent’s days, not the server’s clock or UTC', () => {
+    // 2026-12-01 00:30 in Tashkent is still November in UTC.
+    const now = new Date('2026-11-30T19:30:00Z');
+    expect(reportWindow(undefined, undefined, now)).toEqual({
+      start: new Date('2026-11-30T19:00:00Z'),
+      end: now,
+    });
+    // Whole local days, both ends: the 31st's evening is in, the 1st's morning is not.
+    expect(reportWindow('2026-12-01', '2026-12-31', now)).toEqual({
+      start: new Date('2026-11-30T19:00:00Z'),
+      end: new Date('2026-12-31T19:00:00Z'),
+    });
+  });
+
+  it('is what the orders are read in, the end not included', async () => {
+    const { svc, orderQueries } = service();
+    await runWithContext(asOperator, () => svc.report('st1', '2026-12-01', '2026-12-31'));
+    expect(orderQueries[0]).toMatchObject({
+      where: {
+        deliveredAt: {
+          gte: new Date('2026-11-30T19:00:00Z'),
+          lt: new Date('2026-12-31T19:00:00Z'),
+        },
+      },
+    });
+  });
+});
+
+describe('a stall of another tenant', () => {
+  it('is refused to the desk too, should a lookup ever hand one back', async () => {
+    const week = [{ weekday: 1, opensAt: 360, closesAt: 1080, closed: false }];
+    for (const who of [asOperator, asAdmin]) {
+      const { svc, updates, schedules, removed, reads } = service('ACTIVE', { tenantId: 't2' });
+      const attempts: (() => Promise<unknown>)[] = [
+        () => svc.update('st1', { name: { ru: 'Чужая' } }),
+        () => svc.setSchedule('st1', week as never),
+        () => svc.remove('st1'),
+        () => svc.markArrivals('st1', { productIds: ['p1'], announce: false }),
+        () => svc.report('st1'),
+      ];
+      for (const attempt of attempts) {
+        await expect(runWithContext(who, attempt)).rejects.toBeInstanceOf(ForbiddenError);
+      }
+      expect({ updates, schedules, removed, reads }).toEqual({
+        updates: [],
+        schedules: [],
+        removed: [],
+        reads: { products: 0, orders: 0 },
+      });
     }
   });
 });

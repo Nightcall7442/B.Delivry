@@ -15,9 +15,11 @@ export interface AuthenticatedUser {
   sessionId: string;
   locale: Locale;
   phone?: string;
-  /** Set when the user acts as a courier / vendor: scopes "own resource" checks. */
+  /**
+   * Set when the user acts as a courier: scopes "own resource" checks. Vendors have no such id:
+   * stalls are run by the desk, a vendor is only who the stall pays out to.
+   */
   courierId?: string;
-  vendorId?: string;
   customerId?: string;
 }
 

@@ -2,8 +2,9 @@
  * Operational wording. The customer apps say "Принимаем заказ"; the desk says
  * what the row is waiting for.
  */
-import type { OrderStatus } from '@bazar/constants';
-import type { CourierStatus, DeliveryStatus } from '@bazar/constants';
+import type { CourierStatus, DeliveryStatus, OrderStatus } from '@bazar/constants';
+
+import { DAY_MS, DESK_ZONE, deskDay, deskShortDate } from '@/lib/desk-day';
 
 // Ochre does not read as text on paper (2.8:1): its stamps keep the ochre rim and ink letters.
 export const ORDER_LABEL: Record<OrderStatus, { text: string; tone: string }> = {
@@ -22,17 +23,20 @@ export const ORDER_LABEL: Record<OrderStatus, { text: string; tone: string }> = 
   REFUNDED: { text: 'Возврат', tone: 'bg-sand-100 text-ink-muted' },
 };
 
-/** The desk's buttons say what they do, not the status they leave behind. */
+/**
+ * The desk's buttons say what they do, not the status they leave behind. No «Вернуть деньги»: a
+ * status change moves no money, so the panel does not offer one dressed up as a refund.
+ */
 export const ORDER_ACTION: Partial<Record<OrderStatus, string>> = {
   CANCELLED: 'Отменить заказ',
   FAILED: 'Не доставлен',
   DELIVERED: 'Отметить доставленным',
-  REFUNDED: 'Вернуть деньги',
 };
 
 /** The desk's reading of the customer's «если чего-то нет». */
 export const SUBSTITUTION_DESK: Record<string, string> = {
-  CALL: 'Позвонить клиенту',
+  // «Позвонить мне» is a question in the app now: the courier asks, the customer has a countdown.
+  CALL: 'Спросить клиента в приложении, с таймером',
   REPLACE: 'Заменить похожим, не дороже',
   REMOVE: 'Убрать позицию',
 };
@@ -66,13 +70,43 @@ export const VEHICLE_LABEL: Record<string, string> = {
   VAN: 'фургон',
 };
 
+/** «12 дек., 09:00» in Tashkent: when something happened, to the minute. */
 export const when = (iso: string): string =>
   new Date(iso).toLocaleString('ru-RU', {
+    timeZone: DESK_ZONE,
     day: 'numeric',
     month: 'short',
     hour: '2-digit',
     minute: '2-digit',
   });
+
+/** «12 декабря 2026 г.» in Tashkent: a day, without the hour. */
+export const deskDate = (iso: string): string =>
+  new Date(iso).toLocaleDateString('ru-RU', {
+    timeZone: DESK_ZONE,
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+/**
+ * A moment the desk acts by — a deadline, «снято до» — in Tashkent time: «09:00» today, «завтра,
+ * 09:00» / «вчера, 09:00», else «12 дек., 09:00». A 24-hour hide «до 09:00» alone would not say
+ * which morning. Tashkent keeps no summer time, so a day is always 24 hours there.
+ */
+export function deskTime(iso: string, now: Date = new Date()): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString('ru-RU', {
+    timeZone: DESK_ZONE,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const day = deskDay(at);
+  if (day === deskDay(now)) return time;
+  if (day === deskDay(new Date(now.getTime() + DAY_MS))) return `завтра, ${time}`;
+  if (day === deskDay(new Date(now.getTime() - DAY_MS))) return `вчера, ${time}`;
+  return `${deskShortDate(at)}, ${time}`;
+}
 
 export const ago = (iso: string | null): string => {
   // Never reported is not «long ago».

@@ -10,8 +10,6 @@ export interface AnalyticsQuery {
   to?: Date | undefined;
   cityId?: string | undefined;
   storeId?: string | undefined;
-  /** Set by the service for vendor accounts: their stalls only. */
-  vendorId?: string | undefined;
   granularity?: Granularity | undefined;
 }
 

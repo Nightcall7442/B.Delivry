@@ -31,6 +31,43 @@ export const orderStatusChanges = new Counter({
   registers: [registry],
 });
 
+/** The autopilot's verdicts, by mode: coverage and the desk's load, at a glance in Grafana. */
+export const automationDecisions = new Counter({
+  name: 'bazar_automation_decisions_total',
+  help: 'Order confirm decisions by mode and verdict',
+  labelNames: ['mode', 'verdict'] as const,
+  registers: [registry],
+});
+
+/** What the courier's reports did by themselves: goods hidden, «Покажите товар» answered. */
+export const substitutionAsks = new Counter({
+  name: 'bazar_substitution_asks_total',
+  help: 'Substitution questions asked by couriers and settled, by who settled them',
+  labelNames: ['event'] as const,
+  registers: [registry],
+});
+
+export const billLimitRejections = new Counter({
+  name: 'bazar_bill_limit_rejections_total',
+  help: 'Weighings turned back because they went past the customer bill limit',
+  registers: [registry],
+});
+
+export const automationSensors = new Counter({
+  name: 'bazar_automation_sensors_total',
+  help: 'Actions taken on courier reports without the desk',
+  labelNames: ['action'] as const,
+  registers: [registry],
+});
+
+/** Orders nobody on the desk answered in time, by what happened next. */
+export const automationDeadlines = new Counter({
+  name: 'bazar_automation_deadlines_total',
+  help: 'Review deadlines that passed with the order still waiting',
+  labelNames: ['fallback'] as const,
+  registers: [registry],
+});
+
 export const ordersFailed = new Counter({
   name: 'bazar_orders_failed_total',
   help: 'Orders that ended in FAILED or CANCELLED',

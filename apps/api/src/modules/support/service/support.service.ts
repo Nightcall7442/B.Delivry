@@ -53,7 +53,6 @@ export class SupportService extends BaseService {
     const allowed = can(this.currentUser(), PERMISSION.ORDER_READ, {
       tenantId: order.tenantId,
       customerId: order.customerId,
-      vendorId: order.vendorId,
       ...(order.courierId !== null ? { courierId: order.courierId } : {}),
     });
     if (!allowed) throw new ForbiddenError('You can only open a ticket about your own order');

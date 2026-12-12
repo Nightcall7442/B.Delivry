@@ -34,6 +34,9 @@ export const deliveryApi = (http: Http) => ({
   assign: (id: string, courierId: string) =>
     http.request<DeliveryDto>('POST', `/delivery/${id}/assign`, { body: { courierId } }),
   restartSearch: (id: string) => http.request<void>('POST', `/delivery/${id}/search`),
+  /** The handover the courier could not mark (app down at the door): booked as if they had. */
+  completeByDesk: (id: string) =>
+    http.request<DeliveryDto>('POST', `/delivery/${id}/complete-by-desk`),
   release: (id: string, reason: string) =>
     http.request<void>('POST', `/delivery/${id}/release`, { body: { reason } }),
 });

@@ -1,6 +1,6 @@
 /**
  * Quantity prices in words, the same on the app and the site: weighed goods by the kilo — «от 10 кг
- * — 16 000 сум / кг» — counted ones by the set, as the seller typed it — «3 шт за 10 000 сум».
+ * — 16 000 сум / кг» — counted ones by the set, as the desk typed it — «3 шт за 10 000 сум».
  */
 import type { Currency } from '@bazar/constants';
 import type { T } from '@bazar/i18n';
@@ -15,9 +15,9 @@ import {
   tiersOf,
   type PriceTier,
 } from './tiers.js';
-import { isSetPriced } from './vendor-goods.js';
+import { isSetPriced } from './stall-goods.js';
 
-export function tierText(t: T, locale: string, product: ProductDto, tier: PriceTier): string {
+function tierText(t: T, locale: string, product: ProductDto, tier: PriceTier): string {
   const unit = unitLabel(locale)[product.unit];
   const currency = product.price.currency as Currency;
   return isSetPriced(product.unit) && tier.minQuantity <= MAX_SET_PIECES

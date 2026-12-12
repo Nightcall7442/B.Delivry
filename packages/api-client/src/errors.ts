@@ -43,3 +43,7 @@ export class ApiError extends Error {
 }
 
 export const isApiError = (value: unknown): value is ApiError => value instanceof ApiError;
+
+/** The request never got an answer (offline, DNS, aborted): worth retrying, nothing was refused. */
+export const isNetworkError = (value: unknown): boolean =>
+  isApiError(value) && (value.status === 0 || value.code === 'NETWORK');

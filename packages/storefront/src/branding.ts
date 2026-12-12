@@ -60,7 +60,7 @@ const ACCENT_STEPS: Record<string, number> = {
   '900': 0.72,
 };
 
-export function accentScale(hex: string): Record<string, string> | null {
+function accentScale(hex: string): Record<string, string> | null {
   const base = hexToRgb(hex);
   if (base === null) return null;
   const deep: Rgb = [40, 24, 4];

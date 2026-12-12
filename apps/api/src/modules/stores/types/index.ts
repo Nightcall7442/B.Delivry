@@ -14,7 +14,7 @@ export interface StoreListFilters {
   lng?: number | undefined;
   radiusMeters?: number | undefined;
   openNow?: boolean | undefined;
-  mine?: boolean | undefined;
+  anyStatus?: boolean | undefined;
   search?: string | undefined;
   page?: number | undefined;
   pageSize?: number | undefined;

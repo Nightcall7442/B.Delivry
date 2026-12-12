@@ -18,16 +18,9 @@ import { useLoad } from '@/lib/use-data';
 const TONE = { up: color.danger, down: color.ink, flat: color.inkMuted } as const;
 const ARROW = { up: '▲ ', down: '▼ ', flat: '' } as const;
 
-/** The day and time in Tashkent, wherever the phone is. */
+/** The day and time in Tashkent, wherever the phone is: `t` reads the Tashkent clock. */
 function asOf(t: ReturnType<typeof useLocale>['t'], iso: string): { date: string; time: string } {
-  const at = new Date(iso);
-  // Tashkent is UTC+5 all year.
-  const local = new Date(at.getTime() + 5 * 3_600_000);
-  const time = `${String(local.getUTCHours()).padStart(2, '0')}:${String(local.getUTCMinutes()).padStart(2, '0')}`;
-  return {
-    date: t.date(new Date(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate())),
-    time,
-  };
+  return { date: t.date(iso), time: t.time(iso) };
 }
 
 export default function PricesRoute() {

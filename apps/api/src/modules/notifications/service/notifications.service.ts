@@ -129,15 +129,39 @@ const CATALOG: Catalog = {
       body: 'Order {orderNumber}: the stall did not have {items}. Taken off the bill, {total} {currency} to pay.',
     },
   },
+  [TEMPLATE.ORDER_SUBSTITUTION_ASK]: {
+    uz: {
+      title: 'Sotuvchida yoʻq',
+      body: '{orderNumber}: {item} yoʻq ekan. Oʻxshashiga almashtiraylikmi yoki olib tashlaylikmi? {minutes} daqiqa ichida javob bering.',
+    },
+    ru: {
+      title: 'У продавца нет товара',
+      body: 'Заказ {orderNumber}: нет «{item}». Заменить похожим или убрать? Ответьте за {minutes} мин.',
+    },
+    en: {
+      title: 'The stall is out of something',
+      body: 'Order {orderNumber}: no {item}. Replace with something similar or leave it out? Answer within {minutes} min.',
+    },
+  },
   [TEMPLATE.PAYMENT_CAPTURED]: {
     uz: { title: 'To‘lov qabul qilindi', body: '{amount} {currency} to‘lov qabul qilindi.' },
     ru: { title: 'Платёж принят', body: 'Платёж {amount} {currency} принят.' },
     en: { title: 'Payment received', body: 'Payment of {amount} {currency} received.' },
   },
+  // Sent when a BALANCE order's wallet is short at pickup: the two ways left are named.
   [TEMPLATE.PAYMENT_FAILED]: {
-    uz: { title: 'To‘lov amalga oshmadi', body: 'To‘lov amalga oshmadi, boshqa usulni tanlang.' },
-    ru: { title: 'Платёж не прошёл', body: 'Платёж не прошёл, выберите другой способ оплаты.' },
-    en: { title: 'Payment failed', body: 'The payment failed. Please try another method.' },
+    uz: {
+      title: 'To‘lov amalga oshmadi',
+      body: '{orderNumber}: balansda pul yetmadi. Buyurtmada onlayn yoki kuryerga qabul qilishda to‘lang.',
+    },
+    ru: {
+      title: 'Платёж не прошёл',
+      body: 'Заказ {orderNumber}: на балансе не хватило денег. Оплатите онлайн в заказе или курьеру при получении.',
+    },
+    en: {
+      title: 'Payment failed',
+      body: 'Order {orderNumber}: the balance was not enough. Pay online in the order, or the courier on delivery.',
+    },
   },
   [TEMPLATE.PAYMENT_REFUNDED]: {
     uz: { title: 'Pul qaytarildi', body: '{amount} {currency} qaytarildi.' },
@@ -153,11 +177,6 @@ const CATALOG: Catalog = {
     uz: { title: 'To‘lov', body: '{amount} {currency} hisobingizga o‘tkazildi.' },
     ru: { title: 'Выплата', body: '{amount} {currency} зачислено на ваш счёт.' },
     en: { title: 'Payout', body: '{amount} {currency} has been credited to your account.' },
-  },
-  [TEMPLATE.STORE_NEW_ORDER]: {
-    uz: { title: 'Yangi buyurtma', body: '{orderNumber}: {itemCount} ta mahsulot.' },
-    ru: { title: 'Новый заказ', body: '{orderNumber}: {itemCount} позиций.' },
-    en: { title: 'New order', body: '{orderNumber}: {itemCount} items.' },
   },
   [TEMPLATE.SUPPORT_REPLY]: {
     uz: { title: 'Qo‘llab-quvvatlash javobi', body: '{ticketNumber} murojaatingizga javob keldi.' },
@@ -407,6 +426,16 @@ export class NotificationsService extends BaseService implements NotificationSen
     const user = this.currentUser();
     await this.repository.savePushToken(user.id, token, platform, deviceId);
     this.logger.debug({ userId: user.id, platform }, 'push token registered');
+  }
+
+  /**
+   * Sign-out on this device: its pushes stop reaching the phone, which may be in someone else's
+   * hands next. Only the caller's own token goes; one that is not theirs (or no longer) is left.
+   */
+  async unregisterPushToken(token: string): Promise<void> {
+    const user = this.currentUser();
+    await this.repository.deletePushToken(user.id, token);
+    this.logger.debug({ userId: user.id }, 'push token unregistered');
   }
 
   /** Called by the push provider when a token is rejected as gone. */

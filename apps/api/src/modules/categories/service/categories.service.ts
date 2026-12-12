@@ -124,7 +124,7 @@ export class CategoriesService extends BaseService {
 
   private async uniqueSlug(base: string): Promise<string> {
     // Slugs are globally unique; a collision gets a short suffix rather than
-    // failing the request on a name two sellers both chose.
+    // failing the request on a name two stalls both chose.
     if ((await this.repository.findBySlug(base)) === null) return base;
     return `${base}-${Date.now().toString(36).slice(-4)}`;
   }

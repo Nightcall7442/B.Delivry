@@ -92,7 +92,7 @@ export const photo = (url: string, width: PhotoWidth): string => {
 };
 
 /** Real produce on the category tiles, the way a counter looks — not a pictogram. */
-export const CATEGORY_PHOTO: Record<string, string> = {
+const CATEGORY_PHOTO: Record<string, string> = {
   vegetables: 'p-tomato',
   fruits: 'p-pomegranate',
   meat: 'p-beef',

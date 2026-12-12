@@ -1,17 +1,15 @@
 /**
  * Vendors business logic. Onboarding, verification, payouts.
+ *
+ * A vendor is who a stall belongs to and is paid out to, not someone who works in the system: the
+ * desk (operators, admins) runs every stall, its orders, prices and requests. So there is no vendor
+ * cabinet here, only the desk's view of vendors and the «Стать продавцом» application.
  */
 import { PERMISSION } from '@bazar/constants';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import {
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-} from '../../../common/errors/domain.errors.js';
+import { ConflictError, NotFoundError } from '../../../common/errors/domain.errors.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
-import { vendorMayTrade } from '../../auth/guards/profile-access.js';
-import type { AuthService } from '../../auth/service/auth.service.js';
-import { assertMayManageAccount, isDeskContext } from '../../users/domain/account-rank.js';
+import { assertMayManageAccount } from '../../users/domain/account-rank.js';
 import type { VendorsRepository, VendorWithCounts } from '../repository/vendors.repository.js';
 import type {
   CreateVendorInput,
@@ -22,44 +20,19 @@ import type {
 
 export interface VendorsServiceDeps extends ServiceDeps {
   repository: VendorsRepository;
-  /** A vendor the desk suspends or rejects is signed out: their token must not outlive the decision. */
-  auth: Pick<AuthService, 'logoutAll'>;
 }
 
 export class VendorsService extends BaseService {
   private readonly repository: VendorsRepository;
-  private readonly auth: VendorsServiceDeps['auth'];
 
   constructor(deps: VendorsServiceDeps) {
     super(deps);
     this.repository = deps.repository;
-    this.auth = deps.auth;
-  }
-
-  private ownId(): string {
-    const vendorId = this.currentUser().vendorId;
-    if (vendorId === undefined) throw new ForbiddenError('Vendor profile required');
-    return vendorId;
   }
 
   /**
-   * The caller's own vendor row, unless the desk has suspended or rejected it. The token already
-   * leaves such a vendor without a vendorId; this makes the same call for the token issued before.
-   * A PENDING vendor stays: a new seller opens the cabinet while the desk looks at them.
-   */
-  private async own(): Promise<VendorWithCounts> {
-    const vendor = await this.getRaw(this.ownId());
-    if (!vendorMayTrade(vendor)) throw new ForbiddenError('This vendor account is not active');
-    return vendor;
-  }
-
-  async me(): Promise<VendorWithCounts> {
-    return this.own();
-  }
-
-  /**
-   * «Стать продавцом»: the caller's own application, whatever the desk decided — a customer who
-   * applied has no vendorId on the token yet, so this reads by user. Null = never applied.
+   * «Стать продавцом»: the caller's own application, whatever the desk decided. It reads by user:
+   * the applicant is a customer, and stays one. Null = never applied.
    */
   async myApplication(): Promise<{
     id: string;
@@ -77,21 +50,8 @@ export class VendorsService extends BaseService {
     };
   }
 
-  /**
-   * The desk, or the vendor the id names. The matrix has no vendor:*_any twin, so asking `can()` with
-   * the vendor as the resource refused every operator and admin and left the rule to the permission
-   * alone; who may touch which vendor is decided here instead, before any lookup, so a stranger cannot
-   * tell which ids exist from 404 against 403.
-   */
-  private assertDeskOrOwn(id: string): void {
-    if (isDeskContext(this.context())) return;
-    if (this.currentUser().vendorId !== id) throw new ForbiddenError('Not your vendor profile');
-  }
-
-  /** The desk reads any vendor of its tenant (vendor:read is theirs); a vendor reads only their own row. */
+  /** The desk reads any vendor of its tenant (vendor:read is theirs). */
   async get(id: string): Promise<VendorWithCounts> {
-    this.assertDeskOrOwn(id);
-    if (!isDeskContext(this.context())) return this.own();
     this.authorize(PERMISSION.VENDOR_READ);
     return this.getRaw(id);
   }
@@ -127,9 +87,7 @@ export class VendorsService extends BaseService {
   }
 
   async update(id: string, data: Record<string, unknown>): Promise<VendorWithCounts> {
-    this.assertDeskOrOwn(id);
-    // The legal name, phone and bank account are the desk's to change: vendor:write is theirs, and
-    // the vendor role does not hold it.
+    // The legal name, phone and bank account are the desk's to change: vendor:write is theirs.
     this.authorize(PERMISSION.VENDOR_WRITE);
     await this.getRaw(id);
 
@@ -152,9 +110,6 @@ export class VendorsService extends BaseService {
       userId: vendor.userId,
       grantedBy: this.context().user?.id ?? null,
     });
-    // A "no" takes hold now, not when the access token expires. A yes needs no sign-out: the vendor's
-    // next token already carries the vendorId again.
-    if (!vendorMayTrade({ status })) await this.auth.logoutAll(vendor.userId);
   }
 
   /** Commission override for a negotiated deal with one vendor. */
@@ -165,16 +120,11 @@ export class VendorsService extends BaseService {
     return this.repository.update(id, { commissionPercent: percent });
   }
 
-  /** The desk reads any vendor's payout (payment:read is theirs too); a vendor reads only their own. */
+  /** What the platform owes a vendor for delivered orders: the desk's to read and to pay out. */
   async payout(id: string, since?: Date): Promise<PayoutSummary> {
-    this.assertDeskOrOwn(id);
+    this.authorize(PERMISSION.VENDOR_READ);
     this.authorize(PERMISSION.PAYMENT_READ);
-    const vendor = isDeskContext(this.context()) ? await this.getRaw(id) : await this.own();
-    return this.repository.pendingPayout(vendor.id, since);
-  }
-
-  async myPayout(since?: Date): Promise<PayoutSummary> {
-    const vendor = await this.own();
+    const vendor = await this.getRaw(id);
     return this.repository.pendingPayout(vendor.id, since);
   }
 

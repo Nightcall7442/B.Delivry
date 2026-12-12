@@ -8,6 +8,10 @@ export const LIMITS = {
 
   CUSTOMER_MAX_ADDRESSES: 20,
   ORDER_MAX_ITEMS: 100,
+  /** Most of one good on a line, ordered or weighed: past this it is a typo, not a basket. */
+  LINE_MAX_QUANTITY: 10_000,
+  /** Stalls one courier trip may visit (a cross-bazaar group). */
+  GROUP_MAX_STALLS: 5,
   /** Below this a courier trip does not pay for itself (minor units). */
   ORDER_MIN_SUBTOTAL_MINOR: 5_000_00,
   /** Cancellation is free for the customer only this long after creation. */
@@ -25,6 +29,24 @@ export const LIMITS = {
 
   REVIEW_MAX_LENGTH: 2000,
   SUPPORT_MESSAGE_MAX_LENGTH: 4000,
+} as const;
+
+/**
+ * Lengths of the fields people type, shared by the API's schemas and the apps' forms: a value one
+ * accepts is one the other accepts.
+ */
+export const FIELD_LIMITS = {
+  /** A reason written down (a cancellation, a failed trip, a refund, a block): a word at least. */
+  REASON_MIN_LENGTH: 3,
+  REASON_MAX_LENGTH: 500,
+  /** A free-text note on an order or a status change. */
+  COMMENT_MAX_LENGTH: 500,
+  PASSWORD_MIN_LENGTH: 8,
+  PASSWORD_MAX_LENGTH: 128,
+  EMAIL_MAX_LENGTH: 200,
+  DEVICE_ID_MAX_LENGTH: 128,
+  PUSH_TOKEN_MIN_LENGTH: 10,
+  PUSH_TOKEN_MAX_LENGTH: 512,
 } as const;
 
 export const PAGINATION = {

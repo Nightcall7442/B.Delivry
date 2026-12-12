@@ -9,6 +9,7 @@ import {
   markReadSchema,
   notificationListQuerySchema,
   preferencesSchema,
+  pushTokenRemovalSchema,
   pushTokenSchema,
 } from '../schemas/index.js';
 
@@ -36,6 +37,11 @@ export function notificationsRoutes(controller: NotificationsController) {
       '/push-tokens',
       { preHandler: validate({ body: pushTokenSchema }) },
       controller.registerPushToken,
+    );
+    app.delete(
+      '/push-tokens',
+      { preHandler: validate({ body: pushTokenRemovalSchema }) },
+      controller.unregisterPushToken,
     );
   };
 }

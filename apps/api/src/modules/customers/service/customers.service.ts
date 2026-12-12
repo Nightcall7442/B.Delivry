@@ -3,6 +3,7 @@
  */
 import { PERMISSION } from '@bazar/constants';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
+import { isDeskContext } from '../../../common/base/desk.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -11,7 +12,7 @@ import {
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { customerMayShop } from '../../auth/guards/profile-access.js';
 import type { AuthService } from '../../auth/service/auth.service.js';
-import { assertMayManageAccount, isDeskContext } from '../../users/domain/account-rank.js';
+import { assertMayManageAccount } from '../../users/domain/account-rank.js';
 import type { CustomersRepository, CustomerWithUser } from '../repository/customers.repository.js';
 import type { CustomerListFilters, UpdateCustomerInput } from '../types/index.js';
 
@@ -31,18 +32,12 @@ export class CustomersService extends BaseService {
     this.auth = deps.auth;
   }
 
-  private ownId(): string {
-    const customerId = this.currentUser().customerId;
-    if (customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return customerId;
-  }
-
   /**
    * The caller's own profile, unless the desk has blocked it. The token already leaves a blocked
    * customer without a customerId; this makes the same call for the token issued before the block.
    */
   private async own(): Promise<CustomerWithUser> {
-    const customer = await this.getRaw(this.ownId());
+    const customer = await this.getRaw(this.callerCustomerId());
     if (!customerMayShop(customer)) throw new ForbiddenError('This account is blocked');
     return customer;
   }

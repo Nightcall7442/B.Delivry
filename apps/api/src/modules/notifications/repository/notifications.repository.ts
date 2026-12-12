@@ -5,6 +5,7 @@ import type { NotificationChannel, NotificationStatus } from '@bazar/constants';
 import { compact } from '@bazar/utils';
 import type { Notification, Prisma } from '@prisma/client';
 import { BaseRepository } from '../../../common/base/base.repository.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 import { ForbiddenError } from '../../../common/errors/domain.errors.js';
 import {
   normalizeCursor,
@@ -170,11 +171,7 @@ export class NotificationsRepository extends BaseRepository {
         },
       });
     } catch (error) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        (error as { code?: string }).code === 'P2002'
-      ) {
+      if (isUniqueViolation(error)) {
         return null;
       }
       throw error;
@@ -276,6 +273,11 @@ export class NotificationsRepository extends BaseRepository {
       create: { userId, token, platform, deviceId: deviceId ?? null },
       update: { userId, platform, deviceId: deviceId ?? null, invalidAt: null },
     });
+  }
+
+  /** The owner signed out on that device. By owner too: naming a token is no claim to it. */
+  async deletePushToken(userId: string, token: string): Promise<void> {
+    await this.prisma.pushToken.deleteMany({ where: { token, userId } });
   }
 
   /** Provider reported the token as dead; stop trying it. */

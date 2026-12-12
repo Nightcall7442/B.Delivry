@@ -10,18 +10,30 @@ export const storesApi = (http: Http) => ({
   get: (id: string) => http.request<StoreDto>('GET', `/stores/${id}`),
   update: (id: string, body: UpdateStoreDto) =>
     http.request<StoreDto>('PATCH', `/stores/${id}`, { body }),
-  /** Vendor's own stalls (the API scopes by the signed-in vendor). */
-  mine: () =>
-    http.paginated<StoreDto>('/stores', { pageSize: 50, mine: true }).then((p) => p.items),
-  /** Vendor/staff: "these arrived today", optionally told to the season's customers. */
-  /** Shop cabinet: the whole shelf from one spreadsheet (see products.service importCsv). */
+  /**
+   * The desk: every stall of the tenant, in review, closed or suspended ones included — page after
+   * page, since one page holds at most 100 and a bazaar has more stalls than that.
+   */
+  all: async (): Promise<StoreDto[]> => {
+    const stores: StoreDto[] = [];
+    for (let page = 1; ; page += 1) {
+      const { items, pagination } = await http.paginated<StoreDto>('/stores', {
+        page,
+        pageSize: 100,
+        anyStatus: true,
+      });
+      stores.push(...items);
+      if (!pagination.hasNext || items.length === 0) return stores;
+    }
+  },
+  /** The desk: the whole shelf from one spreadsheet (see products.service importCsv). */
   importProducts: (id: string, csv: string) =>
     http.request<{ created: number; updated: number; skipped: string[] }>(
       'POST',
       `/stores/${id}/products/import`,
       { body: { csv } },
     ),
-  /** Shop cabinet: delivered orders of the period as a CSV the accountant opens in Excel. */
+  /** The desk: delivered orders of the period as a CSV the accountant opens in Excel. */
   report: (id: string, query: { from?: string; to?: string } = {}) =>
     http.request<{ filename: string; csv: string }>('GET', `/stores/${id}/report`, { query }),
   markArrivals: (

@@ -9,6 +9,7 @@ import type {
   OrderQuoteDto,
   QuoteGroupOrderDto,
   QuoteOrderDto,
+  SubstitutionAskDto,
 } from '@bazar/types';
 
 import type { Http } from '../client.js';
@@ -39,7 +40,19 @@ export const ordersApi = (http: Http) => ({
     id: string,
     items: { orderItemId: string; actualQuantity: number; photoUrl?: string }[],
   ) => http.request<OrderDto>('POST', `/orders/${id}/actual-quantities`, { body: { items } }),
-  /** Operator controls: the vendor's "we have it" and the dispatcher's manual moves. */
+  /** Courier: the stall has no such line and the customer asked to be called — ask in the app. */
+  askSubstitution: (id: string, orderItemId: string) =>
+    http.request<SubstitutionAskDto>('POST', `/orders/${id}/items/${orderItemId}/substitution-ask`),
+  /** The customer (or the desk, on the phone) answers the courier's question. */
+  answerSubstitution: (
+    id: string,
+    askId: string,
+    answer: NonNullable<SubstitutionAskDto['answer']>,
+  ) =>
+    http.request<SubstitutionAskDto>('POST', `/orders/${id}/substitution-asks/${askId}/answer`, {
+      body: { answer },
+    }),
+  /** Operator controls: the desk confirming an order for the stall, and its manual moves. */
   confirm: (id: string) => http.request<OrderDto>('POST', `/orders/${id}/confirm`),
   changeStatus: (id: string, body: { status: OrderDto['status']; comment?: string }) =>
     http.request<OrderDto>('PATCH', `/orders/${id}/status`, { body }),

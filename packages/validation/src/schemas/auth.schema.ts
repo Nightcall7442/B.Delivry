@@ -1,9 +1,9 @@
 /**
  * Zod schemas: auth.
  */
-import { OTP_CODE_REGEX } from '@bazar/constants';
+import { FIELD_LIMITS, OTP_CODE_REGEX } from '@bazar/constants';
 import { z } from 'zod';
-import { localeSchema } from './common.schema.js';
+import { deviceIdSchema, localeSchema, passwordSchema } from './common.schema.js';
 import { phoneSchema } from './phone.schema.js';
 
 export const requestOtpSchema = z.object({
@@ -24,9 +24,9 @@ export type TelegramLoginCodeInput = z.infer<typeof telegramLoginCodeSchema>;
 export const verifyOtpSchema = z.object({
   phone: phoneSchema,
   code: z.string().trim().regex(OTP_CODE_REGEX, 'Invalid code'),
-  deviceId: z.string().trim().max(128).optional(),
+  deviceId: deviceIdSchema.optional(),
   deviceName: z.string().trim().max(128).optional(),
-  pushToken: z.string().trim().max(512).optional(),
+  pushToken: z.string().trim().max(FIELD_LIMITS.PUSH_TOKEN_MAX_LENGTH).optional(),
 });
 
 /**
@@ -36,8 +36,8 @@ export const verifyOtpSchema = z.object({
  */
 export const loginSchema = z.object({
   phone: phoneSchema,
-  password: z.string().min(8).max(128),
-  deviceId: z.string().trim().max(128).optional(),
+  password: passwordSchema,
+  deviceId: deviceIdSchema.optional(),
 });
 
 export const refreshSchema = z.object({
@@ -46,8 +46,8 @@ export const refreshSchema = z.object({
 
 export const changePasswordSchema = z
   .object({
-    currentPassword: z.string().min(8).max(128),
-    newPassword: z.string().min(8).max(128),
+    currentPassword: passwordSchema,
+    newPassword: passwordSchema,
   })
   .refine((v) => v.currentPassword !== v.newPassword, {
     message: 'New password must differ from the current one',

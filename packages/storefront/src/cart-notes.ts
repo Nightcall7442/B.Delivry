@@ -1,6 +1,6 @@
 /**
  * «Без кости»: a customer's wish for one line of the basket — «кусок, не фарш», «покрупнее» —
- * carried to the stall as the order item's comment (the vendor's gather slip and the courier's
+ * carried to the stall as the order item's comment (the desk's gather slip and the courier's
  * weighing sheet show it). Kept beside the quantities, not in them: the stored basket and a
  * shared basket link stay what they were.
  */

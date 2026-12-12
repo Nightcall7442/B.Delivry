@@ -3,33 +3,19 @@
  * create a Vendor row bound to ANOTHER user, with a legal name, phone and bank account of their
  * choosing. Applying is for oneself; only those who hold `vendor:write` register someone else.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ConflictError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { VendorsRepository } from '../../src/modules/vendors/repository/vendors.repository.js';
 import { VendorsService } from '../../src/modules/vendors/service/vendors.service.js';
 import type { CreateVendorInput } from '../../src/modules/vendors/types/index.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' });
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' });
 /** Already trading: their row exists under their own user id. */
-const asVendor = as(['VENDOR'], { vendorId: 'vendor-1' });
+const asVendor = contextAs(['VENDOR'], { vendorId: 'vendor-1' });
 
 const application = (userId: string): CreateVendorInput => ({
   userId,
@@ -52,7 +38,7 @@ function service(vendorsByUser: Record<string, object> = {}) {
         return { id: 'new-vendor', ...input };
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, created };
@@ -140,7 +126,7 @@ describe('«Стать продавцом»: the application and the desk’s an
         },
       },
       auth: { async logoutAll() {} },
-      logger: { error() {}, warn() {}, info() {}, debug() {} },
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     return { svc, statuses };

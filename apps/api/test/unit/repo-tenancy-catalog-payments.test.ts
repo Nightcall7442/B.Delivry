@@ -166,7 +166,7 @@ describe('ProductsRepository.update', () => {
       select: { price: true, currency: true },
     });
     expect(whereOf(calls[1])).toEqual({ id: 'p1', tenantId: TENANT });
-    expect(calls[1]?.args['data']).toEqual({ available: false });
+    expect(calls[1]?.args['data']).toEqual({ available: false, hiddenUntil: null });
   });
 
   it('writes nothing when the lookup finds no such product in the tenant', async () => {
@@ -194,6 +194,52 @@ describe('ProductsRepository.update', () => {
   });
 });
 
+describe('ProductsRepository: a courier report’s hide', () => {
+  const current = { price: 1_000, currency: 'UZS' };
+
+  it('a hand edit that switches the good clears the report, so its restore cannot undo the desk', async () => {
+    const { repo, calls } = products({ 'product.findFirstOrThrow': current });
+    await inTenant(() => repo.update('p1', { available: false }, 'user-1'));
+    expect(calls[1]?.args['data']).toEqual({ available: false, hiddenUntil: null });
+
+    const other = products({ 'product.findFirstOrThrow': current });
+    await inTenant(() => other.repo.update('p1', { stock: 5 }, 'user-1'));
+    // An edit that does not touch the switch leaves a running hide alone.
+    expect(other.calls[1]?.args['data']).toEqual({ stock: 5 });
+  });
+
+  it('restoreAllDue puts back this tenant’s due goods, checking the condition again in the write', async () => {
+    const due = [
+      { id: 'p1', storeId: 's1' },
+      { id: 'p2', storeId: 's1' },
+      { id: 'p3', storeId: 's2' },
+    ];
+    const { repo, calls } = products({
+      'product.findMany': due,
+      'product.updateMany': { count: 2 },
+    });
+    const now = new Date();
+    await expect(inTenant(() => repo.restoreAllDue(now))).resolves.toEqual({
+      count: 2,
+      storeIds: ['s1', 's2'],
+    });
+    const condition = { available: false, deletedAt: null, hiddenUntil: { lte: now } };
+    expect(opsOf(calls)).toEqual(['product.findMany', 'product.updateMany']);
+    expect(whereOf(calls[0])).toEqual({ ...condition, tenantId: TENANT });
+    expect(calls[1]?.args).toEqual({
+      where: { id: { in: ['p1', 'p2', 'p3'] }, ...condition, tenantId: TENANT },
+      data: { available: true, hiddenUntil: null },
+    });
+
+    const none = products({ 'product.findMany': [] });
+    await expect(inTenant(() => none.repo.restoreAllDue(now))).resolves.toEqual({
+      count: 0,
+      storeIds: [],
+    });
+    expect(opsOf(none.calls)).toEqual(['product.findMany']);
+  });
+});
+
 describe('ProductsRepository.setAvailability and softDelete', () => {
   it('setAvailability switches this tenant’s product only', async () => {
     const { repo, calls } = products();
@@ -203,7 +249,8 @@ describe('ProductsRepository.setAvailability and softDelete', () => {
     expect(opsOf(calls)).toEqual(['product.update']);
     expect(calls[0]?.args).toEqual({
       where: { id: 'p1', tenantId: TENANT },
-      data: { available: false },
+      // The desk's hand clears whatever a courier's report set.
+      data: { available: false, hiddenUntil: null },
     });
   });
 

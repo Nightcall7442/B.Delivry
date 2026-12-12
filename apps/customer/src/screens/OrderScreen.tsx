@@ -3,7 +3,12 @@
  * sheet. Everything here is the API's order and the tracking room — the same
  * layout for every status, only the words, the tiles and the buttons change.
  */
-import { ORDER_STATUS, isTerminalOrderStatus } from '@bazar/constants';
+import {
+  ORDER_STATUS,
+  PAYMENT_METHOD,
+  isTerminalOrderStatus,
+  type SubstitutionAnswer,
+} from '@bazar/constants';
 import { haversineMeters } from '@bazar/maps';
 import {
   ONLINE_PROVIDERS,
@@ -20,6 +25,7 @@ import {
   paymentMethodText,
   paymentStatusText,
   repeatQuantities,
+  shownBillLimit,
   slotLabel,
   slotTime,
   startOnlinePayment,
@@ -27,6 +33,7 @@ import {
   unitLabel,
   addressLabel,
 } from '@bazar/storefront';
+import { useAskClock } from '@bazar/storefront/react';
 import type { MessageKey } from '@bazar/i18n';
 import type { CourierPublicDto, LatLngDto, OrderDto } from '@bazar/types';
 import { useRouter } from 'expo-router';
@@ -69,6 +76,7 @@ import {
 } from '@bazar/mobile';
 import { scene, sceneFont } from '@/components/bazar';
 import { AfterDelivery } from '@/components/order/AfterDelivery';
+import { SubstitutionQuestions, SubstitutionSummary } from '@/components/order/SubstitutionAsks';
 import { Shell } from '@/components/ui/Shell';
 
 import { DEFAULT_POINT } from '@/features/address/store';
@@ -84,12 +92,25 @@ const KRAFT = color.field;
 const KRAFT_TINT = alpha(color.field, isDark ? 0.55 : 0.42);
 const pct = (value: number) => `${value}%` as const;
 
+/** A scale photo opens only as a web link: never another scheme handed to the OS. */
+const openPhoto = (url: string | null) => {
+  if (url !== null && /^https?:\/\//i.test(url)) void Linking.openURL(url).catch(() => undefined);
+};
+
 export function OrderScreen({ orderId }: { orderId: string }) {
   const router = useRouter();
   const { user, ready: authReady } = useAuth();
   const t = useT();
-  const { order, courier, courierInfo, etaMinutes, cancellable, ready, cancel } =
-    useLiveOrder(orderId);
+  const {
+    order,
+    courier,
+    courierInfo,
+    etaMinutes,
+    cancellable,
+    ready,
+    cancel,
+    answerSubstitution,
+  } = useLiveOrder(orderId);
 
   if (!order) {
     return (
@@ -132,6 +153,7 @@ export function OrderScreen({ orderId }: { orderId: string }) {
       eta={etaMinutes}
       cancellable={cancellable}
       onCancel={() => void cancel(t('order.cancelReason')).catch(() => undefined)}
+      onAnswer={answerSubstitution}
     />
   );
 }
@@ -143,6 +165,7 @@ function OrderSheet({
   eta,
   cancellable,
   onCancel,
+  onAnswer,
 }: {
   order: OrderDto;
   courier: LatLngDto | null;
@@ -150,6 +173,7 @@ function OrderSheet({
   eta: number | null;
   cancellable: boolean;
   onCancel: () => void;
+  onAnswer: (askId: string, answer: SubstitutionAnswer) => Promise<void>;
 }) {
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
@@ -159,6 +183,7 @@ function OrderSheet({
   const quantities = useCartQuantities();
   const { replace: replaceCart } = useCartActions();
   const status = order.status;
+  const askClock = useAskClock(order.substitutionAsks ?? [], order.status);
 
   // "Повторить": the same lines land on the cart and the customer is at checkout.
   const repeat = () => {
@@ -209,6 +234,7 @@ function OrderSheet({
     }
   };
   const weighed = order.items.some((item) => item.actualQuantity !== null);
+  const billLimit = shownBillLimit(order);
   const text = orderStatusText(locale)[status];
   const terminal = isTerminalOrderStatus(status);
   const story = [...order.statusHistory].sort((a, b) => a.at.localeCompare(b.at));
@@ -337,6 +363,9 @@ function OrderSheet({
       }
       footer={terminal ? <Button label={t('order.repeat')} onPress={repeat} /> : undefined}
     >
+      {/* The courier is at the stall and a line is missing: the answer cannot wait below. */}
+      <SubstitutionQuestions order={order} now={askClock} onAnswer={onAnswer} />
+
       {hasCourier && courierInfo ? (
         <Panel style={[s.courier, s.paper]}>
           <View style={s.avatar}>
@@ -371,6 +400,8 @@ function OrderSheet({
           <OrderChat orderId={order.id} me="CUSTOMER" onClose={() => setChat(false)} />
         </View>
       ) : null}
+
+      <SubstitutionSummary order={order} now={askClock} />
 
       {story.length > 0 ? (
         <Panel style={[s.paper, { marginTop: 12, padding: 14 }]}>
@@ -415,7 +446,7 @@ function OrderSheet({
                       {photos.map((item) => (
                         <Pressable
                           key={item.id}
-                          onPress={() => Linking.openURL(item.weighingPhotoUrl ?? '')}
+                          onPress={() => openPhoto(item.weighingPhotoUrl)}
                           style={s.storyPhoto}
                         >
                           <Photo uri={item.weighingPhotoUrl} style={StyleSheet.absoluteFill} />
@@ -441,7 +472,14 @@ function OrderSheet({
       {payDue === 'due' ? (
         <View style={s.payDue}>
           <Text role="body" style={{ fontWeight: '500' }}>
-            {t('order.payNow', { amount: t.money(order.totals.total.amount) })}
+            {t(
+              order.paymentMethod === PAYMENT_METHOD.BALANCE
+                ? 'order.payBalanceShort'
+                : 'order.payNow',
+              {
+                amount: t.money(order.totals.total.amount),
+              },
+            )}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
             {ONLINE_PROVIDERS.map((option) => (
@@ -604,6 +642,15 @@ function OrderSheet({
           }
           onPress={() => setDetails((v) => !v)}
         />
+        {billLimit !== null ? (
+          // The promise from checkout: weighed goods may come out heavier, the bill not past this.
+          // A trip over several stalls is one order per stall, each held to its own limit.
+          <Text role="caption" style={{ paddingHorizontal: 12 }}>
+            {t(order.groupId ? 'order.billLimitStall' : 'order.billLimit', {
+              amount: t.money(billLimit),
+            })}
+          </Text>
+        ) : null}
         {order.paymentMethod === 'INVOICE' ? (
           <Pressable
             onPress={() => Linking.openURL(`${WEB_URL}/${locale}/orders/${order.id}/invoice`)}
@@ -622,7 +669,7 @@ function OrderSheet({
           {order.items.map((item) => (
             <View key={item.id} style={s.item}>
               {item.weighingPhotoUrl ? (
-                <Pressable onPress={() => Linking.openURL(item.weighingPhotoUrl ?? '')}>
+                <Pressable onPress={() => openPhoto(item.weighingPhotoUrl)}>
                   <Photo uri={item.weighingPhotoUrl} style={s.thumb} />
                 </Pressable>
               ) : null}

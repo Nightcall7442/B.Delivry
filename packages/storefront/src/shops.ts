@@ -43,10 +43,6 @@ export function stallGoods<T extends { storeId: string }>(
   return products.filter((product) => stalls.has(product.storeId));
 }
 
-/** The stores of a bazaar row: everything that is not a shopfront. */
-export const isStall = (store: Pick<StoreDto, 'type' | 'ownerName'>): boolean =>
-  !isShopfront(store);
-
 /**
  * One entry per chain: the branch nearest the address (or the first one when
  * there is no address yet); single shops pass through. Order is kept.
@@ -88,7 +84,7 @@ export function closesToday(store: Pick<StoreDto, 'schedule'>, now = new Date())
   return `${h}:${String(m).padStart(2, '0')}`;
 }
 
-/** A shop swaps a missing item for the same thing; at a stall the seller calls first. */
+/** A shop swaps a missing item for the same thing; at a stall the customer is asked first. */
 export const defaultSubstitution = (
   store: Pick<StoreDto, 'type' | 'ownerName'>,
 ): SubstitutionPolicy =>

@@ -5,33 +5,19 @@
  * courier could still be written back ONLINE by a request that read the profile a moment earlier, and
  * `?onlineOnly=false` meant true.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { CouriersRepository } from '../../src/modules/couriers/repository/couriers.repository.js';
 import { couriersListQuerySchema } from '../../src/modules/couriers/schemas/index.js';
 import { CouriersService } from '../../src/modules/couriers/service/couriers.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], ids: Record<string, string> = {}, userId?: string) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: userId ?? `user-${roles.join('-')}`,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-      ...ids,
-    },
-  }) as never;
-
-const asAdmin = as(['ADMIN']);
-const asOperator = as(['OPERATOR']);
-const asCustomer = as(['CUSTOMER'], { customerId: 'cust-1' }, 'user-applicant');
-const asCourier = as(['COURIER'], { courierId: 'c1' }, 'user-courier');
-const asCourierWithoutProfile = as(['COURIER'], {}, 'user-courier-2');
+const asAdmin = contextAs(['ADMIN']);
+const asOperator = contextAs(['OPERATOR']);
+const asCustomer = contextAs(['CUSTOMER'], { customerId: 'cust-1' }, { userId: 'user-applicant' });
+const asCourier = contextAs(['COURIER'], { courierId: 'c1' }, { userId: 'user-courier' });
+const asCourierWithoutProfile = contextAs(['COURIER'], {}, { userId: 'user-courier-2' });
 
 function courierRow(extra: Record<string, unknown> = {}) {
   return {
@@ -120,7 +106,7 @@ function service(
         calls.logoutAll.push(userId);
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, calls };
@@ -422,7 +408,7 @@ describe('editing a courier', () => {
   });
 
   it('refuses another courier’s card, a token with no courier profile, customers and a read-only operator', async () => {
-    const otherCourier = as(['COURIER'], { courierId: 'c2' }, 'user-other');
+    const otherCourier = contextAs(['COURIER'], { courierId: 'c2' }, { userId: 'user-other' });
     for (const who of [otherCourier, asCourierWithoutProfile, asCustomer, asOperator]) {
       const { svc, calls } = service();
       await expect(

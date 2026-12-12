@@ -3,16 +3,37 @@
  */
 import {
   ACTIVE_ORDER_STATUSES,
+  BILL_CAPPED_PAYMENT_STATUSES,
+  ORDER_STATUS,
+  SETTLED_INVOICE_STATUSES,
+  SUBSTITUTION_ANSWER,
+  WEIGHING_STATUSES,
   type OrderStatus,
   type PaymentMethod,
   type SubstitutionPolicy,
 } from '@bazar/constants';
 import type { Order, Prisma } from '@prisma/client';
 import { BaseRepository, type PrismaTransaction } from '../../../common/base/base.repository.js';
-import { ConflictError, NotFoundError } from '../../../common/errors/index.js';
+import { ConflictError, ERROR_CODE, NotFoundError } from '../../../common/errors/index.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { boughtSoFar } from '../domain/order-weighing.js';
-import type { FrozenAddress, OrderListFilters, OrderTotals, PricedItem } from '../types/index.js';
+import { effectiveAnswer } from '../domain/substitution.js';
+import type {
+  ActualQuantity,
+  FrozenAddress,
+  OrderListFilters,
+  OrderTotals,
+  PricedItem,
+} from '../types/index.js';
+
+/** Not yet out of the stall: the bill may still move, up to the customer's limit. */
+const BILL_OPEN_STATUSES: readonly OrderStatus[] = [
+  ORDER_STATUS.PENDING,
+  ORDER_STATUS.CONFIRMED,
+  ORDER_STATUS.SEARCHING_COURIER,
+  ORDER_STATUS.COURIER_ASSIGNED,
+  ...WEIGHING_STATUSES,
+];
 
 /** What a caller almost always wants alongside the order itself. */
 const ORDER_INCLUDE = {
@@ -20,7 +41,6 @@ const ORDER_INCLUDE = {
   store: {
     select: {
       id: true,
-      vendorId: true,
       name: true,
       type: true,
       status: true,
@@ -35,6 +55,7 @@ const ORDER_INCLUDE = {
     },
   },
   statusHistory: { orderBy: { at: 'asc' } },
+  substitutionAsks: { orderBy: { createdAt: 'asc' } },
   delivery: { select: { id: true, status: true, courierId: true, etaAt: true } },
   customer: {
     select: { id: true, userId: true, user: { select: { firstName: true, phone: true } } },
@@ -55,6 +76,10 @@ export interface CreateOrderData {
   comment: string | null;
   vendorComment: string | null;
   substitutionPolicy: SubstitutionPolicy;
+  /** The customer's limit for the bill once weighed goods come out heavier. */
+  billLimit: number;
+  /** The choice the limit was made with, for a repeat of this order. */
+  overrunPercent: number;
   scheduledFor: Date | null;
   promisedAt: Date | null;
   addressId: string;
@@ -92,6 +117,8 @@ export class OrdersRepository extends BaseRepository {
         comment: data.comment,
         vendorComment: data.vendorComment,
         substitutionPolicy: data.substitutionPolicy,
+        billLimit: data.billLimit,
+        overrunPercent: data.overrunPercent,
         scheduledFor: data.scheduledFor,
         promisedAt: data.promisedAt,
         addressId: data.addressId,
@@ -179,19 +206,51 @@ export class OrdersRepository extends BaseRepository {
     return client.order.findUnique({ where: { id } });
   }
 
-  /** Open B2B credit: invoices not yet paid, cancelled orders excluded. */
+  /**
+   * Open B2B credit: invoices not yet paid (`isOpenInvoice`), cancelled orders excluded. One paid
+   * and then partly or wholly returned is settled, not debt. An order not yet out of the stall counts
+   * at its limit — the scale may still take it there — and one on its way at its bill. The same
+   * measure the new order is checked at, so credit is never spent twice over.
+   */
   async unpaidInvoiceTotal(customerId: string): Promise<number> {
-    const result = await this.prisma.order.aggregate({
+    // A customer's open invoices are a handful: read them, rather than sum two ways in SQL.
+    const open = await this.prisma.order.findMany({
       where: {
         ...this.tenantScope(),
         customerId,
         paymentMethod: 'INVOICE',
-        paymentStatus: { not: 'CAPTURED' },
+        paymentStatus: { notIn: [...SETTLED_INVOICE_STATUSES] },
         status: { notIn: ['CANCELLED', 'FAILED'] },
       },
-      _sum: { total: true },
+      select: { status: true, total: true, billLimit: true },
     });
-    return result._sum.total ?? 0;
+    return open.reduce(
+      (sum, order) =>
+        sum +
+        (BILL_OPEN_STATUSES.includes(order.status)
+          ? (order.billLimit ?? order.total)
+          : order.total),
+      0,
+    );
+  }
+
+  /**
+   * What the customer's wallet is already promised to: BALANCE orders not yet out of the stall,
+   * each at its limit — the wallet is charged at pickup for what the scale says, up to that. Once
+   * the goods have left the stall the promise is kept or broken: the charge is in the balance, or
+   * the order is paid another way.
+   */
+  async balanceCommitted(customerId: string): Promise<number> {
+    const open = await this.prisma.order.findMany({
+      where: {
+        ...this.tenantScope(),
+        customerId,
+        paymentMethod: 'BALANCE',
+        status: { in: [...BILL_OPEN_STATUSES] },
+      },
+      select: { total: true, billLimit: true },
+    });
+    return open.reduce((sum, order) => sum + (order.billLimit ?? order.total), 0);
   }
 
   /** Sibling orders of a cross-bazaar group. */
@@ -232,7 +291,6 @@ export class OrdersRepository extends BaseRepository {
       ...(filters.customerId !== undefined ? { customerId: filters.customerId } : {}),
       ...(filters.courierId !== undefined ? { courierId: filters.courierId } : {}),
       ...(filters.storeId !== undefined ? { storeId: filters.storeId } : {}),
-      ...(filters.vendorId !== undefined ? { store: { vendorId: filters.vendorId } } : {}),
       ...(filters.cityId !== undefined ? { addressCityId: filters.cityId } : {}),
       ...(filters.paymentMethod !== undefined ? { paymentMethod: filters.paymentMethod } : {}),
       ...(filters.paymentStatus !== undefined ? { paymentStatus: filters.paymentStatus } : {}),
@@ -280,16 +338,20 @@ export class OrdersRepository extends BaseRepository {
   }
 
   /**
-   * Reprices weighed items against what the courier actually bought, and
-   * rewrites the order totals in the same transaction.
-   *
-   * `guard` is the state the caller checked a moment ago, re-asserted in the write itself: an order
-   * that was cancelled, handed over or taken from this courier in between matches nothing, and the
-   * whole transaction rolls back instead of repricing a bill that is no longer the courier's to change.
+   * Writes a weighing. Every rule that depends on the order's state is checked here, on the row as
+   * this transaction sees it, not on what the service read before — two reports at once, or a
+   * customer answering mid-report, cannot slip past on a stale read:
+   *   the order is still this courier's, at the stall (else WEIGHING_CLOSED);
+   *   a line the customer took out (or the clock did) is not bought — reported as bought it is
+   *     refused (LINE_REMOVED), not reported it is written off by itself;
+   *   something is left to deliver — an empty bag is a failed order, not a repriced one;
+   *   once the money is held or taken, the bill only goes down (BILL_ONLY_DOWN);
+   *   the bill stays within the customer's limit (BILL_LIMIT);
+   *   nobody wrote in between: `updatedAt` must still be the one read (ORDER_CHANGED).
    */
   async applyActualQuantities(
     orderId: string,
-    actuals: { orderItemId: string; actualQuantity: number; photoUrl?: string | undefined }[],
+    actuals: readonly ActualQuantity[],
     tx: PrismaTransaction,
     guard: { courierId: string; statuses: readonly OrderStatus[] },
   ): Promise<{ previousTotal: number; total: number }> {
@@ -298,30 +360,74 @@ export class OrdersRepository extends BaseRepository {
       courierId: guard.courierId,
       status: { in: [...guard.statuses] },
     });
-    const order = await tx.order.findFirst({ where, include: { items: true } });
-    if (order === null) throw new ConflictError('The order is no longer being bought');
+    const order = await tx.order.findFirst({
+      where,
+      include: { items: true, substitutionAsks: true },
+    });
+    if (order === null)
+      throw new ConflictError('The order is no longer being bought', ERROR_CODE.WEIGHING_CLOSED);
 
+    const now = new Date();
+    const removed = new Set(
+      order.substitutionAsks
+        .filter((ask) => effectiveAnswer(ask, now) === SUBSTITUTION_ANSWER.REMOVE)
+        .map((ask) => ask.orderItemId),
+    );
     const lines = order.items.map((item) => {
       const actual = actuals.find((entry) => entry.orderItemId === item.id);
+      if (actual !== undefined && actual.actualQuantity > 0 && removed.has(item.id)) {
+        throw new ConflictError(
+          'The customer asked to leave this line out',
+          ERROR_CODE.LINE_REMOVED,
+        );
+      }
       // A line reported in an earlier call keeps what was reported then, not what was ordered.
-      const quantity = actual !== undefined ? actual.actualQuantity : boughtSoFar(item);
-      return { item, actual, lineTotal: Math.round(item.unitPrice * quantity) };
+      const quantity = removed.has(item.id) ? 0 : (actual?.actualQuantity ?? boughtSoFar(item));
+      // Written when reported, or when a removal has not reached the line yet.
+      const write = actual !== undefined || quantity !== boughtSoFar(item);
+      return { item, actual, quantity, write, lineTotal: Math.round(item.unitPrice * quantity) };
     });
+    if (lines.every((line) => line.quantity === 0)) {
+      throw new ConflictError(
+        'Nothing is left to deliver: fail the order instead',
+        ERROR_CODE.NOTHING_LEFT,
+      );
+    }
     const subtotal = lines.reduce((sum, line) => sum + line.lineTotal, 0);
     const total = Math.max(0, subtotal + order.deliveryFee + order.serviceFee - order.discount);
 
-    // First, so a lost race writes no line at all.
-    const moved = await tx.order.updateMany({ where, data: { subtotal, total } });
-    if (moved.count === 0) throw new ConflictError('The order is no longer being bought');
+    if (BILL_CAPPED_PAYMENT_STATUSES.includes(order.paymentStatus) && total > order.total) {
+      throw new ConflictError(
+        'The order is paid: its bill can only go down',
+        ERROR_CODE.BILL_ONLY_DOWN,
+      );
+    }
+    if (order.billLimit !== null && total > order.billLimit) {
+      throw new ConflictError(
+        `The bill would be ${total}, above the customer's limit of ${order.billLimit}: buy less`,
+        ERROR_CODE.BILL_LIMIT,
+      );
+    }
 
-    for (const { item, actual, lineTotal } of lines) {
-      if (actual === undefined) continue;
+    // First, so a lost race writes no line at all.
+    const moved = await tx.order.updateMany({
+      where: { ...where, updatedAt: order.updatedAt },
+      data: { subtotal, total },
+    });
+    if (moved.count === 0)
+      throw new ConflictError('The order changed meanwhile: weigh again', ERROR_CODE.ORDER_CHANGED);
+
+    for (const { item, actual, quantity, write, lineTotal } of lines) {
+      if (!write) continue;
+      // The photo's time is when it was first reported: sending the same photo again is not a new look.
+      const photoUrl = actual?.photoUrl;
+      const freshPhoto = photoUrl !== undefined && photoUrl !== item.weighingPhotoUrl;
       await tx.orderItem.update({
         where: { id: item.id },
         data: {
-          actualQuantity: actual.actualQuantity,
+          actualQuantity: quantity,
           actualTotal: lineTotal,
-          ...(actual.photoUrl !== undefined ? { weighingPhotoUrl: actual.photoUrl } : {}),
+          ...(freshPhoto ? { weighingPhotoUrl: photoUrl, weighedAt: now } : {}),
         },
       });
     }

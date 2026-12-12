@@ -26,7 +26,11 @@ export interface T {
   qty(value: number): string;
   /** A rating to one decimal in the language's mark: «4,8», «5,0». */
   rating(value: number): string;
-  /** "12 октября" / "12 oktabr": browsers lack Uzbek month names, so the catalogue carries them. */
+  /**
+   * "12 октября" / "12 oktabr" on the Tashkent calendar, like `when` and `time`: a phone set to
+   * another zone must not show a late-evening order as the next day. Browsers lack Uzbek month
+   * names, so the catalogue carries them.
+   */
   date(value: string | Date): string;
   /**
    * «понедельник, 5 октября» · «5 октября в 15:18» on the Tashkent clock. Built from the catalogue,
@@ -90,15 +94,11 @@ export function createT(locale: string): T {
     maximumFractionDigits: 1,
   });
   t.rating = (value) => rating.format(value);
-  t.date = (value) => {
-    const at = typeof value === 'string' ? new Date(value) : value;
-    const months = (own['months'] ?? RU['months'] ?? '').split(',');
-    return `${at.getDate()} ${months[at.getMonth()] ?? ''}`;
-  };
   const pad = (n: number) => String(n).padStart(2, '0');
   // Tashkent keeps UTC+5 all year: shift once and read the UTC fields, whatever zone runs this.
   const tashkent = (value: string | Date) =>
     new Date(new Date(value).getTime() + TASHKENT_OFFSET_MS);
+  t.date = (value) => t.when(value);
   t.time = (value) => {
     const at = tashkent(value);
     return `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}`;

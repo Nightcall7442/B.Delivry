@@ -1,6 +1,6 @@
 /**
- * Bazaar stories: every stall is a ring — green when the vendor posted this
- * morning's counter photo, grey otherwise. Tap → a full-screen story with the
+ * Bazaar stories: every stall is a ring — green when the stall's counter photo
+ * was posted this morning, grey otherwise. Tap → a full-screen story with the
  * photo, the person behind the counter and one way in. Auto-advances like
  * the format everyone already knows; nothing to learn.
  */

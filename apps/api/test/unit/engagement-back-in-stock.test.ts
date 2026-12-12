@@ -1,5 +1,5 @@
 /**
- * «Снова в наличии»: a good someone saved could not be bought — the seller switched it off, or its
+ * «Снова в наличии»: a good someone saved could not be bought — the desk switched it off, or its
  * counted stock ran out — and now it can. Whoever saved it hears so, once a day at most; an edit of
  * a good that was on the counter all along says nothing, and neither does switching one off, nor a
  * stall the public cannot open.
@@ -17,26 +17,39 @@ import type { EventName } from '../../src/events/event-types.js';
 import { registerFavoritesSaleHandlers } from '../../src/events/handlers/favorites-sale.handler.js';
 import { PRODUCT_EVENT } from '../../src/modules/products/domain/product.events.js';
 import { ProductsService } from '../../src/modules/products/service/products.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
+/** The desk keeps the shelf: switching a good back on and counting its stock are its edits. */
 const owner: RequestContext = {
   requestId: 'r1',
   tenantId: TENANT,
   locale: 'ru',
   user: {
-    id: 'user-vendor-1',
+    id: 'user-operator-1',
     tenantId: TENANT,
-    roles: [ROLE.VENDOR],
-    permissions: effectivePermissions([ROLE.VENDOR]),
+    roles: [ROLE.OPERATOR],
+    permissions: effectivePermissions([ROLE.OPERATOR]),
     sessionId: 's1',
     locale: 'ru',
-    vendorId: 'vendor-1',
   },
   ip: null,
   userAgent: null,
   startedAt: new Date(),
+};
+
+/** The stall's vendor runs nothing: the shelf is not theirs to switch on. */
+const vendor: RequestContext = {
+  ...owner,
+  user: {
+    id: 'user-vendor-1',
+    tenantId: TENANT,
+    roles: [ROLE.VENDOR],
+    permissions: effectivePermissions([ROLE.VENDOR]),
+    sessionId: 's2',
+    locale: 'ru',
+  },
 };
 
 interface Shelf {
@@ -83,7 +96,7 @@ function world(shelf: Shelf, options: { publicStall?: boolean } = {}) {
       },
     },
     cache: { async invalidateByTag() {} },
-    logger,
+    logger: silentLogger,
     events: {
       async publish(event: DomainEvent) {
         published.push(event);
@@ -91,12 +104,13 @@ function world(shelf: Shelf, options: { publicStall?: boolean } = {}) {
     },
   } as never);
   const run = <T>(fn: () => Promise<T>) => runWithContext(owner, fn);
+  const asVendor = <T>(fn: () => Promise<T>) => runWithContext(vendor, fn);
   const back = () => published.filter((e) => e.name === PRODUCT_EVENT.BACK_IN_STOCK);
-  return { service, run, back };
+  return { service, run, asVendor, back };
 }
 
 describe('a good back on the counter', () => {
-  it('is news when the seller switches it back on', async () => {
+  it('is news when the desk switches it back on', async () => {
     const { service, run, back } = world({ available: false, stock: null });
     await run(() => service.setAvailability('p1', true));
     expect(back()).toEqual([
@@ -117,6 +131,14 @@ describe('a good back on the counter', () => {
     const { service, run, back } = world({ available: true, stock: '0.000' });
     await run(() => service.update('p1', { stock: 12 } as never));
     expect(back()).toHaveLength(1);
+  });
+
+  it('is not the vendor’s to make: the shelf is kept by the desk', async () => {
+    const { service, asVendor, back } = world({ available: false, stock: null });
+    await expect(asVendor(() => service.setAvailability('p1', true))).rejects.toMatchObject({
+      name: 'ForbiddenError',
+    });
+    expect(back()).toEqual([]);
   });
 
   it('is no news from a stall the public cannot see: the link would be a 404', async () => {

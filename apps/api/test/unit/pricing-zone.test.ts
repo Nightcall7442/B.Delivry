@@ -13,6 +13,7 @@ import {
   PricingService,
   type QuoteRequest,
 } from '../../src/modules/pricing/service/pricing.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TASHKENT = 'city-tashkent';
 const URGENCH = 'city-urgench';
@@ -33,7 +34,7 @@ function pricing() {
     repository: {} as PricingRepository,
     geo,
     maps: {} as never,
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as unknown as ConstructorParameters<typeof PricingService>[0]);
 }

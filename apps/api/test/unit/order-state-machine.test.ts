@@ -68,14 +68,19 @@ describe('order transitions', () => {
 });
 
 describe('who may make the move', () => {
-  it('lets a customer cancel only before pickup', () => {
-    expect(canActorTransition('customer', ORDER_STATUS.CONFIRMED, ORDER_STATUS.CANCELLED)).toBe(
-      true,
-    );
-    // After PICKED_UP the goods are bought and carried: support handles it.
-    expect(canActorTransition('customer', ORDER_STATUS.PICKED_UP, ORDER_STATUS.CANCELLED)).toBe(
-      false,
-    );
+  it('lets a customer cancel only until the courier reaches the stall', () => {
+    for (const from of [ORDER_STATUS.CONFIRMED, ORDER_STATUS.COURIER_ASSIGNED]) {
+      expect(canActorTransition('customer', from, ORDER_STATUS.CANCELLED)).toBe(true);
+    }
+    // At the stall the courier is buying with the customer's money; after PICKED_UP the goods are
+    // carried. Either way support and the desk handle it.
+    for (const from of [
+      ORDER_STATUS.COURIER_ARRIVED_PICKUP,
+      ORDER_STATUS.PICKING_UP,
+      ORDER_STATUS.PICKED_UP,
+    ]) {
+      expect(canActorTransition('customer', from, ORDER_STATUS.CANCELLED)).toBe(false);
+    }
   });
 
   it('does not let a customer mark their own order delivered', () => {

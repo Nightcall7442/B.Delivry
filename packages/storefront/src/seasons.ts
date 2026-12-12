@@ -2,7 +2,7 @@
  * What the bazaar is about right now: Tashkent's counters change with the
  * month, and the home hero says so — melons in August, pomegranates in
  * October, the first greens in March. One table, month → season.
- * ponytail: months only; a real feed would come from what vendors mark as
+ * ponytail: months only; a real feed would come from what the desk marks as
  * arrived today.
  */
 import type { Translated } from '@bazar/types';

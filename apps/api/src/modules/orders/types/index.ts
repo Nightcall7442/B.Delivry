@@ -3,6 +3,7 @@
  */
 import type {
   OrderStatus,
+  OverrunPercent,
   PaymentMethod,
   PaymentStatus,
   ProductUnit,
@@ -23,6 +24,8 @@ export interface CreateOrderInput {
   comment?: string | undefined;
   vendorComment?: string | undefined;
   substitutionPolicy?: SubstitutionPolicy | undefined;
+  /** How much heavier weighed goods may come out, in percent of them; the default when omitted. */
+  overrunPercent?: OverrunPercent | undefined;
   couponCode?: string | undefined;
   scheduledFor?: Date | undefined;
   recipientName?: string | undefined;
@@ -58,14 +61,10 @@ export interface OrderTotals {
 }
 
 export interface OrderListFilters {
-  /** The caller's own stalls' orders, whatever else the account is (see OrderListQuery.as). */
-  as?: 'store' | undefined;
   status?: OrderStatus | OrderStatus[] | undefined;
   customerId?: string | undefined;
   courierId?: string | undefined;
   storeId?: string | undefined;
-  /** Every store of one vendor — what the vendor panel lists. */
-  vendorId?: string | undefined;
   cityId?: string | undefined;
   from?: Date | undefined;
   to?: Date | undefined;

@@ -11,6 +11,7 @@ import {
   PAYME_ERROR,
   PaymeMerchantApi,
 } from '../../src/modules/payments/service/payme-merchant.js';
+import { silentLogger } from '../support/index.js';
 
 // ---------------------------------------------------------------- fakes
 
@@ -134,8 +135,7 @@ function fakes(order: { id: string; total: number; status: string; paymentStatus
     },
   };
 
-  const logger = { error() {}, warn() {}, info() {}, debug() {} };
-  return { repository, orders, paymentsService, logger, payments, events };
+  return { repository, orders, paymentsService, logger: silentLogger, payments, events };
 }
 
 const ORDER = () => ({

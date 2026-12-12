@@ -56,7 +56,7 @@ export interface GatewayDeps extends RoomGuards {
 /** Sockets that stop answering pings are dropped rather than leaked. */
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const HEARTBEAT_TIMEOUT_MS = 90_000;
-/** How often a held order/store/city room is checked against ownership again. */
+/** How often a held order or city room is checked against ownership again. */
 const ROOM_RECHECK_MS = 5 * 60_000;
 /** Revalidations in flight at once (each is a Redis lookup). */
 const REVALIDATE_CONCURRENCY = 50;

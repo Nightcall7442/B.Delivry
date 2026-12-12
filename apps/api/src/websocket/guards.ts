@@ -18,10 +18,8 @@ export interface RoomGuardDeps {
  */
 export function createRoomGuards({ prisma, orders }: RoomGuardDeps): RoomGuards {
   return {
-    // The orders service enforces tenant and party (customer, courier, stall, desk). The stall is
-    // left out on purpose: the order room carries the courier's dot to the door and the chat, and
-    // the stall sees neither (it hears its own orders in the store room). A lookup that FAILS, as
-    // opposed to refusing, is thrown: the caller denies a join but must not drop a held room
+    // The orders service enforces tenant and party (customer, courier, desk). A lookup that FAILS,
+    // as opposed to refusing, is thrown: the caller denies a join but must not drop a held room
     // because the database blinked.
     ownsOrder: async (orderId, user) => {
       try {
@@ -35,24 +33,6 @@ export function createRoomGuards({ prisma, orders }: RoomGuardDeps): RoomGuards 
         if (error instanceof ForbiddenError || error instanceof NotFoundError) return false;
         throw error;
       }
-    },
-
-    // A vendor listens to the rooms of their own stalls only.
-    ownsStore: async (storeId, user) => {
-      if (user.vendorId === undefined) return false;
-      const store = await prisma.store.findFirst({
-        where: { id: storeId, tenantId: user.tenantId, vendorId: user.vendorId },
-        select: { id: true },
-      });
-      return store !== null;
-    },
-
-    storeInTenant: async (storeId, user) => {
-      const store = await prisma.store.findFirst({
-        where: { id: storeId, tenantId: user.tenantId },
-        select: { id: true },
-      });
-      return store !== null;
     },
 
     // Cities are shared reference data (GeoPlace has no tenant), so "the tenant's city" can only

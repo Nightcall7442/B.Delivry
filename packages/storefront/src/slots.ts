@@ -65,7 +65,7 @@ export function isOpenAt(store: Scheduled, at: Date = new Date()): boolean {
   return minute >= today.opensAt && minute < today.closesAt;
 }
 
-/** Noon of a Tashkent calendar day: the same date on any phone from UTC−11 to UTC+11 (for `t.date`). */
+/** Noon UTC of a Tashkent calendar day: 17:00 of that very day on the Tashkent clock `t.date` reads. */
 const noonOf = (day: ReturnType<typeof tashkent>, days = 0) =>
   new Date(Date.UTC(day.year, day.month, day.date + days, 12));
 

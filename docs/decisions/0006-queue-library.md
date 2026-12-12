@@ -19,9 +19,9 @@ Candidates: BullMQ (Redis-backed) and pg-boss (Postgres-backed).
 Nothing outside that file imports BullMQ. Job handlers receive a typed payload
 and return; the queue that delivered it is not their concern.
 
-Two implementations exist besides the real one: `InlineQueue` runs handlers
-synchronously for tests, and a no-op queue lets the API boot with no Redis at
-all.
+Without Redis the container runs an in-process queue instead (`MemoryQueue` in
+`app/container.ts`): delayed jobs on timers, repeatable ones on a cron ticker in
+Tashkent time, so a Redis-less dev run still sees deadlines and sweeps fire.
 
 ## Consequences
 

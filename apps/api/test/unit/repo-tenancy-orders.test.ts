@@ -287,28 +287,63 @@ describe('OrdersRepository.setEta and setPaymentStatus', () => {
 });
 
 describe('OrdersRepository.unpaidInvoiceTotal', () => {
-  it('adds up this tenant’s customer’s open invoices: unpaid, not cancelled or failed', async () => {
-    const { repo, calls } = orders({ 'order.aggregate': { _sum: { total: 125_000 } } });
+  it('adds up this tenant’s customer’s open invoices: at the limit while at the stall, else the bill', async () => {
+    const { repo, calls } = orders({
+      'order.findMany': [
+        // Still at the stall: the scale may take it to its limit.
+        { status: 'PICKING_UP', total: 30_000, billLimit: 40_000 },
+        // Placed before limits existed: its bill.
+        { status: 'CONFIRMED', total: 25_000, billLimit: null },
+        // On its way: the bill is what it is.
+        { status: 'DELIVERED', total: 100_000, billLimit: 120_000 },
+      ],
+    });
 
-    await expect(inTenant(() => repo.unpaidInvoiceTotal('cust-1'))).resolves.toBe(125_000);
+    await expect(inTenant(() => repo.unpaidInvoiceTotal('cust-1'))).resolves.toBe(165_000);
 
-    expect(opsOf(calls)).toEqual(['order.aggregate']);
-    expect(calls[0]?.args).toEqual({
+    expect(opsOf(calls)).toEqual(['order.findMany']);
+    expect(calls[0]?.args).toMatchObject({
       where: {
         tenantId: TENANT,
         customerId: 'cust-1',
         paymentMethod: 'INVOICE',
-        paymentStatus: { not: 'CAPTURED' },
+        // Paid and partly or wholly returned since is settled, not debt.
+        paymentStatus: { notIn: ['CAPTURED', 'PARTIALLY_REFUNDED', 'REFUNDED'] },
         status: { notIn: ['CANCELLED', 'FAILED'] },
       },
-      _sum: { total: true },
     });
   });
 
   it('owes nothing when there is nothing open', async () => {
-    const { repo } = orders({ 'order.aggregate': { _sum: { total: null } } });
+    const { repo } = orders({ 'order.findMany': [] });
 
     await expect(inTenant(() => repo.unpaidInvoiceTotal('cust-1'))).resolves.toBe(0);
+  });
+});
+
+describe('OrdersRepository.balanceCommitted', () => {
+  it('adds up this tenant’s customer’s BALANCE orders still at their stalls, each at its limit', async () => {
+    const { repo, calls } = orders({
+      'order.findMany': [
+        { total: 30_000, billLimit: 36_000 },
+        // Nothing weighed: its total is all it can come to.
+        { total: 12_000, billLimit: null },
+      ],
+    });
+
+    await expect(inTenant(() => repo.balanceCommitted('cust-1'))).resolves.toBe(48_000);
+
+    expect(opsOf(calls)).toEqual(['order.findMany']);
+    const where = calls[0]?.args['where'] as { status: { in: string[] } };
+    expect(where).toMatchObject({
+      tenantId: TENANT,
+      customerId: 'cust-1',
+      paymentMethod: 'BALANCE',
+    });
+    // Out of the stall, the wallet was charged (or the order is paid another way): no promise left.
+    expect(where.status.in).toContain('PICKING_UP');
+    expect(where.status.in).not.toContain('PICKED_UP');
+    expect(where.status.in).not.toContain('CANCELLED');
   });
 });
 
@@ -328,9 +363,15 @@ tenantFromTheRequest<OrdersRepository>('OrdersRepository', orders, [
   },
   {
     name: 'unpaidInvoiceTotal',
-    op: 'order.aggregate',
-    answers: { 'order.aggregate': { _sum: { total: null } } },
+    op: 'order.findMany',
+    answers: { 'order.findMany': [] },
     run: (repo) => repo.unpaidInvoiceTotal('cust-1'),
+  },
+  {
+    name: 'balanceCommitted',
+    op: 'order.findMany',
+    answers: { 'order.findMany': [] },
+    run: (repo) => repo.balanceCommitted('cust-1'),
   },
 ]);
 
@@ -340,6 +381,29 @@ function deliveries(answers: Record<string, unknown> = {}) {
   const { prisma, calls } = recordingPrisma(answers);
   return { repo: new DeliveryRepository(prisma as never), calls };
 }
+
+describe('DeliveryRepository: a trip names its stall', () => {
+  it('reads the order’s stall with the trip, one or the courier’s whole active list', async () => {
+    const { repo, calls } = deliveries({ 'delivery.findFirst': null, 'delivery.findMany': [] });
+    await inTenant(() => repo.findById('d1'));
+    await inTenant(() => repo.activeForCourier('c1'));
+    // The money fields say what the courier collects at the door (`dueAtDoor`).
+    const include = {
+      order: {
+        select: {
+          number: true,
+          storeId: true,
+          store: { select: { name: true } },
+          paymentMethod: true,
+          paymentStatus: true,
+          total: true,
+          currency: true,
+        },
+      },
+    };
+    expect(calls.map((call) => call.args['include'])).toEqual([include, include]);
+  });
+});
 
 describe('DeliveryRepository.setEta and setHandoverCode', () => {
   it('set the estimate on this tenant’s delivery only', async () => {

@@ -20,6 +20,7 @@ import { AdminService } from '../../src/modules/admin/service/admin.service.js';
 import { auditRoutes } from '../../src/modules/audit/routes/audit.routes.js';
 import { AuditRepository } from '../../src/modules/audit/repository/audit.repository.js';
 import { AuditService } from '../../src/modules/audit/service/audit.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
 
@@ -50,8 +51,6 @@ const admin = user('admin', [ROLE.ADMIN]);
 const superAdmin = user('super', [ROLE.SUPER_ADMIN]);
 const WITHOUT_AUDIT = [customer, courier, vendor, operator];
 const WITHOUT_SETTINGS = [customer, courier, vendor, operator];
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 // ---------------------------------------------------------------- the routes
 
@@ -196,7 +195,7 @@ describe('the admin service', () => {
     const svc = new AdminService({
       repository,
       cache,
-      logger,
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     return { svc, calls };
@@ -282,7 +281,7 @@ describe('the audit service', () => {
       },
     };
     const svc = new AuditService(
-      { logger, events: { async publish() {} } } as never,
+      { logger: silentLogger, events: { async publish() {} } } as never,
       repository as never,
     );
     return { svc, written, listed };
@@ -361,7 +360,7 @@ describe('the audit service', () => {
 
   it('never fails the thing it records', async () => {
     const svc = new AuditService(
-      { logger, events: { async publish() {} } } as never,
+      { logger: silentLogger, events: { async publish() {} } } as never,
       {
         async create() {
           throw new Error('insert timed out');

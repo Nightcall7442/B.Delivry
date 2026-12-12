@@ -9,6 +9,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { DeliveryRepository } from '../../src/modules/delivery/repository/delivery.repository.js';
 import { DeliveryService } from '../../src/modules/delivery/service/delivery.service.js';
+import { silentLogger } from '../support/index.js';
 
 const asUser = (user: Record<string, unknown> | null) =>
   ({ ...systemContext('t1', 'r1', 'ru'), system: undefined, user }) as never;
@@ -50,7 +51,7 @@ function service(rows: { expiresAt: Date; delivery: typeof delivery }[]) {
     },
     pricing: {},
     lock: {},
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, asked, read };
@@ -77,8 +78,13 @@ describe('pendingOffers', () => {
         itemCount: 3,
         weightGrams: 2500,
         expiresAt: expiresAt.toISOString(),
+        msLeft: expect.any(Number),
       },
     ]);
+    // The time left, as the server counts it: the phone's own clock may be off by minutes.
+    const msLeft = offers[0]!.msLeft;
+    expect(msLeft).toBeGreaterThan(24_000);
+    expect(msLeft).toBeLessThanOrEqual(25_000);
   });
 
   it('is empty when nothing is on offer', async () => {

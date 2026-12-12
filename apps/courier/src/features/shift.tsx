@@ -8,7 +8,7 @@
  */
 import { isApiError } from '@bazar/api-client';
 import { api, useAuth } from '@bazar/mobile';
-import { mergeOffers } from '@bazar/storefront';
+import { mergeOffers, receiveOffer, receiveOffers } from '@bazar/storefront';
 import {
   WS_EVENT,
   type CourierDto,
@@ -28,6 +28,8 @@ import {
 } from 'react';
 import type { ReactNode } from 'react';
 import { AppState, Platform } from 'react-native';
+
+import { tripFailure } from './trip-failures';
 
 export type Fix = LatLngDto & { heading?: number };
 
@@ -130,8 +132,10 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
     if (!courier) return;
     const realtime = api().realtime;
     void realtime.connect();
+    // Each card's deadline goes onto this phone's clock the moment it arrives (`receiveOffer`).
     const offOffer = realtime.on(WS_EVENT.DELIVERY_OFFER, (offer) => {
-      setOffers((current) => mergeOffers(current, [offer], dismissed.current));
+      const received = receiveOffer(offer);
+      setOffers((current) => mergeOffers(current, [received], dismissed.current));
     });
     const offExpired = realtime.on(WS_EVENT.DELIVERY_OFFER_EXPIRED, ({ deliveryId }) => {
       setOffers((current) => current.filter((o) => o.deliveryId !== deliveryId));
@@ -158,7 +162,8 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
       api()
         .delivery.offers()
         .then((open) => {
-          if (alive) setOffers((current) => mergeOffers(current, open, dismissed.current));
+          const received = receiveOffers(open);
+          if (alive) setOffers((current) => mergeOffers(current, received, dismissed.current));
         })
         .catch(() => undefined);
     void poll();
@@ -199,14 +204,9 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
       try {
         await action();
       } catch (cause) {
-        if (isApiError(cause) && cause.status === 409) {
-          // The order moved under the courier (cancelled by the customer or the stall, closed by the
-          // desk): the card is dead. Read the trip again so it clears instead of staying on screen.
-          setError('Заказ уже изменился — обновили смену');
-          reload().catch(() => undefined);
-        } else {
-          setError(cause instanceof Error ? cause.message : 'Что-то пошло не так');
-        }
+        const failure = tripFailure(cause);
+        setError(failure.message);
+        if (failure.reload) reload().catch(() => undefined);
       } finally {
         setBusy(false);
       }

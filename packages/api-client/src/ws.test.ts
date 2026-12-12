@@ -112,6 +112,58 @@ describe('RealtimeClient watchdog', () => {
     realtime.close();
   });
 
+  it('tells a screen when the socket comes back, not on the first open nor after a close', async () => {
+    const realtime = client();
+    const heard = vi.fn();
+    const off = realtime.onReconnect(heard);
+    void realtime.connect();
+    await settle();
+    FakeSocket.instances[0]!.open();
+    expect(heard).not.toHaveBeenCalled();
+
+    FakeSocket.instances[0]!.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    FakeSocket.instances[1]!.open();
+    expect(heard).toHaveBeenCalledTimes(1);
+
+    // Signed out and in again: a fresh start, nothing was missed on purpose.
+    realtime.close();
+    void realtime.connect();
+    await settle();
+    FakeSocket.instances.at(-1)!.open();
+    expect(heard).toHaveBeenCalledTimes(1);
+    off();
+    realtime.close();
+  });
+
+  it('tells a screen of every open, the first included, once its rooms are joined', async () => {
+    const realtime = client();
+    realtime.join('order:o1');
+    const joinedFirst = vi.fn(() => {
+      expect(FakeSocket.instances.at(-1)!.sent).toContain(
+        JSON.stringify({ action: 'join', room: 'order:o1' }),
+      );
+    });
+    const off = realtime.onOpen(joinedFirst);
+    void realtime.connect();
+    await settle();
+    FakeSocket.instances[0]!.open();
+    expect(joinedFirst).toHaveBeenCalledTimes(1);
+
+    FakeSocket.instances[0]!.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    FakeSocket.instances[1]!.open();
+    expect(joinedFirst).toHaveBeenCalledTimes(2);
+
+    off();
+    realtime.close();
+    void realtime.connect();
+    await settle();
+    FakeSocket.instances.at(-1)!.open();
+    expect(joinedFirst).toHaveBeenCalledTimes(2);
+    realtime.close();
+  });
+
   it('gives a quiet socket two unanswered pings before it drops it, and any event counts as an answer', async () => {
     const realtime = client();
     void realtime.connect();

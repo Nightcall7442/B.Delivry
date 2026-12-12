@@ -99,7 +99,8 @@ export type UpdateStoreDto = Partial<Omit<CreateStoreDto, 'vendorId'>> & {
 };
 
 export interface StoreListQuery {
-  mine?: boolean;
+  /** The desk: every stall, whatever its status. Staff only. */
+  anyStatus?: boolean;
   cityId?: Id;
   type?: StoreType;
   categoryId?: Id;

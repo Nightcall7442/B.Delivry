@@ -2,16 +2,18 @@
  * The whole order, on a real database.
  *
  * A customer signs up by signing in with the code the SMS carried, saves an address, checks the
- * price and orders from a stall for cash, with a wish on one line. The stall sees it and confirms.
+ * price and orders from a stall for cash, with a wish on one line. The desk sees it on its board and
+ * confirms it for the stall (the stall's own vendor cannot: they do not work in the system).
  * The courier search finds the courier on shift, who takes the trip, weighs the meat at the counter
  * (a little under what was ordered, so the bill goes down), carries it and hands it over. Then the
  * money is where it should be: the cash payment captured, the cashback on the customer's balance,
  * the courier's fee earned and the cash they hold owed, the stall's payout on hold for the
  * complaint window and free once it has passed.
  *
- * Then the roads off that path: the customer changes their mind, the stall cannot gather the
- * order, a line is not at the stall, the goods are gone altogether, a basket below the minimum,
- * a stranger asking for someone else's order.
+ * Then the roads off that path: the customer changes their mind, the desk declines an order the
+ * stall cannot gather, a line is not at the stall, the goods are gone altogether, a basket below the minimum,
+ * a stranger asking for someone else's order, a bill that would grow past what the customer agreed to,
+ * and a missing line the customer settles from their phone.
  *
  * Every actor goes through @bazar/api-client, as the apps do; see ./harness.ts.
  */
@@ -50,6 +52,7 @@ describe.skipIf('skip' in db)(
     let api: Api;
     let world: World;
     let customer: Client;
+    let desk: Client;
     let vendor: Client;
     let courier: Client;
     let addressId: string;
@@ -58,8 +61,9 @@ describe.skipIf('skip' in db)(
       if ('skip' in db) return;
       api = await startApi(db.url);
       world = await seedWorld(api.prisma);
-      [customer, vendor, courier] = await Promise.all([
+      [customer, desk, vendor, courier] = await Promise.all([
         signIn(api, world.slug, world.customerPhone),
+        signIn(api, world.slug, world.operatorPhone),
         signIn(api, world.slug, world.vendorPhone),
         signIn(api, world.slug, world.courierPhone),
       ]);
@@ -88,11 +92,11 @@ describe.skipIf('skip' in db)(
       });
 
     /**
-     * The stall confirms; the courier, standing at the bazaar (the app sends the position as the
+     * The desk confirms for the stall; the courier, standing at the bazaar (the app sends the position as the
      * shift goes on), gets the offer, takes it and walks up to the counter.
      */
     async function atTheCounter(placed: OrderDto): Promise<DeliveryDto> {
-      await vendor.orders.confirm(placed.id);
+      await desk.orders.confirm(placed.id);
       await courier.http.request('POST', '/tracking/location', { body: world.place.stall });
       const offer = await waitFor('an offer to the courier', async () =>
         (await courier.delivery.offers()).find((row) => row.orderId === placed.id),
@@ -134,9 +138,12 @@ describe.skipIf('skip' in db)(
       expect(placed.totals.total.amount).toBe(quote.totals.total.amount);
       expect(lineOf(placed, world.meat.id).comment).toBe('без кости');
 
-      // ------------------------------------------------------------------ the stall sees it
-      const pile = await vendor.orders.list({ as: 'store', activeOnly: true });
-      expect(pile.items.map((row) => row.id)).toContain(placed.id);
+      // ------------------------------------------------------------------ the desk sees it
+      const board = await desk.orders.list({ activeOnly: true });
+      expect(board.items.map((row) => row.id)).toContain(placed.id);
+      // The stall's vendor does not run it: no order of theirs to see, none to confirm.
+      expect((await refusal(vendor.orders.list({ activeOnly: true }))).status).toBe(403);
+      expect((await refusal(vendor.orders.confirm(placed.id))).status).toBe(403);
 
       // ------------------------------------------------------------------ a courier takes it
       const trip = await atTheCounter(placed);
@@ -145,10 +152,38 @@ describe.skipIf('skip' in db)(
         ORDER_STATUS.COURIER_ARRIVED_PICKUP,
       );
 
-      // At the counter: the meat weighs 1,4 kg, not 1,5 — the bill follows the scale.
+      // ------------------------------------------------------------------ «Покажите товар»
+      // A customer wants to see the meat; the courier buying at that counter sees the ask too.
+      const ask = await customer.looks.ask(world.meat.id);
+      expect(ask.status).toBe('WAITING');
+      expect((await courier.looks.atStall()).map((row) => row.id)).toContain(ask.id);
+
+      // At the counter: the meat weighs 1,4 kg, not 1,5 — the bill follows the scale, and the
+      // scale photo is the answer to the ask: no operator had to chase the stall for it.
+      // A file the upload route wrote: a link from anywhere else is refused (see the bill test).
+      const scalePhoto = new URL(
+        '/storage/weighing/meat-scale.jpg',
+        api.container.config.app.baseUrl,
+      ).toString();
       await courier.orders.actualQuantities(placed.id, [
-        { orderItemId: lineOf(placed, world.meat.id).id, actualQuantity: 1.4 },
+        {
+          orderItemId: lineOf(placed, world.meat.id).id,
+          actualQuantity: 1.4,
+          photoUrl: scalePhoto,
+        },
       ]);
+      await waitFor('the scale photo to answer the ask', async () => {
+        const mine = await customer.looks.mine(world.meat.id);
+        return mine.find((row) => row.id === ask.id && row.status === 'ANSWERED');
+      }).then((answered) =>
+        expect(answered).toMatchObject({ photoUrl: scalePhoto, source: 'scale' }),
+      );
+      // Asking again minutes later is answered on the spot from the same scale.
+      expect(await customer.looks.ask(world.meat.id)).toMatchObject({
+        status: 'ANSWERED',
+        source: 'scale',
+        photoUrl: scalePhoto,
+      });
       const weighed = await customer.orders.get(placed.id);
       expect(weighed.totals.subtotal.amount).toBe(52_000_00);
       expect(weighed.totals.total.amount).toBeLessThan(placed.totals.total.amount);
@@ -191,9 +226,10 @@ describe.skipIf('skip' in db)(
         return balance.amount === handed.payout.amount - total;
       });
 
-      // The stall: everything it is owed is on hold while the customer may still complain.
+      // The stall: everything it is owed is on hold while the customer may still complain. The desk
+      // reads it and pays it out.
       const commission = Math.round((52_000_00 * world.tariff.commissionPercent) / 100);
-      const held = await vendor.vendors.payout();
+      const held = await desk.vendors.payout(world.vendorId);
       expect(held.pending).toBe(52_000_00 - commission);
       expect(held.onHold).toBe(held.pending);
       expect(held.available).toBe(0);
@@ -205,7 +241,7 @@ describe.skipIf('skip' in db)(
         where: { id: placed.id },
         data: { deliveredAt: new Date(Date.now() - 3 * 24 * 3_600_000) },
       });
-      const free = await vendor.vendors.payout();
+      const free = await desk.vendors.payout(world.vendorId);
       expect(free.available).toBe(held.pending);
       expect(free.onHold).toBe(0);
 
@@ -234,16 +270,20 @@ describe.skipIf('skip' in db)(
       expect(cancelled.status).toBe(ORDER_STATUS.CANCELLED);
       expect(cancelled.cancelReason).toBe('Передумал');
 
-      // The stall no longer has it to gather, cannot confirm it, and no courier is looked for.
-      const pile = await vendor.orders.list({ as: 'store', activeOnly: true });
-      expect(pile.items.map((row) => row.id)).not.toContain(placed.id);
-      expect((await refusal(vendor.orders.confirm(placed.id))).status).toBe(409);
+      // Off the desk's board, nothing to confirm, and no courier is looked for.
+      const board = await desk.orders.list({ activeOnly: true });
+      expect(board.items.map((row) => row.id)).not.toContain(placed.id);
+      expect((await refusal(desk.orders.confirm(placed.id))).status).toBe(409);
       expect(await api.prisma.delivery.count({ where: { orderId: placed.id } })).toBe(0);
     });
 
-    it('tells the customer when the stall cannot gather the order', async () => {
+    it('tells the customer when the desk declines for a stall that cannot gather the order', async () => {
       const placed = await order([{ productId: world.meat.id, quantity: 2 }]);
-      const declined = await vendor.orders.cancel(placed.id, { reason: 'Говядина закончилась' });
+      // The vendor cannot decline it themselves: the desk calls the stall and declines for it.
+      expect(
+        (await refusal(vendor.orders.cancel(placed.id, { reason: 'Говядина закончилась' }))).status,
+      ).toBe(403);
+      const declined = await desk.orders.cancel(placed.id, { reason: 'Говядина закончилась' });
       expect(declined.status).toBe(ORDER_STATUS.CANCELLED);
 
       const seen = await customer.orders.get(placed.id);
@@ -266,6 +306,15 @@ describe.skipIf('skip' in db)(
       const repriced = await customer.orders.get(placed.id);
       expect(repriced.totals.subtotal.amount).toBe(30_000_00);
       expect(lineOf(repriced, world.bread.id).actualQuantity).toBe(0);
+      // The courier's word is enough: the stall ran out, so the next customer is not sold bread.
+      // It comes back by itself in a few hours; the desk, having called the stall, puts it back now.
+      await waitFor('the bread to come off sale', async () => {
+        const bread = await desk.catalog.product(world.bread.id);
+        return bread.available ? undefined : bread;
+      }).then((bread) => expect(bread.hiddenUntil).not.toBeNull());
+      await desk.catalog.setAvailability(world.bread.id, true);
+      const back = await desk.catalog.product(world.bread.id);
+      expect(back).toMatchObject({ available: true, hiddenUntil: null });
 
       await handOver(trip);
       const delivered = await customer.orders.get(placed.id);
@@ -278,7 +327,7 @@ describe.skipIf('skip' in db)(
     });
 
     it('ends the order, and charges nobody, when the goods are gone altogether', async () => {
-      const before = await vendor.vendors.payout();
+      const before = await desk.vendors.payout(world.vendorId);
       const placed = await order([{ productId: world.meat.id, quantity: 1 }]);
       const trip = await atTheCounter(placed);
 
@@ -289,7 +338,7 @@ describe.skipIf('skip' in db)(
 
       // Nothing was handed over, so nothing was paid and the stall is owed nothing more.
       expect(await customer.payments.forOrder(placed.id)).toEqual([]);
-      expect((await vendor.vendors.payout()).pending).toBe(before.pending);
+      expect((await desk.vendors.payout(world.vendorId)).pending).toBe(before.pending);
       // And the courier is free for the next trip.
       expect((await courier.couriers.me()).activeOrderCount).toBe(0);
     });
@@ -306,6 +355,86 @@ describe.skipIf('skip' in db)(
       expect(refused.status).toBe(422);
     });
 
+    it('keeps the bill within what the customer agreed to, and asks them about what is missing', async () => {
+      // «Не дороже» on the weighed meat, and «позвоните мне» if something is not there.
+      const placed = await customer.orders.create({
+        storeId: world.storeId,
+        addressId,
+        paymentMethod: 'CASH',
+        substitutionPolicy: 'CALL',
+        overrunPercent: 0,
+        items: [
+          { productId: world.meat.id, quantity: 1 },
+          { productId: world.bread.id, quantity: 2 },
+        ],
+      });
+      expect(placed.billLimit?.amount).toBe(placed.totals.total.amount);
+      const trip = await atTheCounter(placed);
+      const meat = lineOf(placed, world.meat.id).id;
+      const bread = lineOf(placed, world.bread.id).id;
+
+      // The piece on the scale is heavier: the courier may not put it on the bill.
+      expect(
+        await refusal(
+          courier.orders.actualQuantities(placed.id, [{ orderItemId: meat, actualQuantity: 1.2 }]),
+        ),
+      ).toEqual({ status: 409, code: 'BILL_LIMIT' });
+      // A photo from someone else's server is not shown to the customer.
+      expect(
+        (
+          await refusal(
+            courier.orders.actualQuantities(placed.id, [
+              {
+                orderItemId: meat,
+                actualQuantity: 1,
+                photoUrl: 'https://cdn.example.test/weighing/meat.jpg',
+              },
+            ]),
+          )
+        ).status,
+      ).toBe(409);
+      await courier.orders.actualQuantities(placed.id, [
+        { orderItemId: meat, actualQuantity: 0.95 },
+      ]);
+
+      // No bread: the courier asks in the app instead of anybody phoning.
+      expect((await refusal(customer.orders.askSubstitution(placed.id, bread))).status).toBe(403);
+      const ask = await courier.orders.askSubstitution(placed.id, bread);
+      expect(ask).toMatchObject({ orderItemId: bread, answer: null, fallback: 'REMOVE' });
+      // Asking twice is the same question.
+      expect((await courier.orders.askSubstitution(placed.id, bread)).id).toBe(ask.id);
+      expect((await customer.orders.get(placed.id)).substitutionAsks).toHaveLength(1);
+
+      const answered = await customer.orders.answerSubstitution(placed.id, ask.id, 'REMOVE');
+      expect(answered).toMatchObject({ answer: 'REMOVE', answeredBy: 'customer' });
+      // The desk cannot overrule the customer; the same answer again is no news.
+      expect(
+        (await refusal(desk.orders.answerSubstitution(placed.id, ask.id, 'REPLACE'))).status,
+      ).toBe(409);
+      await customer.orders.answerSubstitution(placed.id, ask.id, 'REMOVE');
+
+      // «Убрать» binds the courier: the line goes, it cannot come back as a lookalike.
+      expect(
+        (
+          await refusal(
+            courier.orders.actualQuantities(placed.id, [{ orderItemId: bread, actualQuantity: 2 }]),
+          )
+        ).status,
+      ).toBe(409);
+      await courier.orders.actualQuantities(placed.id, [{ orderItemId: bread, actualQuantity: 0 }]);
+      const weighed = await customer.orders.get(placed.id);
+      expect(weighed.totals.subtotal.amount).toBe(28_500_00);
+
+      await handOver(trip);
+      expect((await customer.orders.get(placed.id)).status).toBe(ORDER_STATUS.DELIVERED);
+      // The bread came off sale by the courier's word; the next test buys it again.
+      await waitFor('the bread to come off sale', async () => {
+        const row = await desk.catalog.product(world.bread.id);
+        return row.available ? undefined : row;
+      });
+      await desk.catalog.setAvailability(world.bread.id, true);
+    }, 60_000);
+
     it('shows an order to no one but its parties', async () => {
       const placed = await order([{ productId: world.meat.id, quantity: 1 }]);
       const stranger = await signIn(api, world.slug, world.strangerPhone);
@@ -316,7 +445,7 @@ describe.skipIf('skip' in db)(
         403,
       );
       expect((await refusal(stranger.orders.confirm(placed.id))).status).toBe(403);
-      // The customer cannot confirm their own order for the stall, either.
+      // The customer cannot confirm their own order for the stall, either: that is the desk's.
       expect((await refusal(customer.orders.confirm(placed.id))).status).toBe(403);
 
       await customer.orders.cancel(placed.id, { reason: 'Проверка доступа' });

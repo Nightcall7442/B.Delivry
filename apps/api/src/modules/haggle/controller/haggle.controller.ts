@@ -19,6 +19,9 @@ export class HaggleController extends BaseController {
   mine = async (_request: FastifyRequest, reply: FastifyReply) =>
     this.ok(reply, (await this.service.mine()).map(toHaggleDto));
 
+  open = async (_request: FastifyRequest, reply: FastifyReply) =>
+    this.ok(reply, (await this.service.open()).map(toHaggleDto));
+
   forStore = async (request: FastifyRequest, reply: FastifyReply) => {
     const { storeId } = query<{ storeId: string }>(request);
     return this.ok(reply, (await this.service.forStore(storeId)).map(toHaggleDto));

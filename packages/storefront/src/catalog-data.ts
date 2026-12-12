@@ -19,18 +19,6 @@ const NOW = '2026-01-01T00:00:00.000Z';
 
 const stamps = { createdAt: NOW, updatedAt: NOW } as const;
 
-/** Category id -> the glyph the cards use in place of photography. */
-export const CATEGORY_GLYPH: Record<string, string> = {
-  vegetables: '🥬',
-  fruits: '🍑',
-  meat: '🥩',
-  dairy: '🧀',
-  bakery: '🍞',
-  grocery: '🫘',
-  spices: '🌶️',
-  household: '🧴',
-};
-
 function category(id: string, ru: string, uz: string, sortOrder: number): CategoryDto {
   return {
     id,
@@ -878,6 +866,7 @@ const PRODUCTS: ProductDto[] = PRODUCT_SEEDS.map(
     id,
     tenantId: TENANT,
     arrivedAt: null,
+    hiddenUntil: null,
     tags: [],
     ...stamps,
     storeId,
@@ -903,7 +892,7 @@ const PRODUCTS: ProductDto[] = PRODUCT_SEEDS.map(
 
 export type ProductSort = 'popular' | 'price-asc' | 'price-desc' | 'rating';
 
-export const PRODUCT_SORTS: ReadonlyArray<{ value: ProductSort; label: string }> = [
+const PRODUCT_SORTS: ReadonlyArray<{ value: ProductSort; label: string }> = [
   { value: 'popular', label: 'Сначала популярные' },
   { value: 'price-asc', label: 'Сначала дешёвые' },
   { value: 'price-desc', label: 'Сначала дорогие' },

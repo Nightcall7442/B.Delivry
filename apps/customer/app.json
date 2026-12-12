@@ -2,7 +2,7 @@
   "expo": {
     "name": "Bazar Delivery",
     "slug": "bazar-customer",
-    "version": "0.0.1",
+    "version": "0.2.0",
     "orientation": "portrait",
     "scheme": "bazar-customer",
     "userInterfaceStyle": "light",
@@ -23,7 +23,7 @@
     },
     "android": {
       "package": "uz.bazardelivery.customer",
-      "versionCode": 1,
+      "versionCode": 2,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#9E2A2B"

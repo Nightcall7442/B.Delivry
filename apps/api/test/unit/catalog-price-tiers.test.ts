@@ -1,7 +1,7 @@
 /**
  * Quantity prices — «от 10 кг по 16 000» for the café buying by the sack, «3 шт за 10 000» for the
- * third melon (kept per piece). The seller sets the ladder for their own goods only, and only a
- * ladder down: from above the smallest order, each step cheaper, all under the list price, three at
+ * third melon (kept per piece). The desk sets the ladder (the stall's vendor runs nothing), and only
+ * a ladder down: from above the smallest order, each step cheaper, all under the list price, three at
  * most. An order prices the whole line at the deepest step its quantity reaches; a price agreed in
  * haggling stands where it is lower still; below the first step it is the list price. The public
  * product carries the steps, in order.
@@ -19,12 +19,12 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext, type RequestContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
 import { ProductsService } from '../../src/modules/products/service/products.service.js';
+import { silentLogger } from '../support/index.js';
 
 const TENANT = 't1';
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 const som = (n: number) => money(n * 100, 'UZS');
 
-const as = (name: string, roles: Role[], ids: Record<string, string> = {}): RequestContext => ({
+const as = (name: string, roles: Role[]): RequestContext => ({
   requestId: 'r1',
   tenantId: TENANT,
   locale: 'ru',
@@ -35,16 +35,16 @@ const as = (name: string, roles: Role[], ids: Record<string, string> = {}): Requ
     permissions: effectivePermissions(roles),
     sessionId: 's1',
     locale: 'ru',
-    ...ids,
   } as AuthenticatedUser,
   ip: null,
   userAgent: null,
   startedAt: new Date(),
 });
-const owner = as('vendor-1', [ROLE.VENDOR], { vendorId: 'vendor-1' });
-const stranger = as('vendor-2', [ROLE.VENDOR], { vendorId: 'vendor-2' });
+/** The desk keeps every stall's shelf; the stall's own vendor runs nothing. */
+const desk = as('operator-1', [ROLE.OPERATOR]);
+const vendor = as('vendor-1', [ROLE.VENDOR]);
 
-// ---------------------------------------------------------------- the seller sets them
+// ---------------------------------------------------------------- the desk sets them
 
 function shelf() {
   const written: { productId: string; tiers: unknown }[] = [];
@@ -77,16 +77,16 @@ function shelf() {
         invalidated.push(tag);
       },
     },
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { service, written, invalidated };
 }
 
-describe('the seller sets quantity prices', () => {
+describe('the desk sets quantity prices', () => {
   it('as a ladder down, all at once, and the shop window is read afresh', async () => {
     const { service, written, invalidated } = shelf();
-    await runWithContext(owner, () =>
+    await runWithContext(desk, () =>
       service.setTiers('p1', [
         { minQuantity: 10, price: som(16_000) },
         { minQuantity: 5, price: som(17_000) },
@@ -103,7 +103,7 @@ describe('the seller sets quantity prices', () => {
     ]);
     expect(invalidated).toContain('store:s1');
     // An empty list takes them off.
-    await runWithContext(owner, () => service.setTiers('p1', []));
+    await runWithContext(desk, () => service.setTiers('p1', []));
     expect(written[1]).toEqual({ productId: 'p1', tiers: [] });
   });
 
@@ -119,16 +119,16 @@ describe('the seller sets quantity prices', () => {
       [{ minQuantity: 5, price: money(17_000_00, 'USD' as never) }],
     ]) {
       await expect(
-        runWithContext(owner, () => service.setTiers('p1', tiers)),
+        runWithContext(desk, () => service.setTiers('p1', tiers)),
       ).rejects.toBeInstanceOf(ValidationError);
     }
     expect(written).toEqual([]);
   });
 
-  it('only on the seller’s own goods', async () => {
+  it('not by the stall’s own vendor', async () => {
     const { service, written } = shelf();
     await expect(
-      runWithContext(stranger, () =>
+      runWithContext(vendor, () =>
         service.setTiers('p1', [{ minQuantity: 5, price: som(17_000) }]),
       ),
     ).rejects.toBeInstanceOf(ForbiddenError);
@@ -240,9 +240,9 @@ async function place(quantity: number, haggled?: number) {
       },
     },
     promotions: {},
-    logger,
+    logger: silentLogger,
     events: { async publish() {} },
-    autoConfirm: async () => false,
+    decideOnPlacement: async () => false,
   } as never);
   await runWithContext(asCustomer, () =>
     svc.create({

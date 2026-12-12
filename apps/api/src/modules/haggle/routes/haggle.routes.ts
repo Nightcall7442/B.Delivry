@@ -22,6 +22,8 @@ export function haggleRoutes(controller: HaggleController) {
       controller.ask,
     );
     app.get('/mine', { preHandler: requireCustomer }, controller.mine);
+    // The desk's queue: every ask still waiting, across the stalls.
+    app.get('/open', controller.open);
     app.get('/', { preHandler: validate({ query: storeQuery }) }, controller.forStore);
     app.post(
       '/:id/answer',

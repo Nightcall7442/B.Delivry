@@ -4,27 +4,16 @@
  * may do to WHOM is now decided from the target's roles, inside the caller's tenant, and nobody may
  * lock themselves out through these endpoints.
  */
-import { effectivePermissions } from '@bazar/auth';
 import { describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
 import { UsersController } from '../../src/modules/users/controller/users.controller.js';
 import { UsersRepository } from '../../src/modules/users/repository/users.repository.js';
 import { updateProfileSchema } from '../../src/modules/users/schemas/index.js';
 import { UsersService } from '../../src/modules/users/service/users.service.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
-const as = (roles: string[], userId: string) =>
-  ({
-    ...systemContext('t1', 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: userId,
-      tenantId: 't1',
-      roles,
-      permissions: effectivePermissions(roles as never),
-    },
-  }) as never;
+const as = (roles: string[], userId: string) => contextAs(roles, {}, { userId });
 
 const asSuper = as(['SUPER_ADMIN'], 'u-super');
 const asAdmin = as(['ADMIN'], 'u-admin');
@@ -90,7 +79,7 @@ function service() {
         logoutAll.push(userId);
       },
     },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
   return { svc, writes, created, logoutAll };

@@ -1,44 +1,70 @@
 /**
  * «Покажите товар». A customer asks the stall for a photograph of one good as it lies on the counter
- * now; the seller shoots it and the customer hears at once, the photo in the push. The photo then
- * shows on the good's page for everyone while it is fresh — one buyer's question answers the next.
+ * now, and the customer hears at once, the photo in the push. Who answers, first come:
+ *   the scale — a courier weighed this very good minutes ago and photographed it: answered on the spot;
+ *   a courier at the stall — buying there right now, they see the ask and shoot it;
+ *   the desk — an operator gets it from the stall and uploads it.
+ * The photo then shows on the good's page for everyone while it is fresh — one buyer's question
+ * answers the next.
  */
-import { LOOK, PERMISSION } from '@bazar/constants';
+import { LOOK, LOOK_SOURCE, WEIGHING_STATUSES, type LookSource } from '@bazar/constants';
 import { TEMPLATE } from '@bazar/notifications';
-import type { LivePhotoDto } from '@bazar/types';
-import type { PrismaClient, ProductLook } from '@prisma/client';
-import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
+import { WS_EVENT, type LivePhotoDto, type SensorsPolicy } from '@bazar/types';
+import type { ProductLook } from '@prisma/client';
 import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  ValidationError,
 } from '../../../common/errors/domain.errors.js';
-import type { JobQueue } from '../../../infrastructure/redis/queue.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
+import { room } from '../../../websocket/rooms.js';
 import {
   currentViewer,
   purchasableStoreWhere,
   visibleProductWhere,
 } from '../../catalog/domain/visibility.js';
+import {
+  StallDeskService,
+  type StallDeskServiceDeps,
+} from '../../stores/service/stall-desk.service.js';
 
-export interface LooksServiceDeps extends ServiceDeps {
-  prisma: PrismaClient;
-  queue: JobQueue;
+export interface LooksServiceDeps extends StallDeskServiceDeps {
+  /** The tenant's courier-as-sensor settings (the automation module's). */
+  sensors: () => Promise<SensorsPolicy>;
+  /**
+   * Whether an answer's photo is a file this platform's upload route wrote into the catalogue or
+   * the weighing folder. The container builds it from the same storage config the upload route
+   * writes with (`STORAGE_PUBLIC_URL`, else the provider's own address).
+   */
+  isOwnUpload: (url: string) => boolean;
 }
+
+const PUSH_TITLE: Record<LookSource, string> = {
+  // The desk uploads what it got from the stall: nobody at the counter «showed» it in the app.
+  desk: 'Фото товара с прилавка',
+  scale: 'Курьер показал товар',
+  courier: 'Курьер показал товар',
+};
+const PUSH_BODY: Record<LookSource, string> = {
+  desk: 'фото с прилавка, только что',
+  scale: 'свежее фото с весов на прилавке',
+  courier: 'фото с прилавка, только что',
+};
 
 export type LookRow = ProductLook & { product: { name: unknown } };
 
 const INCLUDE = { product: { select: { name: true } } };
 const ruName = (name: unknown): string => (name as Record<string, string>)['ru'] ?? '';
 
-export class LooksService extends BaseService {
-  private readonly prisma: PrismaClient;
-  private readonly queue: JobQueue;
+export class LooksService extends StallDeskService {
+  private readonly sensors: () => Promise<SensorsPolicy>;
+  private readonly isOwnUpload: (url: string) => boolean;
 
   constructor(deps: LooksServiceDeps) {
     super(deps);
-    this.prisma = deps.prisma;
-    this.queue = deps.queue;
+    this.sensors = deps.sensors;
+    this.isOwnUpload = deps.isOwnUpload;
   }
 
   /**
@@ -57,7 +83,7 @@ export class LooksService extends BaseService {
         available: true,
         store: purchasableStoreWhere(),
       },
-      select: { id: true, storeId: true, name: true, store: { select: { vendorId: true } } },
+      select: { id: true, storeId: true, store: { select: { cityId: true } } },
     });
     if (product === null) throw new NotFoundError('Product', productId);
 
@@ -71,35 +97,142 @@ export class LooksService extends BaseService {
       throw new ConflictError('Wait for the stalls to answer the photos you asked for');
     }
 
+    const sensors = await this.sensors();
+    const expiresAt = new Date(now.getTime() + LOOK.ASK_TTL_MINUTES * 60_000);
+
+    // A courier weighed this very good minutes ago and photographed it: that is the answer, now.
+    // The photo keeps the time it was taken, so the good's page never calls it fresher than it is.
+    const scale = await this.freshScalePhoto(product.id, sensors, now);
+    if (scale !== null) {
+      return this.prisma.productLook.create({
+        data: {
+          tenantId: this.tenantId(),
+          customerId,
+          storeId: product.storeId,
+          productId: product.id,
+          expiresAt,
+          photoUrl: scale.url,
+          answeredAt: scale.takenAt,
+          source: LOOK_SOURCE.SCALE,
+        },
+        include: INCLUDE,
+      });
+    }
+
     const row = await this.prisma.productLook.create({
       data: {
         tenantId: this.tenantId(),
         customerId,
         storeId: product.storeId,
         productId: product.id,
-        expiresAt: new Date(now.getTime() + LOOK.ASK_TTL_MINUTES * 60_000),
+        expiresAt,
       },
       include: INCLUDE,
     });
 
-    const vendor = await this.prisma.vendor.findUnique({
-      where: { id: product.store.vendorId },
-      select: { userId: true },
+    await this.notifyDesk({
+      kind: 'look',
+      id: row.id,
+      storeId: row.storeId,
+      cityId: product.store.cityId,
     });
-    if (vendor !== null) {
-      await this.queue.enqueue(QUEUE.NOTIFICATIONS, JOB.SEND_NOTIFICATION, {
-        tenantId: row.tenantId,
-        userId: vendor.userId,
-        template: TEMPLATE.PROMO,
-        params: {
-          title: 'Покажите товар',
-          body: `${ruName(product.name)}: покупатель просит живое фото — снимите с прилавка`,
+    // And whoever is buying at that counter right now (the weighing window) sees it too: one
+    // photo, ten seconds.
+    if (sensors.courierLooks) {
+      const there = await this.prisma.order.findMany({
+        where: {
+          tenantId: this.tenantId(),
+          storeId: row.storeId,
+          status: { in: [...WEIGHING_STATUSES] },
+          courierId: { not: null },
         },
-        deepLink: `/stores/${product.storeId}`,
-        idempotencyKey: `notify:look:${row.id}`,
+        select: { courierId: true },
       });
+      for (const courierId of new Set(there.map((order) => order.courierId as string))) {
+        await this.realtime.emit(room.courier(courierId), WS_EVENT.COURIER_LOOK_REQUEST, {
+          lookId: row.id,
+          storeId: row.storeId,
+        });
+      }
     }
     return row;
+  }
+
+  /** The newest scale photo of the good within the tenant's freshness, or none. */
+  private async freshScalePhoto(
+    productId: string,
+    sensors: SensorsPolicy,
+    now: Date,
+  ): Promise<{ url: string; takenAt: Date } | null> {
+    if (sensors.scalePhotoMinutes === null) return null;
+    const item = await this.prisma.orderItem.findFirst({
+      where: {
+        productId,
+        order: { tenantId: this.tenantId() },
+        weighingPhotoUrl: { not: null },
+        // Weighed, not «not at the stall» (0): a photo of an empty spot shows no good.
+        actualQuantity: { gt: 0 },
+        weighedAt: { gte: new Date(now.getTime() - sensors.scalePhotoMinutes * 60_000) },
+      },
+      orderBy: { weighedAt: 'desc' },
+      select: { weighingPhotoUrl: true, weighedAt: true },
+    });
+    return item?.weighingPhotoUrl == null || item.weighedAt === null
+      ? null
+      : { url: item.weighingPhotoUrl, takenAt: item.weighedAt };
+  }
+
+  /**
+   * A courier just photographed this good on the scale: every ask for it still waiting is answered
+   * with that photo. Called by the platform on the courier's weighing report.
+   */
+  async answerFromScale(productId: string, photoUrl: string): Promise<number> {
+    this.assertSystem('Only the platform answers so');
+    if ((await this.sensors()).scalePhotoMinutes === null) return 0;
+    const waiting = await this.prisma.productLook.findMany({
+      where: {
+        tenantId: this.tenantId(),
+        productId,
+        photoUrl: null,
+        expiresAt: { gt: new Date() },
+      },
+      include: INCLUDE,
+    });
+    let answered = 0;
+    for (const row of waiting) {
+      if (await this.settle(row, photoUrl, LOOK_SOURCE.SCALE)) answered += 1;
+    }
+    return answered;
+  }
+
+  /**
+   * The asks a courier can answer: those waiting at the stalls they are buying at right now. Empty
+   * for anyone else, and when the tenant keeps the photos with the desk.
+   */
+  async atStall(): Promise<LookRow[]> {
+    const courierId = this.currentUser().courierId;
+    if (courierId === undefined || !(await this.sensors()).courierLooks) return [];
+    const stores = await this.stallsOf(courierId);
+    if (stores.length === 0) return [];
+    return this.prisma.productLook.findMany({
+      where: {
+        tenantId: this.tenantId(),
+        storeId: { in: stores },
+        photoUrl: null,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 20,
+      include: INCLUDE,
+    });
+  }
+
+  private async stallsOf(courierId: string): Promise<string[]> {
+    const orders = await this.prisma.order.findMany({
+      where: { tenantId: this.tenantId(), courierId, status: { in: [...WEIGHING_STATUSES] } },
+      select: { storeId: true },
+    });
+    return [...new Set(orders.map((order) => order.storeId))];
   }
 
   /** The customer's own asks of the last day, newest first. */
@@ -113,6 +246,17 @@ export class LooksService extends BaseService {
       },
       orderBy: { createdAt: 'desc' },
       take: 50,
+      include: INCLUDE,
+    });
+  }
+
+  /** Every photo still waiting, across the stalls: the desk's queue, oldest first. */
+  async open(): Promise<LookRow[]> {
+    this.assertStallDesk();
+    return this.prisma.productLook.findMany({
+      where: { tenantId: this.tenantId(), photoUrl: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
       include: INCLUDE,
     });
   }
@@ -136,36 +280,67 @@ export class LooksService extends BaseService {
   }
 
   /**
-   * The stall's photo. Taken late is still taken — the good shows it either way — but an ask is
-   * answered once: of two phones at one stall, the first photo stands.
+   * The photo, uploaded by the desk or by a courier buying at that stall now. Taken late is still
+   * taken — the good shows it either way — but an ask is answered once: the first photo stands.
+   * The link goes into the customer's push and onto the good's public page, so it has to be a file
+   * this platform's upload route wrote, never an address from elsewhere.
    */
   async answer(id: string, photoUrl: string): Promise<LookRow> {
+    if (!this.isOwnUpload(photoUrl)) {
+      throw new ValidationError(
+        { photoUrl: ['Upload the photo first: only its link from /uploads is accepted'] },
+        'Not an uploaded photo',
+      );
+    }
     const row = await this.prisma.productLook.findFirst({
       where: { id, tenantId: this.tenantId() },
       include: INCLUDE,
     });
     if (row === null) throw new NotFoundError('Look', id);
-    await this.assertStoreAccess(row.storeId);
+    const source = await this.answererOf(row.storeId);
+    const answeredAt = await this.settle(row, photoUrl, source);
+    if (answeredAt === null) throw new ConflictError('Already answered');
+    return { ...row, photoUrl, answeredAt, source, updatedAt: answeredAt };
+  }
+
+  /** The desk, or a courier at that very counter (where the tenant lets couriers answer). */
+  private async answererOf(storeId: string): Promise<LookSource> {
+    const courierId = this.currentUser().courierId;
+    if (courierId !== undefined && !this.isStallDesk()) {
+      if (
+        (await this.sensors()).courierLooks &&
+        (await this.stallsOf(courierId)).includes(storeId)
+      ) {
+        return LOOK_SOURCE.COURIER;
+      }
+      throw new ForbiddenError('Only a courier buying at this stall may answer');
+    }
+    await this.assertStoreAccess(storeId);
+    return LOOK_SOURCE.DESK;
+  }
+
+  /** Writes the answer once and tells the customer; null when someone answered first. */
+  private async settle(row: LookRow, photoUrl: string, source: LookSource): Promise<Date | null> {
     const answeredAt = new Date();
     const { count } = await this.prisma.productLook.updateMany({
-      where: { id, photoUrl: null },
-      data: { photoUrl, answeredAt },
+      where: { id: row.id, photoUrl: null },
+      data: { photoUrl, answeredAt, source },
     });
-    if (count === 0) throw new ConflictError('Already answered');
+    if (count === 0) return null;
 
     await this.queue.enqueue(QUEUE.NOTIFICATIONS, JOB.SEND_NOTIFICATION, {
       tenantId: row.tenantId,
       userId: row.customerId,
       template: TEMPLATE.PROMO,
       params: {
-        title: 'Продавец показал товар',
-        body: `${ruName(row.product.name)} — фото с прилавка, только что`,
+        title: PUSH_TITLE[source],
+        body: `${ruName(row.product.name)} — ${PUSH_BODY[source]}`,
       },
       imageUrl: photoUrl,
       deepLink: `/product/${row.productId}`,
       idempotencyKey: `notify:look-answer:${row.id}`,
     });
-    return { ...row, photoUrl, answeredAt, updatedAt: answeredAt };
+    return answeredAt;
   }
 
   /**
@@ -197,25 +372,5 @@ export class LooksService extends BaseService {
         ? []
         : [{ url: row.photoUrl, takenAt: row.answeredAt.toISOString() }],
     );
-  }
-
-  private async assertStoreAccess(storeId: string): Promise<void> {
-    const store = await this.prisma.store.findFirst({
-      where: { id: storeId, tenantId: this.tenantId() },
-      select: { vendorId: true, tenantId: true },
-    });
-    if (store === null) throw new NotFoundError('Store', storeId);
-    // The desk is whoever may read every order; a token without a vendorId is not that.
-    const staff = this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY);
-    this.authorize(
-      PERMISSION.STORE_WRITE,
-      staff ? undefined : { vendorId: store.vendorId, tenantId: store.tenantId },
-    );
-  }
-
-  private callerCustomerId(): string {
-    const user = this.currentUser();
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return user.customerId;
   }
 }

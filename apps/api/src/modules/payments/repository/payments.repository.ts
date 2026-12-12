@@ -1,9 +1,15 @@
 /**
  * Payments persistence (Prisma). Tenant-scoped.
  */
-import type { PaymentMethod, PaymentPurpose, PaymentStatus } from '@bazar/constants';
+import {
+  PAYMENT_STATUS,
+  type PaymentMethod,
+  type PaymentPurpose,
+  type PaymentStatus,
+} from '@bazar/constants';
 import type { Payment, PaymentTransaction, Prisma, WalletTransaction } from '@prisma/client';
 import { BaseRepository, type PrismaTransaction } from '../../../common/base/base.repository.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import type { PaymentListFilters, WalletEntry } from '../types/index.js';
 
@@ -94,6 +100,35 @@ export class PaymentsRepository extends BaseRepository {
   }
 
   /**
+   * Cancels a checkout link the provider holds nothing for yet: only while it is still PENDING with
+   * no provider transaction, in one statement, so a gateway that took it up a moment ago (and made it
+   * AUTHORIZED) keeps it. False when it had moved on.
+   */
+  async cancelUnusedLink(id: string, reason: string): Promise<boolean> {
+    const result = await this.prisma.payment.updateMany({
+      where: { ...this.scoped({ id }), status: 'PENDING', externalId: null },
+      data: { status: 'CANCELLED', failureReason: reason },
+    });
+    return result.count > 0;
+  }
+
+  /**
+   * Cancels a charge only while it is still open (pending or authorized). The status is the guard:
+   * a capture that committed between the caller's read and this write is money taken, and is not
+   * overwritten as cancelled. Null when it was no longer open.
+   */
+  async cancelIfOpen(id: string, reason: string): Promise<Payment | null> {
+    const { count } = await this.prisma.payment.updateMany({
+      where: this.scoped({
+        id,
+        status: { in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.AUTHORIZED] },
+      }),
+      data: { status: PAYMENT_STATUS.CANCELLED, failureReason: reason },
+    });
+    return count > 0 ? this.findById(id) : null;
+  }
+
+  /**
    * Records an attempt against the provider. The unique idempotencyKey is what
    * makes a retried job a no-op instead of a second charge, so a duplicate is
    * swallowed rather than raised.
@@ -125,11 +160,7 @@ export class PaymentsRepository extends BaseRepository {
       });
       return true;
     } catch (error) {
-      if (
-        typeof error === 'object' &&
-        error !== null &&
-        (error as { code?: string }).code === 'P2002'
-      ) {
+      if (isUniqueViolation(error)) {
         return false;
       }
       throw error;

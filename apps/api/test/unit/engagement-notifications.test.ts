@@ -15,6 +15,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { NotificationsRepository } from '../../src/modules/notifications/repository/notifications.repository.js';
 import { NotificationsService } from '../../src/modules/notifications/service/notifications.service.js';
+import { silentLogger } from '../support/index.js';
 
 const ctx = (user: AuthenticatedUser | null, tenantId = 't1'): RequestContext => ({
   requestId: 'r1',
@@ -38,8 +39,6 @@ const asUser = (id: string, tenantId = 't1') =>
     },
     tenantId,
   );
-
-const logger = { error() {}, warn() {}, info() {}, debug() {} };
 
 describe('a user’s own notifications', () => {
   function service() {
@@ -72,11 +71,14 @@ describe('a user’s own notifications', () => {
       async savePushToken(userId: string, token: string) {
         calls.push(['savePushToken', userId, token]);
       },
+      async deletePushToken(userId: string, token: string) {
+        calls.push(['deletePushToken', userId, token]);
+      },
     };
     const svc = new NotificationsService({
       repository,
       providers: new Map(),
-      logger,
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     return { svc, calls };
@@ -92,8 +94,9 @@ describe('a user’s own notifications', () => {
       await svc.getPreferences();
       await svc.updatePreferences({ marketing: false });
       await svc.registerPushToken('ExponentPushToken[abcdefghij]', 'ios');
+      await svc.unregisterPushToken('ExponentPushToken[abcdefghij]');
     });
-    expect(calls.map((call) => call[1])).toEqual(Array(7).fill('alice'));
+    expect(calls.map((call) => call[1])).toEqual(Array(8).fill('alice'));
   });
 
   it('needs somebody signed in', async () => {
@@ -117,7 +120,7 @@ describe('a user’s own notifications', () => {
         },
       },
       providers: new Map(),
-      logger,
+      logger: silentLogger,
       events: { async publish() {} },
     } as never);
     await svc.send({
@@ -145,6 +148,7 @@ describe('the notification tables', () => {
           held === undefined ? null : { userId: held.userId, user: { tenantId: held.tenantId } },
         ),
         upsert: record('pushToken.upsert', {}),
+        deleteMany: record('pushToken.deleteMany', { count: 0 }),
       },
     };
     return { repository: new NotificationsRepository(prisma as never), calls };
@@ -179,5 +183,15 @@ describe('the notification tables', () => {
       ),
     ).rejects.toBeInstanceOf(ForbiddenError);
     expect(calls.map((c) => c.op)).toEqual(['pushToken.findUnique']);
+  });
+
+  it('forgets a token on sign-out only for the account that holds it', async () => {
+    const { repository, calls } = recording();
+    await runWithContext(asUser('alice'), () =>
+      repository.deletePushToken('alice', 'token-token-1'),
+    );
+    expect(calls).toEqual([
+      { op: 'pushToken.deleteMany', args: { where: { token: 'token-token-1', userId: 'alice' } } },
+    ]);
   });
 });

@@ -1,5 +1,5 @@
 /**
- * Sign-in. The customer, courier and vendor flags (blocked, suspended, unverified, rejected) never
+ * Sign-in. The customer and courier flags (blocked, suspended, unverified) never
  * reached the token, so a profile the desk had shut kept working until the person signed out; the OTP
  * attempt counter was read before and written after the comparison, so a burst of parallel guesses all
  * saw "no attempts yet" and a right code could be spent twice; a refresh token could be rotated by two
@@ -15,6 +15,7 @@ import { activeProfileIds } from '../../src/modules/auth/guards/profile-access.j
 import { hashOtp, hashPassword, verifyPassword } from '../../src/modules/auth/guards/index.js';
 import { AuthRepository } from '../../src/modules/auth/repository/auth.repository.js';
 import { AuthService, TokenService } from '../../src/modules/auth/service/auth.service.js';
+import { silentLogger } from '../support/index.js';
 
 vi.mock('../../src/modules/auth/guards/index.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/modules/auth/guards/index.js')>();
@@ -54,7 +55,6 @@ function userRow(extra: Row = {}): Row {
     roles: [{ role: 'CUSTOMER' }],
     customer: { id: 'cust-1', blockedAt: null },
     courier: null,
-    vendor: null,
     ...extra,
   };
 }
@@ -178,7 +178,7 @@ function world(users: Row[] = [userRow()]) {
     notifications: {},
     telegramBot: { setLoginHandler() {} },
     telegramUsers: {},
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
 
@@ -208,11 +208,10 @@ const errorCode = async (promise: Promise<unknown>): Promise<string | undefined>
 describe('which profile ids may ride on a token', () => {
   const customer = { id: 'cust-1', blockedAt: null as Date | null };
   const courier = { id: 'c1', status: 'OFFLINE', verifiedAt: new Date() as Date | null };
-  const vendor = { id: 'v1', status: 'ACTIVE' };
 
   it('leaves a shut profile off and keeps a live one', () => {
     const ids = (rows: Parameters<typeof activeProfileIds>[0]) => activeProfileIds(rows);
-    const none = { customer: null, courier: null, vendor: null };
+    const none = { customer: null, courier: null };
 
     expect(ids({ ...none, customer })).toMatchObject({ customerId: 'cust-1' });
     expect(
@@ -225,13 +224,8 @@ describe('which profile ids may ride on a token', () => {
     expect(ids({ ...none, courier: { ...courier, status: 'SUSPENDED' } }).courierId).toBeNull();
     expect(ids({ ...none, courier: { ...courier, verifiedAt: null } }).courierId).toBeNull();
 
-    // PENDING stays: a new seller opens the cabinet while the desk looks at them.
-    for (const status of ['ACTIVE', 'PENDING']) {
-      expect(ids({ ...none, vendor: { ...vendor, status } }).vendorId).toBe('v1');
-    }
-    for (const status of ['SUSPENDED', 'REJECTED']) {
-      expect(ids({ ...none, vendor: { ...vendor, status } }).vendorId).toBeNull();
-    }
+    // No vendor id at all: stalls are run by the desk.
+    expect(ids({ customer, courier })).toEqual({ customerId: 'cust-1', courierId: 'c1' });
   });
 });
 
@@ -251,11 +245,14 @@ describe('the token a sign-in produces', () => {
         vendor: { id: 'v1', status: 'PENDING' },
       }),
     );
-    expect(token).toMatchObject({ customerId: 'cust-1', courierId: 'c1', vendorId: 'v1' });
-    expect(principal).toMatchObject({ customerId: 'cust-1', courierId: 'c1', vendorId: 'v1' });
+    expect(token).toMatchObject({ customerId: 'cust-1', courierId: 'c1' });
+    expect(principal).toMatchObject({ customerId: 'cust-1', courierId: 'c1' });
+    // Even a live vendor profile never rides on the token: the desk runs the stall.
+    expect(token).not.toHaveProperty('vendorId');
+    expect(principal).not.toHaveProperty('vendorId');
   });
 
-  it('leaves out a blocked customer, a suspended or unverified courier, a suspended or rejected vendor', async () => {
+  it('leaves out a blocked customer and a suspended or unverified courier', async () => {
     const blocked = await claims(userRow({ customer: { id: 'cust-1', blockedAt: new Date() } }));
     expect(blocked.token).not.toHaveProperty('customerId');
     expect(blocked.principal).not.toHaveProperty('customerId');
@@ -267,14 +264,6 @@ describe('the token a sign-in produces', () => {
       const result = await claims(userRow({ roles: [{ role: 'COURIER' }], courier }));
       expect(result.token).not.toHaveProperty('courierId');
       expect(result.principal).not.toHaveProperty('courierId');
-    }
-
-    for (const status of ['SUSPENDED', 'REJECTED']) {
-      const result = await claims(
-        userRow({ roles: [{ role: 'VENDOR' }], vendor: { id: 'v1', status } }),
-      );
-      expect(result.token).not.toHaveProperty('vendorId');
-      expect(result.principal).not.toHaveProperty('vendorId');
     }
   });
 

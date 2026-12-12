@@ -9,6 +9,7 @@ import {
   addressesApi,
   analyticsApi,
   authApi,
+  automationApi,
   cartApi,
   catalogApi,
   couriersApi,
@@ -61,6 +62,7 @@ export function createApiClient(options: ApiClientOptions) {
     geo: geoApi(http),
     haggle: haggleApi(http),
     looks: looksApi(http),
+    automation: automationApi(http),
     regulars: regularsApi(http),
     /** ws://host/ws, derived from the HTTP base so one env var configures both. */
     realtime: new RealtimeClient({
@@ -74,6 +76,6 @@ export function createApiClient(options: ApiClientOptions) {
 export type ApiClient = ReturnType<typeof createApiClient>;
 
 export { Http } from './client.js';
-export { ApiError, isApiError } from './errors.js';
+export { ApiError, isApiError, isNetworkError } from './errors.js';
 export * from './types.js';
 export { RealtimeClient, room } from './ws.js';

@@ -28,6 +28,10 @@ export const JOB = {
   RUN_SUBSCRIPTIONS: 'run-subscriptions',
   EXPIRE_CASHBACK: 'expire-cashback',
   END_STALE_SALES: 'end-stale-sales',
+  ORDER_REVIEW_DEADLINE: 'order-review-deadline',
+  RESTORE_HIDDEN_PRODUCT: 'restore-hidden-product',
+  SETTLE_SUBSTITUTION: 'settle-substitution',
+  AUTOPILOT_SWEEP: 'autopilot-sweep',
 } as const;
 
 export type JobName = (typeof JOB)[keyof typeof JOB];
@@ -43,6 +47,11 @@ export interface FindCourierJob extends TenantJob {
   radiusMeters: number;
   attempt: number;
   /**
+   * When this run's first round went out (epoch ms): the search goes on until
+   * COURIER_SEARCH_TTL_SECONDS after it. Absent on a run's first job, which sets it.
+   */
+  startedAt?: number;
+  /**
    * Names one search run. The retry ids carry it, because BullMQ keeps finished jobs and drops an
    * add whose id it still holds: two runs for one order would otherwise share `…-2`, `…-3`, and the
    * second run's retries would vanish after its first round.
@@ -53,6 +62,29 @@ export interface FindCourierJob extends TenantJob {
 export type RunSubscriptionsJob = TenantJob;
 export type ExpireCashbackJob = TenantJob;
 export type EndStaleSalesJob = TenantJob;
+
+/** An order's time with the desk ran out: escalate, or cancel, as the tenant's policy says. */
+export interface OrderReviewDeadlineJob extends TenantJob {
+  orderId: string;
+}
+
+/** A good taken off sale on a courier's report goes back on sale at `until`. */
+export interface RestoreHiddenProductJob extends TenantJob {
+  productId: string;
+  until: string;
+}
+
+/** A substitution question's time is up: the desk's fallback stands, unless it was answered. */
+export interface SettleSubstitutionJob extends TenantJob {
+  askId: string;
+  dueAt: string;
+}
+
+/**
+ * Every minute: whatever a lost or early delayed job left undone — overdue review deadlines,
+ * overdue substitution questions, hidden goods whose time is up.
+ */
+export type AutopilotSweepJob = TenantJob;
 
 export interface UpdateEtaJob extends TenantJob {
   orderId: string;
@@ -94,13 +126,16 @@ export interface CleanupJob {
   target: 'carts' | 'otps' | 'sessions' | 'locations';
 }
 
+/**
+ * The nightly jobs name no day on the schedule: the run works out the Tashkent day that just ended
+ * (`jobs/report-day.ts`). A run by hand may name one, «2026-12-11».
+ */
 export interface AnalyticsSnapshotJob extends TenantJob {
-  /** ISO date of the local day being aggregated. */
-  date: string;
+  date?: string;
 }
 
 export interface DailyReportsJob extends TenantJob {
-  date: string;
+  date?: string;
 }
 
 /** Maps a job name to its payload, so enqueue sites cannot send the wrong shape. */
@@ -116,6 +151,10 @@ export interface JobPayloads {
   'run-subscriptions': RunSubscriptionsJob;
   'expire-cashback': ExpireCashbackJob;
   'end-stale-sales': EndStaleSalesJob;
+  'order-review-deadline': OrderReviewDeadlineJob;
+  'restore-hidden-product': RestoreHiddenProductJob;
+  'settle-substitution': SettleSubstitutionJob;
+  'autopilot-sweep': AutopilotSweepJob;
 }
 
 /** Which queue each job runs on. */
@@ -131,4 +170,10 @@ export const JOB_QUEUE: Record<JobName, QueueName> = {
   'run-subscriptions': QUEUE.MAINTENANCE,
   'expire-cashback': QUEUE.MAINTENANCE,
   'end-stale-sales': QUEUE.MAINTENANCE,
+  // Order flow, like the courier search: not behind the nightly sweeps on the maintenance queue.
+  'order-review-deadline': QUEUE.DELIVERY,
+  'restore-hidden-product': QUEUE.MAINTENANCE,
+  // A courier is waiting at the counter: order flow, not maintenance.
+  'settle-substitution': QUEUE.DELIVERY,
+  'autopilot-sweep': QUEUE.DELIVERY,
 };

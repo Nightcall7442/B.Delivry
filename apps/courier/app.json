@@ -2,7 +2,7 @@
   "expo": {
     "name": "Bazar Courier",
     "slug": "bazar-courier",
-    "version": "0.0.1",
+    "version": "0.2.0",
     "orientation": "portrait",
     "scheme": "bazar-courier",
     "userInterfaceStyle": "light",
@@ -12,6 +12,7 @@
       "bundleIdentifier": "uz.bazardelivery.courier"
     },
     "android": {
+      "versionCode": 2,
       "package": "uz.bazardelivery.courier",
       "permissions": [
         "android.permission.ACCESS_COARSE_LOCATION",

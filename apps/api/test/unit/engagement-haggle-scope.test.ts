@@ -1,35 +1,28 @@
 /**
  * Asking for a discount looked the product up by id alone, so a customer could haggle over a good of
  * another tenant, or over one in a stall the public cannot see (still in review, suspended, a shut
- * vendor's), and the stall's owner would be notified about it. The lookup now carries the caller's
- * tenant and the same stall window the shelf shows (`purchasableStoreWhere`).
+ * vendor's), and the desk would be asked to answer it. The lookup now carries the caller's tenant
+ * and the same stall window the shelf shows (`purchasableStoreWhere`); a good ask lands on the
+ * city's desk board (the stall's vendor does not work in the system, so no push goes to them).
  *
  * The fake prisma keeps a few products and answers `findFirst` by actually applying the `where` it is
  * given, so the outcome is judged, not only the shape of the query.
  */
 import { effectivePermissions } from '@bazar/auth';
+import { WS_EVENT } from '@bazar/types';
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { NotFoundError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
-import { systemContext } from '../../src/common/types/request-context.js';
+import type { RequestContext } from '../../src/common/types/request-context.js';
 import { registerErrorHandler } from '../../src/middleware/error-handler.middleware.js';
 import { purchasableStoreWhere } from '../../src/modules/catalog/domain/visibility.js';
 import { HaggleService } from '../../src/modules/haggle/service/haggle.service.js';
 import { storesRoutes } from '../../src/modules/stores/routes/stores.routes.js';
+import { contextAs, silentLogger } from '../support/index.js';
 
 const as = (tenantId: string) =>
-  ({
-    ...systemContext(tenantId, 'r1', 'ru'),
-    system: undefined,
-    user: {
-      id: 'user-cust-1',
-      tenantId,
-      roles: ['CUSTOMER'],
-      permissions: effectivePermissions(['CUSTOMER']),
-      customerId: 'cust-1',
-    },
-  }) as never;
+  contextAs(['CUSTOMER'], { customerId: 'cust-1' }, { tenantId, userId: 'user-cust-1' });
 
 const asCustomer = as('t1');
 
@@ -39,6 +32,7 @@ interface StoreRow {
   deletedAt: Date | null;
   status: string;
   vendorId: string;
+  cityId: string;
   name: unknown;
   vendor: { status: string };
 }
@@ -47,6 +41,7 @@ const stall = (extra: Partial<StoreRow> = {}): StoreRow => ({
   deletedAt: null,
   status: 'ACTIVE',
   vendorId: 'vendor-1',
+  cityId: 'tashkent',
   name: 'Ряд 12',
   vendor: { status: 'APPROVED' },
   ...extra,
@@ -101,6 +96,7 @@ function service() {
   const lookups: Record<string, unknown>[] = [];
   const created: Record<string, unknown>[] = [];
   const told: unknown[] = [];
+  const emitted: unknown[][] = [];
   const svc = new HaggleService({
     prisma: {
       product: {
@@ -118,25 +114,24 @@ function service() {
           return { id: 'ask-1', ...data };
         },
       },
-      vendor: {
-        async findUnique() {
-          return { userId: 'user-vendor-1' };
-        },
-      },
     },
     queue: {
       async enqueue(...args: unknown[]) {
         told.push(args);
       },
     },
-    realtime: { async emit() {} },
-    logger: { error() {}, warn() {}, info() {}, debug() {} },
+    realtime: {
+      async emit(...args: unknown[]) {
+        emitted.push(args);
+      },
+    },
+    logger: silentLogger,
     events: { async publish() {} },
   } as never);
-  return { svc, lookups, created, told };
+  return { svc, lookups, created, told, emitted };
 }
 
-const ask = (svc: HaggleService, productId: string, who: never = asCustomer) =>
+const ask = (svc: HaggleService, productId: string, who: RequestContext = asCustomer) =>
   runWithContext(who, () => svc.ask({ productId, askedPrice: 8_000 }));
 
 describe('asking a stall for a discount', () => {
@@ -157,12 +152,19 @@ describe('asking a stall for a discount', () => {
 
   it('works for goods of a live stall, and of one that is only closed for now', async () => {
     for (const id of ['p-open', 'p-closed-for-now']) {
-      const { svc, created, told } = service();
+      const { svc, created, told, emitted } = service();
       await ask(svc, id);
       expect(created, id).toHaveLength(1);
       expect(created[0]).toMatchObject({ tenantId: 't1', customerId: 'cust-1', productId: id });
-      // The stall's owner hears about it.
-      expect(told, id).toHaveLength(1);
+      // The desk hears about it on the city's board; no push goes to the stall's vendor.
+      expect(told, id).toEqual([]);
+      expect(emitted, id).toEqual([
+        [
+          'operator:tashkent',
+          WS_EVENT.OPERATOR_REQUEST,
+          { kind: 'haggle', id: 'ask-1', storeId: `store-of-${id}`, cityId: 'tashkent' },
+        ],
+      ]);
     }
   });
 
@@ -175,11 +177,12 @@ describe('asking a stall for a discount', () => {
     expect(created[0]).toMatchObject({ tenantId: 't2' });
   });
 
-  it('is a 404 for a good of another tenant: nothing is created and no stall is told', async () => {
-    const { svc, created, told } = service();
+  it('is a 404 for a good of another tenant: nothing is created and the desk is not told', async () => {
+    const { svc, created, told, emitted } = service();
     await expect(ask(svc, 'p-other-tenant')).rejects.toBeInstanceOf(NotFoundError);
     expect(created).toEqual([]);
     expect(told).toEqual([]);
+    expect(emitted).toEqual([]);
   });
 
   it('is a 404 for a good in a stall the public cannot see, in any of the ways a stall is shut', async () => {
@@ -191,10 +194,11 @@ describe('asking a stall for a discount', () => {
       'p-suspended-vendor',
       'p-rejected-vendor',
     ]) {
-      const { svc, created, told } = service();
+      const { svc, created, told, emitted } = service();
       await expect(ask(svc, id), id).rejects.toBeInstanceOf(NotFoundError);
       expect(created, id).toEqual([]);
       expect(told, id).toEqual([]);
+      expect(emitted, id).toEqual([]);
     }
   });
 
@@ -224,11 +228,10 @@ describe('the stall arrivals route (POST /stores/:id/arrivals)', () => {
     registerErrorHandler(app);
     app.addHook('onRequest', async (request) => {
       request.user = {
-        id: 'user-vendor',
+        id: 'user-operator',
         tenantId: 't1',
-        roles: ['VENDOR'],
-        permissions: effectivePermissions(['VENDOR']),
-        vendorId: 'vendor-1',
+        roles: ['OPERATOR'],
+        permissions: effectivePermissions(['OPERATOR']),
       } as never;
     });
     await app.register(storesRoutes(everything), { prefix: '/stores' });

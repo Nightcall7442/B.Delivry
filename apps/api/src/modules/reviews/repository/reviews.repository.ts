@@ -4,6 +4,7 @@
 import type { Prisma, Review } from '@prisma/client';
 import { BaseRepository } from '../../../common/base/base.repository.js';
 import { ConflictError } from '../../../common/errors/domain.errors.js';
+import { isUniqueViolation } from '../../../common/errors/database.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import type {
   CreateReviewInput,
@@ -29,7 +30,7 @@ export class ReviewsRepository extends BaseRepository {
       });
     } catch (error) {
       // Two taps on "send" both pass the exists() check; the unique key is what lets only one in.
-      if ((error as { code?: string } | null)?.code === 'P2002') {
+      if (isUniqueViolation(error)) {
         throw new ConflictError('You have already reviewed this');
       }
       throw error;

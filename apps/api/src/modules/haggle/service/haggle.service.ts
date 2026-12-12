@@ -1,31 +1,24 @@
 /**
- * Торг. A customer names a per-unit price for one product; the stall answers
- * with yes, no, or its own number. Yes makes that number the customer's
+ * Торг. A customer names a per-unit price for one product; the desk answers for
+ * the stall with yes, no, or its own number. Yes makes that number the customer's
  * personal price for a day — the order pricing reads it, nothing else does.
  */
-import { HAGGLE, PERMISSION, type Currency } from '@bazar/constants';
+import { HAGGLE, type Currency } from '@bazar/constants';
 import { TEMPLATE } from '@bazar/notifications';
 import { money } from '@bazar/payments';
-import type { DiscountRequest, PrismaClient } from '@prisma/client';
-import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import {
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-} from '../../../common/errors/domain.errors.js';
-import type { JobQueue } from '../../../infrastructure/redis/queue.js';
-import type { RealtimePublisher } from '../../../infrastructure/redis/realtime-events.js';
+import { WS_EVENT } from '@bazar/types';
+import type { DiscountRequest } from '@prisma/client';
+import { toHaggleDto } from '../../../common/dto/index.js';
+import { ConflictError, NotFoundError } from '../../../common/errors/domain.errors.js';
 import { JOB, QUEUE } from '../../../jobs/queues.js';
 import { room } from '../../../websocket/rooms.js';
-import { WS_EVENT } from '@bazar/types';
-import { toHaggleDto } from '../../../common/dto/index.js';
 import { purchasableStoreWhere } from '../../catalog/domain/visibility.js';
+import {
+  StallDeskService,
+  type StallDeskServiceDeps,
+} from '../../stores/service/stall-desk.service.js';
 
-export interface HaggleServiceDeps extends ServiceDeps {
-  prisma: PrismaClient;
-  queue: JobQueue;
-  realtime: RealtimePublisher;
-}
+export type HaggleServiceDeps = StallDeskServiceDeps;
 
 export type HaggleRow = DiscountRequest & {
   product: { name: unknown; price: number; currency: string; storeId: string };
@@ -33,18 +26,7 @@ export type HaggleRow = DiscountRequest & {
 
 const INCLUDE = { product: { select: { name: true, price: true, currency: true, storeId: true } } };
 
-export class HaggleService extends BaseService {
-  private readonly prisma: PrismaClient;
-  private readonly queue: JobQueue;
-  private readonly realtime: RealtimePublisher;
-
-  constructor(deps: HaggleServiceDeps) {
-    super(deps);
-    this.prisma = deps.prisma;
-    this.queue = deps.queue;
-    this.realtime = deps.realtime;
-  }
-
+export class HaggleService extends StallDeskService {
   async ask(input: {
     productId: string;
     askedPrice: number;
@@ -66,7 +48,7 @@ export class HaggleService extends BaseService {
         price: true,
         currency: true,
         name: true,
-        store: { select: { vendorId: true, name: true } },
+        store: { select: { cityId: true } },
       },
     });
     if (product === null) throw new NotFoundError('Product', input.productId);
@@ -98,25 +80,12 @@ export class HaggleService extends BaseService {
       include: INCLUDE,
     });
 
-    // The stall owner hears about it; the vendor's user id is the notification target.
-    const vendor = await this.prisma.vendor.findUnique({
-      where: { id: product.store.vendorId },
-      select: { userId: true },
+    await this.notifyDesk({
+      kind: 'haggle',
+      id: row.id,
+      storeId: row.storeId,
+      cityId: product.store.cityId,
     });
-    if (vendor !== null) {
-      const name = (product.name as Record<string, string>)['ru'] ?? '';
-      await this.queue.enqueue(QUEUE.NOTIFICATIONS, JOB.SEND_NOTIFICATION, {
-        tenantId: row.tenantId,
-        userId: vendor.userId,
-        template: TEMPLATE.PROMO,
-        params: {
-          title: 'Просят скидку',
-          body: `${name}: ${input.askedPrice / 100} вместо ${product.price / 100} сум${input.message ? ` — «${input.message}»` : ''}`,
-        },
-        deepLink: `/stores/${product.storeId}`,
-        idempotencyKey: `notify:haggle:${row.id}`,
-      });
-    }
     return row;
   }
 
@@ -131,7 +100,18 @@ export class HaggleService extends BaseService {
     });
   }
 
-  /** What a stall has on the table. Vendors see their own stalls; the desk any. */
+  /** Every ask still waiting for an answer, across the stalls: the desk's queue, oldest first. */
+  async open(): Promise<HaggleRow[]> {
+    this.assertStallDesk();
+    return this.prisma.discountRequest.findMany({
+      where: { tenantId: this.tenantId(), status: 'PENDING', expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      include: INCLUDE,
+    });
+  }
+
+  /** What one stall has on the table, answered or not: the desk's view of that stall. */
   async forStore(storeId: string): Promise<HaggleRow[]> {
     await this.assertStoreAccess(storeId);
     return this.prisma.discountRequest.findMany({
@@ -148,6 +128,12 @@ export class HaggleService extends BaseService {
     });
   }
 
+  /**
+   * The desk's yes, no or counter. Several operators work the same queue, so the answer is written
+   * only if the ask is still waiting and has not run out — checked in the write itself, not on the
+   * row read before it: of two answers at once one stands, and the other gets a 409 and sends
+   * nothing to the customer.
+   */
   async answer(
     id: string,
     input: { accept: boolean; price?: number | undefined; reply?: string | undefined },
@@ -158,22 +144,45 @@ export class HaggleService extends BaseService {
     });
     if (row === null) throw new NotFoundError('Discount request', id);
     await this.assertStoreAccess(row.storeId);
-    if (row.status !== 'PENDING') throw new ConflictError('Already answered');
 
     const offeredPrice = input.accept ? (input.price ?? row.askedPrice) : null;
     if (offeredPrice !== null && offeredPrice > row.product.price) {
       throw new ConflictError('A counter above the list price is not a discount');
     }
-    const updated = await this.prisma.discountRequest.update({
-      where: { id },
+    // The same floor as the customer's ask: a mistyped counter (a zero too few) would otherwise
+    // become this customer's price for a day, and the order pricing takes it as it is.
+    if (offeredPrice !== null && offeredPrice < row.product.price * HAGGLE.MIN_SHARE) {
+      throw new ConflictError(
+        `A price below ${HAGGLE.MIN_SHARE * 100}% of the list price is too deep a cut`,
+      );
+    }
+    const now = new Date();
+    const { count } = await this.prisma.discountRequest.updateMany({
+      where: { id, tenantId: this.tenantId(), status: 'PENDING', expiresAt: { gt: now } },
       data: {
         status: input.accept ? 'ACCEPTED' : 'DECLINED',
         offeredPrice,
         reply: input.reply ?? null,
-        expiresAt: input.accept
-          ? new Date(Date.now() + HAGGLE.PRICE_TTL_HOURS * 3_600_000)
-          : row.expiresAt,
+        // A yes is the customer's price for a day from now; a no keeps the ask's own deadline.
+        ...(input.accept
+          ? { expiresAt: new Date(now.getTime() + HAGGLE.PRICE_TTL_HOURS * 3_600_000) }
+          : {}),
       },
+    });
+    if (count === 0) {
+      // Say which: another operator was first, or the ask ran out before anyone answered.
+      const latest = await this.prisma.discountRequest.findFirst({
+        where: { id, tenantId: this.tenantId() },
+        select: { status: true },
+      });
+      throw new ConflictError(
+        latest?.status === 'ACCEPTED' || latest?.status === 'DECLINED'
+          ? 'Already answered'
+          : 'The ask has expired: the customer has to ask again',
+      );
+    }
+    const updated = await this.prisma.discountRequest.findFirstOrThrow({
+      where: { id, tenantId: this.tenantId() },
       include: INCLUDE,
     });
 
@@ -214,26 +223,6 @@ export class HaggleService extends BaseService {
     return new Map(
       rows.flatMap((row) => (row.offeredPrice === null ? [] : [[row.productId, row.offeredPrice]])),
     );
-  }
-
-  private async assertStoreAccess(storeId: string): Promise<void> {
-    const store = await this.prisma.store.findFirst({
-      where: { id: storeId, tenantId: this.tenantId() },
-      select: { vendorId: true, tenantId: true },
-    });
-    if (store === null) throw new NotFoundError('Store', storeId);
-    // The desk is whoever may read every order; a token without a vendorId is not that.
-    const staff = this.currentUser().permissions.includes(PERMISSION.ORDER_READ_ANY);
-    this.authorize(
-      PERMISSION.STORE_WRITE,
-      staff ? undefined : { vendorId: store.vendorId, tenantId: store.tenantId },
-    );
-  }
-
-  private callerCustomerId(): string {
-    const user = this.currentUser();
-    if (user.customerId === undefined) throw new ForbiddenError('Customer profile required');
-    return user.customerId;
   }
 
   /** Money helper for callers that hold a row. */

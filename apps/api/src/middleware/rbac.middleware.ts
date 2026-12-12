@@ -47,13 +47,6 @@ export const requireCourier: preHandlerHookHandler = async (request) => {
   }
 };
 
-export const requireVendor: preHandlerHookHandler = async (request) => {
-  const user = principal(request);
-  if (user.vendorId === undefined) {
-    throw new ForbiddenError('Vendor profile required');
-  }
-};
-
 export const requireCustomer: preHandlerHookHandler = async (request) => {
   const user = principal(request);
   if (user.customerId === undefined) {

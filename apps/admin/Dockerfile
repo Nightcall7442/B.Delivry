@@ -1,4 +1,4 @@
-# The vendor cabinet + dispatcher desk (apps/admin) as one image, the same shape
+# The dispatcher desk and admin panel (apps/admin) as one image, the same shape
 # as the web image: pnpm-filtered install, standalone Next build, run on $PORT.
 FROM node:22-alpine AS build
 RUN corepack enable && corepack prepare pnpm@10.28.0 --activate

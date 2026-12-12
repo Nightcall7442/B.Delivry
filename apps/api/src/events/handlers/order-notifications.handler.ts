@@ -13,15 +13,10 @@ import type { OrdersService } from '../../modules/orders/service/orders.service.
 import { PAYMENT_EVENT } from '../../modules/payments/domain/payment.events.js';
 import type { EventBus } from '../event-bus.js';
 
-/**
- * For the one message that goes to a phone without an account (the order's recipient), and the one
- * that goes to the stall's vendor.
- */
+/** For the one message that goes to a phone without an account (the order's recipient). */
 export interface RecipientDeps {
   orders: OrdersService;
   notifications: NotificationsService;
-  /** The user behind the vendor that owns this stall; null when the stall is unknown. */
-  vendorUserOf: (storeId: string) => Promise<string | null>;
 }
 
 /**
@@ -51,20 +46,22 @@ export function registerOrderNotificationHandlers(
     });
   };
 
-  // The stall hears of a new order in the seller app while it is open; this is what reaches the
-  // phone when it is not (Telegram once the vendor has linked the bot, the in-app list always).
-  events.on(ORDER_EVENT.CREATED, async (event) => {
-    const { orderId, number, storeId, itemCount } = event.payload;
-    const userId = await recipient.vendorUserOf(storeId);
-    if (userId === null) return;
+  // The courier waits at the counter: the customer is asked at once, with the minutes they have.
+  events.on(ORDER_EVENT.SUBSTITUTION_ASKED, async (event) => {
+    const { orderId, number, customerId, askId, name, dueAt, createdAt } = event.payload;
+    const minutes = Math.max(
+      1,
+      Math.round((new Date(dueAt).getTime() - new Date(createdAt).getTime()) / 60_000),
+    );
+    const key = `notify:substitution:${askId}`;
     await send({
       tenantId: event.tenantId,
-      userId,
-      template: TEMPLATE.STORE_NEW_ORDER,
-      params: { orderNumber: number, itemCount },
+      userId: customerId,
+      template: TEMPLATE.ORDER_SUBSTITUTION_ASK,
+      params: { orderNumber: number, item: name['ru'] ?? Object.values(name)[0] ?? '', minutes },
       orderId,
-      deepLink: `/order/${orderId}`,
-      idempotencyKey: `notify:${orderId}:store-new`,
+      deepLink: `/orders/${orderId}`,
+      idempotencyKey: key,
     });
   });
 

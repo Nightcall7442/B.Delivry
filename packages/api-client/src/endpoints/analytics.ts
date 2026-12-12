@@ -1,4 +1,4 @@
-/** Endpoint functions for /analytics — the vendor's revenue, the desk's dashboard, demand. */
+/** Endpoint functions for /analytics — the desk's sales dashboard, and demand. */
 import type { AnalyticsQuery, DemandReportDto, SalesReportDto } from '@bazar/types';
 
 import type { Http } from '../client.js';

@@ -21,20 +21,20 @@ const COURIER: readonly Permission[] = [
   PERMISSION.PRODUCT_READ,
 ];
 
-const VENDOR: readonly Permission[] = [
-  PERMISSION.ORDER_READ,
-  PERMISSION.ORDER_UPDATE,
-  // To decline an order of their own stall before the courier has the goods (see standingOn).
-  PERMISSION.ORDER_CANCEL,
-  PERMISSION.PRODUCT_READ,
-  PERMISSION.PRODUCT_WRITE,
-  PERMISSION.STORE_READ,
-  PERMISSION.STORE_WRITE,
-  PERMISSION.PAYMENT_READ,
-  PERMISSION.ANALYTICS_READ,
-];
+/**
+ * A vendor is who a stall belongs to and is paid out to, not someone who works in the system: the
+ * desk confirms and declines the orders, answers «попросить скидку» and «Покажите товар», and keeps
+ * prices and stock. The role stays so the desk can see who has been approved; it grants nothing.
+ */
+const VENDOR: readonly Permission[] = [];
 
-/** Support/dispatch desk: sees everything operational, touches no settings or money rules. */
+/**
+ * Support/dispatch desk: runs the orders and the stalls day to day — confirms, declines, assigns,
+ * keeps every shelf's prices and stock, each stall's card and hours, opens and closes a live stall
+ * for the day — and touches no settings or money rules. Whether a stall trades at all (approval,
+ * suspension, removal) and its chain stay with `vendor:write`, its order minimums with
+ * `pricing:write`: the admins' (see stores.service).
+ */
 const OPERATOR: readonly Permission[] = [
   PERMISSION.ORDER_READ,
   PERMISSION.ORDER_READ_ANY,
@@ -45,8 +45,10 @@ const OPERATOR: readonly Permission[] = [
   PERMISSION.COURIER_READ,
   PERMISSION.CUSTOMER_READ,
   PERMISSION.STORE_READ,
+  PERMISSION.STORE_WRITE,
   PERMISSION.VENDOR_READ,
   PERMISSION.PRODUCT_READ,
+  PERMISSION.PRODUCT_WRITE,
   PERMISSION.PAYMENT_READ,
   PERMISSION.SUPPORT_HANDLE,
   PERMISSION.ANALYTICS_READ,
@@ -54,9 +56,7 @@ const OPERATOR: readonly Permission[] = [
 
 const ADMIN: readonly Permission[] = [
   ...OPERATOR,
-  PERMISSION.PRODUCT_WRITE,
   PERMISSION.CATEGORY_WRITE,
-  PERMISSION.STORE_WRITE,
   PERMISSION.VENDOR_WRITE,
   PERMISSION.COURIER_WRITE,
   PERMISSION.USER_READ,

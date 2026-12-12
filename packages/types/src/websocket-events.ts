@@ -2,9 +2,9 @@
  * websocket-events types / DTOs.
  */
 import type { HaggleDto } from './haggle.js';
-import type { ChatMessageDto } from './order.js';
+import type { ChatMessageDto, SubstitutionAskDto } from './order.js';
 import type { OrderStatus, PaymentStatus } from '@bazar/constants';
-import type { Id, LatLngDto } from './common.js';
+import type { Id, IsoDateTime, LatLngDto } from './common.js';
 import type { DeliveryOfferDto } from './delivery.js';
 import type { NotificationDto } from './notification.js';
 
@@ -18,7 +18,9 @@ export const WS_EVENT = {
   ORDER_REPRICED: 'order.repriced',
   /** A chat line for the order's thread. */
   ORDER_MESSAGE: 'order.message',
-  /** The vendor answered a discount request. */
+  /** The courier asked about a line the stall did not have, or the question was answered. */
+  ORDER_SUBSTITUTION: 'order.substitution',
+  /** The desk answered a discount request for the stall. */
   HAGGLE_ANSWERED: 'haggle.answered',
   COURIER_LOCATION: 'courier.location',
   DELIVERY_OFFER: 'delivery.offer',
@@ -26,8 +28,16 @@ export const WS_EVENT = {
   /** The desk handed this courier a delivery without an offer. */
   DELIVERY_ASSIGNED: 'delivery.assigned',
   NOTIFICATION: 'notification',
-  STORE_NEW_ORDER: 'store.new_order',
   OPERATOR_ORDER_UPSERT: 'operator.order_upsert',
+  /** A customer asked a stall for a discount or a live photo: the desk answers for the stall. */
+  OPERATOR_REQUEST: 'operator.request',
+  /**
+   * Something on the board needs a person: an order waited for the desk past its deadline, a good
+   * a courier found missing, a courier search that found nobody.
+   */
+  OPERATOR_ATTENTION: 'operator.attention',
+  /** A customer asked for a photo of a good at the stall this courier is buying at. */
+  COURIER_LOOK_REQUEST: 'courier.look_request',
 } as const;
 
 export type WsEventName = (typeof WS_EVENT)[keyof typeof WS_EVENT];
@@ -62,14 +72,45 @@ export interface ServerEvents {
   [WS_EVENT.ORDER_PAYMENT_UPDATED]: { orderId: Id | null; paymentStatus: PaymentStatus };
   [WS_EVENT.ORDER_REPRICED]: { orderId: Id; previousTotal: number; total: number };
   [WS_EVENT.ORDER_MESSAGE]: ChatMessageDto;
+  /** The whole question as it stands now: open (answer null) or settled. */
+  [WS_EVENT.ORDER_SUBSTITUTION]: SubstitutionAskDto & { orderId: Id };
   [WS_EVENT.HAGGLE_ANSWERED]: HaggleDto;
   [WS_EVENT.COURIER_LOCATION]: CourierLocationEvent;
   [WS_EVENT.DELIVERY_OFFER]: DeliveryOfferDto;
   [WS_EVENT.DELIVERY_OFFER_EXPIRED]: { deliveryId: Id };
   [WS_EVENT.DELIVERY_ASSIGNED]: { deliveryId: Id; orderId: Id };
   [WS_EVENT.NOTIFICATION]: NotificationDto;
-  [WS_EVENT.STORE_NEW_ORDER]: { orderId: Id; number: string; itemCount: number };
-  [WS_EVENT.OPERATOR_ORDER_UPSERT]: OrderStatusChangedEvent & { cityId: Id };
+  /** A new order (previousStatus null) or a move of one, on the city's desk board. */
+  [WS_EVENT.OPERATOR_ORDER_UPSERT]: Omit<OrderStatusChangedEvent, 'previousStatus'> & {
+    previousStatus: OrderStatus | null;
+    cityId: Id;
+  };
+  [WS_EVENT.OPERATOR_REQUEST]: { kind: 'haggle' | 'look'; id: Id; storeId: Id; cityId: Id };
+  [WS_EVENT.OPERATOR_ATTENTION]:
+    | {
+        kind: 'order.overdue';
+        orderId: Id;
+        number: string;
+        cityId: Id;
+        waitedMinutes: number;
+      }
+    | {
+        /** A courier found a good missing: it is off sale until `until`. */
+        kind: 'product.hidden';
+        productId: Id;
+        storeId: Id;
+        cityId: Id;
+        name: string;
+        until: IsoDateTime;
+      }
+    | {
+        /** The automatic search ran its time and nobody took the order: a person has to assign it. */
+        kind: 'courier.not_found';
+        orderId: Id;
+        number: string;
+        cityId: Id;
+      };
+  [WS_EVENT.COURIER_LOOK_REQUEST]: { lookId: Id; storeId: Id };
 }
 
 export interface WsMessage<K extends WsEventName = WsEventName> {

@@ -12,8 +12,14 @@ describe('guarantees', () => {
   });
 
   it('refunds past the tolerance, not at it', () => {
-    expect(lateRefundDue({ promisedAt: at(0), deliveredAt: at(20) })).toBe(false);
-    expect(lateRefundDue({ promisedAt: at(0), deliveredAt: at(21) })).toBe(true);
+    const totals = { deliveryFee: { amount: 15_000 } };
+    expect(lateRefundDue({ promisedAt: at(0), deliveredAt: at(20), totals })).toBe(false);
+    expect(lateRefundDue({ promisedAt: at(0), deliveredAt: at(21), totals })).toBe(true);
+  });
+
+  it('promises no refund for a delivery that cost nothing, as the API pays none', () => {
+    const free = { deliveryFee: { amount: 0 } };
+    expect(lateRefundDue({ promisedAt: at(0), deliveredAt: at(45), totals: free })).toBe(false);
   });
 
   it('keeps the freshness window open for two hours after the door', () => {

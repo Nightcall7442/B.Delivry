@@ -5,11 +5,7 @@ import { LIMITS, type Currency } from '@bazar/constants';
 import { money, multiply, sumMoney, zero } from '@bazar/payments';
 import { unitPriceFor } from '@bazar/storefront';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
-import {
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-} from '../../../common/errors/domain.errors.js';
+import { ConflictError, NotFoundError } from '../../../common/errors/domain.errors.js';
 import type { PrismaTransaction } from '../../../common/base/base.repository.js';
 import type { CatalogService } from '../../catalog/service/catalog.service.js';
 import type { CartRepository, CartWithItems } from '../repository/cart.repository.js';
@@ -30,12 +26,6 @@ export class CartService extends BaseService {
     this.catalog = deps.catalog;
   }
 
-  private customerId(): string {
-    const id = this.currentUser().customerId;
-    if (id === undefined) throw new ForbiddenError('Customer profile required');
-    return id;
-  }
-
   /**
    * Every read reconciles against the live catalog: a bazaar price can change
    * between adding tomatoes and checking out, and the customer must see that
@@ -47,7 +37,7 @@ export class CartService extends BaseService {
   }
 
   private async read(storeId: string): Promise<CartView> {
-    const cart = await this.repository.ensure(this.customerId(), storeId);
+    const cart = await this.repository.ensure(this.callerCustomerId(), storeId);
     return this.toView(cart);
   }
 
@@ -57,7 +47,7 @@ export class CartService extends BaseService {
   }
 
   async list(): Promise<CartView[]> {
-    const carts = await this.repository.listForCustomer(this.customerId());
+    const carts = await this.repository.listForCustomer(this.callerCustomerId());
     return Promise.all(carts.map((cart) => this.toView(cart)));
   }
 
@@ -114,7 +104,7 @@ export class CartService extends BaseService {
   }
 
   async addItem(input: AddItemInput): Promise<CartView> {
-    const customerId = this.customerId();
+    const customerId = this.callerCustomerId();
     const products = await this.catalog.getPurchasable(input.storeId, [input.productId]);
     const product = products.get(input.productId);
     if (product === undefined) throw new NotFoundError('Product', input.productId);
@@ -155,7 +145,7 @@ export class CartService extends BaseService {
     comment?: string,
   ): Promise<CartView> {
     await this.assertStore(storeId);
-    const cart = await this.repository.ensure(this.customerId(), storeId);
+    const cart = await this.repository.ensure(this.callerCustomerId(), storeId);
     const item = await this.repository.findItem(cart.id, itemId);
     if (item === null) throw new NotFoundError('Cart item', itemId);
 
@@ -170,7 +160,7 @@ export class CartService extends BaseService {
 
   async removeItem(storeId: string, itemId: string): Promise<CartView> {
     await this.assertStore(storeId);
-    const cart = await this.repository.ensure(this.customerId(), storeId);
+    const cart = await this.repository.ensure(this.callerCustomerId(), storeId);
     const item = await this.repository.findItem(cart.id, itemId);
     if (item === null) throw new NotFoundError('Cart item', itemId);
     await this.repository.removeItem(itemId);
@@ -208,7 +198,7 @@ export class CartService extends BaseService {
   }
 
   async clearOwn(storeId: string): Promise<void> {
-    await this.repository.clear(this.customerId(), storeId);
+    await this.repository.clear(this.callerCustomerId(), storeId);
   }
 
   zeroFor(currency: Currency) {

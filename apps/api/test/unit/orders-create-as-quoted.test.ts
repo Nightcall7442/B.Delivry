@@ -15,6 +15,7 @@ import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import { systemContext } from '../../src/common/types/request-context.js';
 import { OrdersService } from '../../src/modules/orders/service/orders.service.js';
 import { PricingRepository } from '../../src/modules/pricing/repository/pricing.repository.js';
+import { silentLogger } from '../support/index.js';
 
 const asCustomer = {
   ...systemContext('t1', 'r1', 'ru'),
@@ -117,9 +118,9 @@ describe('an order is charged as quoted', () => {
         },
       },
       promotions: {},
-      logger: { error() {}, warn() {}, info() {}, debug() {} },
+      logger: silentLogger,
       events: { async publish() {} },
-      autoConfirm: async () => false,
+      decideOnPlacement: async () => false,
     } as never);
 
     await runWithContext(asCustomer, () =>

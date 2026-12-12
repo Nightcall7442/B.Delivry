@@ -14,6 +14,25 @@ import { BaseRepository, type PrismaTransaction } from '../../../common/base/bas
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import type { CourierCandidate, CreateDeliveryInput, DeliveryListFilters } from '../types/index.js';
 
+/**
+ * A trip names its order and its stall: the history reads as history, and a courier on a trip with
+ * several stalls sees which stall a question comes from. The order's money is read along, so the
+ * courier is told what is still due at the door (`dueAtDoor`) before handing the bag over.
+ */
+const TRIP_INCLUDE = {
+  order: {
+    select: {
+      number: true,
+      storeId: true,
+      store: { select: { name: true } },
+      paymentMethod: true,
+      paymentStatus: true,
+      total: true,
+      currency: true,
+    },
+  },
+} satisfies Prisma.DeliveryInclude;
+
 /** Statuses of a trip that is still the courier's to carry. */
 export const ACTIVE_DELIVERY_STATUSES: DeliveryStatus[] = [
   'ASSIGNED',
@@ -58,7 +77,7 @@ export class DeliveryRepository extends BaseRepository {
   }
 
   async findById(id: string): Promise<Delivery | null> {
-    return this.prisma.delivery.findFirst({ where: this.scoped({ id }) });
+    return this.prisma.delivery.findFirst({ where: this.scoped({ id }), include: TRIP_INCLUDE });
   }
 
   async findByOrder(orderId: string): Promise<Delivery | null> {
@@ -99,8 +118,7 @@ export class DeliveryRepository extends BaseRepository {
       (page) =>
         this.prisma.delivery.findMany({
           where,
-          // The trip list names the order and the stall, so a courier's history reads as history.
-          include: { order: { select: { number: true, store: { select: { name: true } } } } },
+          include: TRIP_INCLUDE,
           orderBy: { createdAt: 'desc' },
           ...page,
         }),
@@ -313,6 +331,14 @@ export class DeliveryRepository extends BaseRepository {
     });
   }
 
+  /** A trip's pay, set again while nobody carries it yet: a courier who took it keeps what was offered. */
+  async setPayout(deliveryId: string, payout: number): Promise<void> {
+    await this.prisma.delivery.updateMany({
+      where: this.scoped({ id: deliveryId, courierId: null }),
+      data: { payout },
+    });
+  }
+
   async setHandoverCode(deliveryId: string, code: string): Promise<void> {
     await this.prisma.delivery.updateMany({
       where: this.scoped({ id: deliveryId }),
@@ -329,6 +355,7 @@ export class DeliveryRepository extends BaseRepository {
         status: { in: ACTIVE_DELIVERY_STATUSES },
         ...ORDER_STILL_OPEN,
       },
+      include: TRIP_INCLUDE,
       orderBy: { assignedAt: 'asc' },
     });
   }

@@ -53,8 +53,10 @@ describe('progressAt', () => {
     expect(at(10).courier).toBeNull();
   });
 
-  it('lets the customer cancel only until the goods are picked up', () => {
+  it('lets the customer cancel only until the courier reaches the stall', () => {
     expect(at(30).cancellable).toBe(true);
+    // At the stall the courier is already buying: from here it is support's call.
+    expect(at(60).cancellable).toBe(false);
     expect(at(120).cancellable).toBe(false);
     expect(
       progressAt({ ...order, cancelledAt: new Date().toISOString() }, placedAt + 500_000).status,

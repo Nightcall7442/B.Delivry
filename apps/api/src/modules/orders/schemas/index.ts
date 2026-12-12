@@ -11,20 +11,22 @@ export {
   quoteGroupOrderSchema,
   orderStatusSchema,
   quoteOrderSchema,
+  substitutionAnswerSchema,
 } from '@bazar/validation';
 
-import { PAYMENT_METHOD, PAYMENT_STATUS } from '@bazar/constants';
+import { FIELD_LIMITS, PAYMENT_METHOD, PAYMENT_STATUS } from '@bazar/constants';
 import { idSchema, listQuerySchema, orderStatusSchema, queryBoolean } from '@bazar/validation';
 import { z } from 'zod';
 
 export const orderIdParamsSchema = z.object({ id: idSchema });
+export const orderItemParamsSchema = z.object({ id: idSchema, itemId: idSchema });
+export const substitutionAskParamsSchema = z.object({ id: idSchema, askId: idSchema });
 
 export const orderNumberParamsSchema = z.object({
   number: z.string().trim().min(4).max(32),
 });
 
 export const ordersListQuerySchema = listQuerySchema.extend({
-  as: z.literal('store').optional(),
   status: z.union([orderStatusSchema, z.array(orderStatusSchema)]).optional(),
   customerId: idSchema.optional(),
   courierId: idSchema.optional(),
@@ -53,7 +55,7 @@ export const courierActionSchema = z.object({
     'delivered',
     'failed',
   ]),
-  comment: z.string().trim().max(500).optional(),
+  comment: z.string().trim().max(FIELD_LIMITS.COMMENT_MAX_LENGTH).optional(),
 });
 
 export type OrdersListQuery = z.infer<typeof ordersListQuerySchema>;

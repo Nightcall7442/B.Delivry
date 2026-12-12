@@ -15,6 +15,7 @@ const look = (id: string, productId: string, createdAt: string): ProductLookDto 
   status: 'WAITING',
   photoUrl: null,
   answeredAt: null,
+  source: null,
   expiresAt: '2026-10-05T12:00:00Z',
 });
 

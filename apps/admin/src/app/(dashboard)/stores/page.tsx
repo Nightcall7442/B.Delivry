@@ -5,30 +5,24 @@ import type { StoreDto } from '@bazar/types';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
-import { useAuth } from '@/features/auth';
 import { api } from '@/lib/api';
 
 /** The stalls as the customer sees them — the counter photo with a cardboard sign hung on it. */
 export default function StoresPage() {
-  const { isVendor } = useAuth();
   const [stores, setStores] = useState<StoreDto[]>([]);
   useEffect(() => {
-    (isVendor
-      ? api().stores.mine()
-      : api()
-          .stores.list({ pageSize: 100 })
-          .then((p) => p.items)
-    )
+    // Every stall, in review and closed ones too: the desk runs them all.
+    api()
+      .stores.all()
       .then(setStores)
       .catch(() => undefined);
-  }, [isVendor]);
+  }, []);
   return (
     <div>
-      <h1 className="font-display text-headline font-bold">
-        {isVendor ? 'Мои прилавки' : 'Прилавки'}
-      </h1>
+      <h1 className="font-display text-headline font-bold">Прилавки</h1>
       <p className="mt-2 text-lead">
-        Цены, остатки, фото и выручка; утром — отметить, что привезли, и разослать покупателям.
+        Прилавки ведёт диспетчерская: цены, остатки, фото и выручка; утром — отметить, что привезли,
+        и разослать покупателям.
       </p>
       <div className="mt-6 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
         {stores.map((store, i) => {

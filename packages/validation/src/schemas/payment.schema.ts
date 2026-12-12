@@ -3,7 +3,7 @@
  */
 import { PAYMENT_METHOD, PAYMENT_STATUS } from '@bazar/constants';
 import { z } from 'zod';
-import { idSchema, isoDateSchema, positiveMoneySchema } from './common.schema.js';
+import { idSchema, isoDateSchema, positiveMoneySchema, reasonSchema } from './common.schema.js';
 
 export const paymentMethodSchema = z.nativeEnum(PAYMENT_METHOD);
 export const paymentStatusSchema = z.nativeEnum(PAYMENT_STATUS);
@@ -31,7 +31,7 @@ export const createPaymentSchema = z
 export const refundPaymentSchema = z.object({
   /** Omit for a full refund. */
   amount: positiveMoneySchema.optional(),
-  reason: z.string().trim().min(3).max(500),
+  reason: reasonSchema,
 });
 
 export const paymentListQuerySchema = z.object({

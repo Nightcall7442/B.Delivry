@@ -12,19 +12,16 @@ import type { StoreWithSchedule } from '../repository/stores.repository.js';
 import type { StoresService } from '../service/stores.service.js';
 import type { StoresListQuery } from '../schemas/index.js';
 
-/** The stall as shown to someone who does not own it: without the id of the vendor behind it. */
+/** The stall as shown to anyone but the desk: without the id of the vendor behind it. */
 export type StoreView = StoreDto | Omit<StoreDto, 'vendorId'>;
 
 /**
- * Who owns a stall is the desk's and the owner's business; the shop window shows the stall, and
- * no client reads `vendorId` off it. A vendor's id is what the ownership checks compare, so it is
- * not handed out with every card.
+ * Who owns a stall is the desk's business; the shop window shows the stall, and no client reads
+ * `vendorId` off it.
  */
 export function toStoreView(store: StoreWithSchedule, isOpen: boolean, viewer: Viewer): StoreView {
   const dto = toStoreDto(store, isOpen);
-  if (viewer.staff || (viewer.vendorId !== undefined && viewer.vendorId === store.vendorId)) {
-    return dto;
-  }
+  if (viewer.staff) return dto;
   const { vendorId: _vendorId, ...shown } = dto;
   return shown;
 }

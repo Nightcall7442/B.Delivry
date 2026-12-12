@@ -5,7 +5,7 @@
 import type { DeliveryOfferDto } from '@bazar/types';
 import { describe, expect, it } from 'vitest';
 
-import { mergeOffers } from './courier-offers.js';
+import { mergeOffers, receiveOffer, receiveOffers } from './courier-offers.js';
 
 const NOW = Date.parse('2026-09-29T04:43:40Z');
 const offer = (
@@ -24,6 +24,7 @@ const offer = (
   itemCount: 2,
   weightGrams: 1500,
   expiresAt: new Date(NOW + expiresInSeconds * 1000).toISOString(),
+  msLeft: Math.max(0, expiresInSeconds * 1000),
 });
 
 describe('mergeOffers', () => {
@@ -59,5 +60,32 @@ describe('mergeOffers', () => {
   it('puts the offer that expires first on top', () => {
     const merged = mergeOffers([offer('late', 28)], [offer('soon', 9)], new Set(), NOW);
     expect(merged.map((o) => o.deliveryId)).toEqual(['soon', 'late']);
+  });
+});
+
+describe('receiveOffer', () => {
+  // The server's clock says 04:43:40; this phone runs two minutes fast.
+  const fastPhone = NOW + 120_000;
+
+  it('counts the offer down from when it arrived, not from the server’s deadline', () => {
+    const received = receiveOffer(offer('d1', 25), fastPhone);
+    expect(received.expiresAt).toBe(new Date(fastPhone + 25_000).toISOString());
+    // Read against `expiresAt` the fast phone would have dropped it before the courier saw it.
+    expect(mergeOffers([], [offer('d1', 25)], new Set(), fastPhone)).toEqual([]);
+    expect(mergeOffers([], [received], new Set(), fastPhone)).toHaveLength(1);
+  });
+
+  it('keeps the rest of the card as the server sent it', () => {
+    const received = receiveOffer(offer('d1', 25), fastPhone);
+    expect({ ...received, expiresAt: undefined }).toEqual({
+      ...offer('d1', 25),
+      expiresAt: undefined,
+    });
+  });
+
+  it('drops an offer the server says has no time left, whatever the phone’s clock', () => {
+    const slowPhone = NOW - 120_000;
+    const closed = { ...offer('d1', 25), msLeft: 0 };
+    expect(mergeOffers([], receiveOffers([closed], slowPhone), new Set(), slowPhone)).toEqual([]);
   });
 });
