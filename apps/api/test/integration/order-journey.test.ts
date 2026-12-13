@@ -17,12 +17,12 @@
  *
  * Every actor goes through @bazar/api-client, as the apps do; see ./harness.ts.
  */
-import { ApiError } from '@bazar/api-client';
 import { CASHBACK, ORDER_STATUS } from '@bazar/constants';
 import type { CreateOrderDto, DeliveryDto, OrderDto } from '@bazar/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
+  refusal,
   seedWorld,
   signIn,
   startApi,
@@ -34,17 +34,6 @@ import {
 } from './harness.js';
 
 const db = testDatabase();
-
-/** The error the API answered with: its HTTP status and code. */
-async function refusal(promise: Promise<unknown>): Promise<{ status: number; code: string }> {
-  try {
-    await promise;
-  } catch (error) {
-    if (error instanceof ApiError) return { status: error.status, code: error.code };
-    throw error;
-  }
-  throw new Error('the API accepted what it should have refused');
-}
 
 describe.skipIf('skip' in db)(
   `an order from the stall to the door${'skip' in db ? ` (skipped: ${db.skip})` : ''}`,

@@ -10,7 +10,7 @@
  * runs never see each other's rows and the database needs no cleaning between them.
  */
 import { randomUUID } from 'node:crypto';
-import { createApiClient } from '@bazar/api-client';
+import { ApiError, createApiClient } from '@bazar/api-client';
 import { PrismaClient } from '@prisma/client';
 import type { FastifyInstance } from 'fastify';
 
@@ -41,13 +41,18 @@ export interface Api {
   close(): Promise<void>;
 }
 
-export async function startApi(databaseUrl: string): Promise<Api> {
+/** `env` switches on what a suite needs beyond the defaults (a payment gateway's keys, say). */
+export async function startApi(
+  databaseUrl: string,
+  env: Record<string, string> = {},
+): Promise<Api> {
   const config = loadConfig({
     // Long enough for the env schema; a real environment's own secrets win.
     JWT_ACCESS_SECRET: 'e2e-access-secret-0123456789-0123456789',
     JWT_REFRESH_SECRET: 'e2e-refresh-secret-0123456789-0123456789',
     SESSION_SECRET: 'e2e-session-secret-0123456789-0123456789',
     ...process.env,
+    ...env,
     NODE_ENV: 'test',
     DATABASE_URL: databaseUrl,
     // E2E_LOG=error shows what a 500 was about.
@@ -132,6 +137,19 @@ export async function signIn(api: Api, tenantSlug: string, phone: string): Promi
   if (code === undefined) throw new Error(`no code was sent to ${phone}`);
   await app.auth.verifyOtp({ phone, code });
   return app;
+}
+
+/** The error the API answered with: its HTTP status and code. */
+export async function refusal(
+  promise: Promise<unknown>,
+): Promise<{ status: number; code: string }> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof ApiError) return { status: error.status, code: error.code };
+    throw error;
+  }
+  throw new Error('the API accepted what it should have refused');
 }
 
 /** Polls until `check` returns something truthy: the courier search and the money run behind. */
