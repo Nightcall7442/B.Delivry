@@ -90,6 +90,7 @@ export function ShiftScreen() {
     active,
     siblings,
     position,
+    background,
     busy,
     error,
     setOnline,
@@ -213,7 +214,9 @@ export function ShiftScreen() {
               <RNText style={s.slipTitle}>{online ? 'Ждём заказы' : 'Смена не начата'}</RNText>
               <RNText style={s.aside}>
                 {online
-                  ? 'Заказы рядом с вами появятся здесь. Держите приложение открытым.'
+                  ? background
+                    ? 'Заказы рядом с вами появятся здесь. Телефон можно убрать: о заказе придёт уведомление.'
+                    : 'Заказы рядом с вами появятся здесь. Держите приложение открытым.'
                   : 'Включите переключатель наверху, чтобы получать заказы.'}
               </RNText>
             </Paper>
