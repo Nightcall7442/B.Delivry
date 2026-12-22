@@ -29,6 +29,7 @@ import {
 import type { ReactNode } from 'react';
 import { AppState, Platform } from 'react-native';
 
+import { announceOffers, askToRing, toFix, useBackground } from './background';
 import { tripFailure } from './trip-failures';
 
 export type Fix = LatLngDto & { heading?: number };
@@ -41,6 +42,8 @@ interface ShiftApi {
   /** Cross-bazaar: the other stalls of the same trip — one card, one set of steps. */
   siblings: DeliveryDto[];
   position: Fix | null;
+  /** The phone may be pocketed: positions keep going and an offer rings. */
+  background: boolean;
   /** True while a status change or delivery action is in flight. */
   busy: boolean;
   error: string | null;
@@ -83,7 +86,7 @@ const HEARTBEAT_SECONDS = 30;
 const OFFER_POLL_SECONDS = 4;
 
 export function ShiftProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
+  const { user, ready } = useAuth();
   const [courier, setCourier] = useState<CourierDto | null>(null);
   const [offers, setOffers] = useState<DeliveryOfferDto[]>([]);
   const [active, setActive] = useState<DeliveryDto | null>(null);
@@ -136,6 +139,7 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
     const offOffer = realtime.on(WS_EVENT.DELIVERY_OFFER, (offer) => {
       const received = receiveOffer(offer);
       setOffers((current) => mergeOffers(current, [received], dismissed.current));
+      announceOffers([received]).catch(() => undefined);
     });
     const offExpired = realtime.on(WS_EVENT.DELIVERY_OFFER_EXPIRED, ({ deliveryId }) => {
       setOffers((current) => current.filter((o) => o.deliveryId !== deliveryId));
@@ -196,6 +200,11 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
       : active.dropoffPoint;
   }, [active]);
   useLocationStream(online, target, active?.orderId ?? null, setPosition);
+  const signedOut = ready && !user;
+  const background = useBackground(
+    courier ? online : signedOut ? false : null,
+    active?.orderId ?? null,
+  );
 
   const run = useCallback(
     async (action: () => Promise<void>) => {
@@ -220,6 +229,7 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
         if (next && Platform.OS !== 'web') {
           const permission = await Location.requestForegroundPermissionsAsync();
           if (permission.status !== 'granted') throw new Error('Без геолокации на смену не выйти');
+          await askToRing().catch(() => undefined);
         }
         setCourier(await api().couriers.setStatus(next ? 'ONLINE' : 'OFFLINE'));
         if (!next) setOffers([]);
@@ -305,6 +315,7 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
       active,
       siblings,
       position,
+      background,
       busy,
       error,
       setOnline,
@@ -321,6 +332,7 @@ export function ShiftProvider({ children }: { children: ReactNode }) {
       active,
       siblings,
       position,
+      background,
       busy,
       error,
       setOnline,
@@ -379,20 +391,13 @@ function useLocationStream(
         sentAt = Date.now();
         report(fix);
       };
-      const fromLocation = (location: Location.LocationObject): Fix => ({
-        lat: location.coords.latitude,
-        lng: location.coords.longitude,
-        ...(location.coords.heading !== null && location.coords.heading >= 0
-          ? { heading: location.coords.heading }
-          : {}),
-      });
       Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.High,
           timeInterval: PING_SECONDS * 1000,
           distanceInterval: 10,
         },
-        (location) => send(fromLocation(location)),
+        (location) => send(toFix(location)),
       )
         .then((sub) => {
           if (alive) subscription = sub;
@@ -403,7 +408,7 @@ function useLocationStream(
       // before the first offer can reach them.
       Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
         .then((location) => {
-          if (alive) send(fromLocation(location));
+          if (alive) send(toFix(location));
         })
         .catch(() => undefined);
       // Standing still is still a fix: `distanceInterval` keeps a parked phone silent, and a
