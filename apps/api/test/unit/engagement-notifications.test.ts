@@ -7,14 +7,17 @@
  * Real NotificationsService and NotificationsRepository; Prisma and the providers are fakes.
  */
 import { effectivePermissions, type AuthenticatedUser } from '@bazar/auth';
-import { ROLE } from '@bazar/constants';
-import { TEMPLATE } from '@bazar/notifications';
+import { NOTIFICATION_CHANNEL, ROLE } from '@bazar/constants';
+import { TEMPLATE, TEMPLATE_CHANNELS } from '@bazar/notifications';
 import { describe, expect, it } from 'vitest';
 import { ForbiddenError, UnauthorizedError } from '../../src/common/errors/index.js';
 import { runWithContext } from '../../src/common/tenant/tenant-context.js';
 import type { RequestContext } from '../../src/common/types/request-context.js';
 import { NotificationsRepository } from '../../src/modules/notifications/repository/notifications.repository.js';
-import { NotificationsService } from '../../src/modules/notifications/service/notifications.service.js';
+import {
+  NotificationsService,
+  render,
+} from '../../src/modules/notifications/service/notifications.service.js';
 import { silentLogger } from '../support/index.js';
 
 const ctx = (user: AuthenticatedUser | null, tenantId = 't1'): RequestContext => ({
@@ -193,5 +196,15 @@ describe('the notification tables', () => {
     expect(calls).toEqual([
       { op: 'pushToken.deleteMany', args: { where: { token: 'token-token-1', userId: 'alice' } } },
     ]);
+  });
+});
+
+describe('Uzbek texts sent by SMS', () => {
+  const bySms = Object.values(TEMPLATE).filter((key) =>
+    TEMPLATE_CHANNELS[key].includes(NOTIFICATION_CHANNEL.SMS),
+  );
+
+  it.each(bySms)('%s has only plain characters, so a message holds 160 of them', (key) => {
+    expect(render(key, 'uz', {}).body).toMatch(/^[\x20-\x7e]+$/);
   });
 });

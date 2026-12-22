@@ -17,15 +17,22 @@ import { providerErrors } from '../../../infrastructure/telemetry/metrics.js';
 import { estimatedEta, fetchWithTimeout, haversineDistance } from '../map-provider.interface.js';
 
 const CATALOG = 'https://catalog.api.2gis.com/3.0/items';
+const FIELDS = 'items.point,items.adm_div,items.address,items.full_address_name';
 const ROUTING = 'https://routing.api.2gis.com/routing/7.0.0/global';
 
 interface DgisItem {
   id: string;
   name: string;
   full_name?: string;
+  full_address_name?: string;
   address_name?: string;
   point?: { lat: number; lon: number };
   adm_div?: { type: string; name: string }[];
+}
+
+interface DgisCatalogBody {
+  meta?: { code?: number; error?: { message?: string } };
+  result?: { items?: DgisItem[] };
 }
 
 /**
@@ -41,30 +48,54 @@ export class DgisMapProvider implements MapProvider {
     private readonly apiKey: string,
   ) {}
 
-  private async search(query: string, near?: LatLng): Promise<DgisItem[]> {
+  /**
+   * The catalog answers HTTP 200 even to a wrong or expired key: the real status is `meta.code`.
+   * 404 there means nothing was found; anything else is logged, or a dead key would look like
+   * an address nobody has heard of.
+   */
+  private async catalog(
+    path: '' | '/geocode',
+    query: Record<string, string>,
+    operation: 'geocode' | 'reverse_geocode',
+  ): Promise<DgisItem[]> {
     const params = new URLSearchParams({
-      q: query,
+      ...query,
       key: this.apiKey,
-      fields: 'items.point,items.adm_div,items.address',
-      page_size: '10',
+      fields: FIELDS,
+      locale: 'ru_UZ',
     });
-
-    if (near !== undefined) params.set('location', `${near.lng},${near.lat}`);
 
     try {
       const response = await fetchWithTimeout(
-        `${CATALOG}?${params.toString()}`,
+        `${CATALOG}${path}?${params.toString()}`,
         this.config.timeoutMs,
       );
-      if (!response.ok) return [];
-
-      const body = (await response.json()) as { result?: { items?: DgisItem[] } };
+      const body = response.ok ? ((await response.json()) as DgisCatalogBody) : {};
+      const code = body.meta?.code ?? response.status;
+      if (code === 404) return [];
+      if (code !== 200) {
+        providerErrors.labels('2gis', operation).inc();
+        this.logger.warn({ code, reason: body.meta?.error?.message }, '2gis catalog refused');
+        return [];
+      }
       return body.result?.items ?? [];
     } catch (error) {
-      providerErrors.labels('2gis', 'geocode').inc();
+      providerErrors.labels('2gis', operation).inc();
       this.logger.warn({ err: error }, '2gis catalog request failed');
       return [];
     }
+  }
+
+  private async search(query: string, near?: LatLng): Promise<DgisItem[]> {
+    return this.catalog(
+      '',
+      {
+        q: query,
+        page_size: '10',
+        ...(near !== undefined ? { location: `${near.lng},${near.lat}` } : {}),
+      },
+      'geocode',
+    );
   }
 
   async geocode(query: string, near?: LatLng): Promise<GeocodeResult[]> {
@@ -72,28 +103,12 @@ export class DgisMapProvider implements MapProvider {
   }
 
   async reverseGeocode(point: LatLng): Promise<GeocodeResult | null> {
-    const params = new URLSearchParams({
-      lat: String(point.lat),
-      lon: String(point.lng),
-      key: this.apiKey,
-      fields: 'items.point,items.adm_div,items.address',
-      radius: '200',
-    });
-
-    try {
-      const response = await fetchWithTimeout(
-        `${CATALOG}?${params.toString()}`,
-        this.config.timeoutMs,
-      );
-      if (!response.ok) return null;
-
-      const body = (await response.json()) as { result?: { items?: DgisItem[] } };
-      const first = body.result?.items?.[0];
-      return first === undefined ? null : (toGeocodeResult(first)[0] ?? null);
-    } catch (error) {
-      providerErrors.labels('2gis', 'reverse_geocode').inc();
-      return null;
-    }
+    const items = await this.catalog(
+      '/geocode',
+      { lat: String(point.lat), lon: String(point.lng), radius: '200' },
+      'reverse_geocode',
+    );
+    return items.flatMap(toGeocodeResult)[0] ?? null;
   }
 
   async autocomplete(query: string, near?: LatLng): Promise<AutocompleteSuggestion[]> {
@@ -124,7 +139,11 @@ export class DgisMapProvider implements MapProvider {
         },
       );
 
-      if (!response.ok) return null;
+      if (!response.ok) {
+        providerErrors.labels('2gis', 'route').inc();
+        this.logger.warn({ status: response.status }, '2gis routing refused');
+        return null;
+      }
 
       const body = (await response.json()) as {
         result?: { total_distance: number; total_duration: number }[];
@@ -180,7 +199,7 @@ function toGeocodeResult(item: DgisItem): GeocodeResult[] {
   return [
     {
       point: { lat: item.point.lat, lng: item.point.lon },
-      formattedAddress: item.full_name ?? item.address_name ?? item.name,
+      formattedAddress: item.full_address_name ?? item.full_name ?? item.address_name ?? item.name,
       components: {
         ...(division('country') !== undefined ? { country: division('country') } : {}),
         ...(division('region') !== undefined ? { region: division('region') } : {}),

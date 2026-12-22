@@ -39,6 +39,9 @@ import type {
  * does not otherwise depend on the frontend i18n bundles, and these strings go
  * out over SMS where every character costs money.
  *
+ * Uzbek texts that go by SMS keep to plain ' and -: one ‘ or — cuts the message from 160
+ * characters to 70. The SMS gateway approves these texts word for word, so a change needs approval.
+ *
  * {placeholders} are filled from the event params.
  */
 type Catalog = Record<TemplateKey, Record<Locale, RenderedMessage>>;
@@ -104,7 +107,7 @@ const CATALOG: Catalog = {
   [TEMPLATE.ORDER_FAILED]: {
     uz: {
       title: 'Buyurtma bajarilmadi',
-      body: '{orderNumber} bajarilmadi, qo‘llab-quvvatlash xizmati bog‘lanadi.',
+      body: "{orderNumber} bajarilmadi, qo'llab-quvvatlash xizmati bog'lanadi.",
     },
     ru: {
       title: 'Заказ не выполнен',
@@ -186,7 +189,7 @@ const CATALOG: Catalog = {
   [TEMPLATE.ORDER_FOR_RECIPIENT]: {
     uz: {
       title: 'Sizga buyurtma',
-      body: '{from} sizga Bazar Delivery orqali {orderNumber} buyurtmasini joʻnatdi. Kuryer yoʻlda — telefon yoningizda boʻlsin.',
+      body: "{from} sizga Bazar Delivery orqali {orderNumber} buyurtmasini jo'natdi. Kuryer yo'lda - telefon yoningizda bo'lsin.",
     },
     ru: {
       title: 'Вам заказ',
