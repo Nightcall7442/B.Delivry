@@ -4,7 +4,7 @@
  */
 import { isApiError } from '@bazar/api-client';
 import { Button, Chip, Field, Panel, Text, api, color, scale, useLocale } from '@bazar/mobile';
-import { ONLINE_PROVIDERS } from '@bazar/storefront';
+import { useOnlineProviders } from '@bazar/storefront/react';
 import type { OrderDto, PaymentDto, ReviewDto } from '@bazar/types';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useState } from 'react';
@@ -36,6 +36,7 @@ export function AfterDelivery({ order }: { order: OrderDto }) {
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const providers = useOnlineProviders(api);
 
   useEffect(() => {
     api()
@@ -113,11 +114,13 @@ export function AfterDelivery({ order }: { order: OrderDto }) {
       let payment: PaymentDto;
       try {
         payment = await api().payments.create({ subject, method: 'BALANCE' });
-      } catch {
+      } catch (cause) {
+        const provider = providers[0];
+        if (!provider) throw cause;
         payment = await api().payments.create({
           subject,
           method: 'ONLINE',
-          provider: ONLINE_PROVIDERS[0].id,
+          provider: provider.id,
           returnUrl: `bazar-customer://order/${order.id}`,
         });
         if (payment.confirmationUrl)

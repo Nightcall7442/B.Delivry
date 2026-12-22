@@ -27,6 +27,7 @@ import {
 } from '@bazar/payments';
 import type { Payment, PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import type { PrismaTransaction } from '../../../common/base/base.repository.js';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import { isDesk } from '../../../common/base/desk.js';
 import { runWithContext } from '../../../common/tenant/tenant-context.js';
@@ -38,6 +39,7 @@ import {
   ForbiddenError,
   NotFoundError,
   PaymentFailedError,
+  isAppError,
 } from '../../../common/errors/index.js';
 import type { PaginatedResult } from '../../../common/pagination/index.js';
 import { runSerializableWithRetry } from '../../../database/transaction.js';
@@ -82,10 +84,19 @@ const NO_PROVIDER_METHODS: readonly PaymentMethod[] = [
 const CABINET_REFUND_PROVIDERS: readonly string[] = [
   PAYMENT_PROVIDER.PAYME,
   PAYMENT_PROVIDER.CLICK,
+  PAYMENT_PROVIDER.UZUM,
 ];
 
 const SHORT_BALANCE = 'Insufficient balance';
 const STALE_LINK = 'Replaced: the amount or the way to pay changed';
+
+const ABANDONED = 'Click never completed the payment';
+
+/**
+ * Click completes a payment moments after Prepare, and tells us nothing when it never will. Past this
+ * the attempt is dead: a Complete that still comes is refused, and Click returns the money.
+ */
+const CLICK_HOLD_MS = 15 * 60 * 1000;
 
 /** The only states a payment can still be captured from; every other one is over, one way or another. */
 const CAPTURABLE: readonly PaymentStatus[] = [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.AUTHORIZED];
@@ -101,6 +112,23 @@ const WEBHOOK_MOVES: Partial<Record<PaymentStatus, readonly PaymentStatus[]>> = 
   [PAYMENT_STATUS.CANCELLED]: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.AUTHORIZED],
   [PAYMENT_STATUS.REFUNDED]: [PAYMENT_STATUS.CAPTURED, PAYMENT_STATUS.PARTIALLY_REFUNDED],
 };
+
+/**
+ * The payable a provider names, or null when there is no such thing to pay for. Only our own answer
+ * («not found», «not a tip amount») means that: a database that did not reply is not a missing order,
+ * and saying so to a gateway that has already taken the money would lose the payment.
+ */
+export async function findPayable(
+  payments: Pick<PaymentsService, 'resolvePayable'>,
+  subject: string,
+): Promise<Payable | null> {
+  try {
+    return await payments.resolvePayable(subject);
+  } catch (error) {
+    if (isAppError(error) && error.expected) return null;
+    throw error;
+  }
+}
 
 export class PaymentsService extends BaseService {
   private readonly prisma: PrismaClient;
@@ -345,6 +373,7 @@ export class PaymentsService extends BaseService {
    * one is made. A payment the provider holds or has settled is never touched.
    */
   private async livePayment(payable: Payable, providerId: string): Promise<Payment | undefined> {
+    await this.closeAbandoned(payable.subject);
     for (const payment of await this.repository.findBySubject(payable.subject)) {
       if (payment.status === PAYMENT_STATUS.FAILED || payment.status === PAYMENT_STATUS.CANCELLED) {
         continue;
@@ -361,6 +390,19 @@ export class PaymentsService extends BaseService {
       return this.getOrThrow(payment.id);
     }
     return undefined;
+  }
+
+  /** Click attempts for this subject that were never completed stop holding it for everyone else. */
+  async closeAbandoned(subject: string): Promise<void> {
+    for (const payment of await this.repository.findBySubject(subject)) {
+      if (
+        payment.provider === PAYMENT_PROVIDER.CLICK &&
+        payment.status === PAYMENT_STATUS.AUTHORIZED &&
+        Date.now() - payment.updatedAt.getTime() > CLICK_HOLD_MS
+      ) {
+        await this.repository.cancelIfOpen(payment.id, ABANDONED);
+      }
+    }
   }
 
   /** A new payment row for `payable`, at its amount now; told to the rest of the platform. */
@@ -395,31 +437,62 @@ export class PaymentsService extends BaseService {
 
   /**
    * One debit row, captured at once; FAILED (and said so in an event) when the wallet does not
-   * cover the payment, which never overdraws it.
+   * cover the payment, which never overdraws it. The checks, the debit and the capture are one
+   * serializable unit: of two payments racing for the same thing the second finds it paid, is
+   * cancelled, and gets the first one back.
    */
   private async debitWallet(payment: Payment): Promise<Payment> {
     const userId = await this.repository.customerUserId(payment.customerId);
     const amount = money(payment.amount, payment.currency as Currency);
-    const balance = userId === null ? money(0, amount.currency) : await this.balance(userId);
-    if (userId === null || compare(balance, amount) < 0) {
-      const failed = await this.repository.updateStatus(payment.id, PAYMENT_STATUS.FAILED, {
-        failureReason: SHORT_BALANCE,
-      });
+    const { payment: result, written } = await runSerializableWithRetry(this.prisma, async (tx) => {
+      const { repository } = this;
+      const rows = await repository.findBySubject(payment.subject, tx);
+      const paid = rows.find(
+        (row) =>
+          row.status === PAYMENT_STATUS.CAPTURED ||
+          row.status === PAYMENT_STATUS.PARTIALLY_REFUNDED,
+      );
+      if (paid !== undefined) {
+        if (paid.id !== payment.id) {
+          const extra = { failureReason: 'Already paid' };
+          await repository.updateStatus(payment.id, PAYMENT_STATUS.CANCELLED, extra, tx);
+        }
+        return { payment: paid, written: false };
+      }
+      const own = rows.find((row) => row.id === payment.id);
+      // Called off (paid at the door, say) since it was opened: nothing to take.
+      if (own !== undefined && !CAPTURABLE.includes(own.status)) {
+        return { payment: own, written: false };
+      }
+
+      const balance = userId === null ? 0 : await repository.walletBalance(userId, tx);
+      if (userId === null || compare(money(balance, 'UZS'), amount) < 0) {
+        const extra = { failureReason: SHORT_BALANCE };
+        const failed = await repository.updateStatus(payment.id, PAYMENT_STATUS.FAILED, extra, tx);
+        return { payment: failed, written: true };
+      }
+      await repository.appendWalletEntry(
+        {
+          userId,
+          type: 'PAYMENT',
+          amount: money(-amount.amount, amount.currency),
+          orderId: payment.orderId,
+          comment: payment.subject,
+        },
+        tx,
+      );
+      return { payment: await this.markCaptured(payment, tx), written: true };
+    });
+    if (!written) return result;
+    if (result.status === PAYMENT_STATUS.FAILED) {
       await this.publish(
         createEvent(PAYMENT_EVENT.FAILED, {
-          ...this.eventPayload(failed),
+          ...this.eventPayload(result),
           reason: SHORT_BALANCE,
         }),
       );
-      return failed;
+      return result;
     }
-    await this.creditWallet({
-      userId,
-      type: 'PAYMENT',
-      amount: money(-amount.amount, amount.currency),
-      orderId: payment.orderId,
-      comment: payment.subject,
-    });
     await this.repository.recordTransaction({
       paymentId: payment.id,
       type: 'CHARGE',
@@ -430,18 +503,27 @@ export class PaymentsService extends BaseService {
       idempotencyKey: `${payment.subject}:charge`,
       raw: null,
     });
-    const captured = await this.repository.updateStatus(payment.id, PAYMENT_STATUS.CAPTURED, {
-      paidAt: new Date(),
-    });
     paymentsTotal.labels('balance', payment.method, PAYMENT_STATUS.CAPTURED).inc();
     await this.publish(
       createEvent(PAYMENT_EVENT.CAPTURED, {
-        ...this.eventPayload(captured),
+        ...this.eventPayload(result),
         externalId: null,
         capturedAt: new Date().toISOString(),
       }),
     );
-    return captured;
+    return result;
+  }
+
+  /**
+   * The flip to CAPTURED, and the order's own payment status with it: the event that follows is
+   * delivered once, in memory, and an order left unpaid by a lost one is charged again at the door.
+   */
+  private async markCaptured(payment: Payment, tx: PrismaTransaction): Promise<Payment> {
+    if (payment.purpose === PAYMENT_PURPOSE.ORDER && payment.orderId !== null) {
+      await this.orders.setPaymentStatus(payment.orderId, PAYMENT_STATUS.CAPTURED, tx);
+    }
+    const extra = { paidAt: new Date() };
+    return this.repository.updateStatus(payment.id, PAYMENT_STATUS.CAPTURED, extra, tx);
   }
 
   /**
@@ -469,7 +551,10 @@ export class PaymentsService extends BaseService {
       const provider = this.provider(payment.provider);
       const result = await provider.capture(payment.externalId, amount);
 
-      const fresh = await this.repository.recordTransaction({
+      // A row already there is a retry, or another worker on the same payment. Either way the money
+      // may not be written down yet (the first try can have died right after this row), so it is
+      // `settle` that decides: it flips the payment once and tells everyone else it was done.
+      await this.repository.recordTransaction({
         paymentId,
         type: 'CAPTURE',
         status: result.status,
@@ -479,9 +564,6 @@ export class PaymentsService extends BaseService {
         idempotencyKey: `payment:${paymentId}:capture`,
         raw: result.raw,
       });
-
-      // The transaction row already existed: another worker captured this.
-      if (!fresh) return this.getOrThrow(paymentId);
 
       if (result.status !== PAYMENT_STATUS.CAPTURED) {
         throw new PaymentFailedError(result.failureReason ?? 'Capture failed');
@@ -575,13 +657,7 @@ export class PaymentsService extends BaseService {
         );
       }
 
-      const payment = await this.repository.updateStatus(
-        paymentId,
-        PAYMENT_STATUS.CAPTURED,
-        { paidAt: new Date() },
-        tx,
-      );
-      return { payment, settled: true };
+      return { payment: await this.markCaptured(current, tx), settled: true };
     });
   }
 
@@ -904,6 +980,12 @@ export class PaymentsService extends BaseService {
         }),
       );
     }
+  }
+
+  /** The gateways this deployment has keys for: the only ones a screen may offer. */
+  onlineProviders(): string[] {
+    const offline: readonly string[] = [PAYMENT_PROVIDER.CASH, PAYMENT_PROVIDER.BALANCE];
+    return [...this.providers.keys()].filter((id) => !offline.includes(id));
   }
 
   async list(filters: PaymentListFilters): Promise<PaginatedResult<Payment>> {

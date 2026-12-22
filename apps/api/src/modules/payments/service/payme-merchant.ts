@@ -13,7 +13,7 @@ import type { Payment, PaymentTransaction } from '@prisma/client';
 import { ConflictError } from '../../../common/errors/index.js';
 import type { Logger } from '../../../infrastructure/logger/index.js';
 import type { PaymentsRepository } from '../repository/payments.repository.js';
-import type { PaymentsService } from './payments.service.js';
+import { findPayable, type PaymentsService } from './payments.service.js';
 
 /** Payme's transaction states. */
 const STATE = { CREATED: 1, PERFORMED: 2, CANCELLED: -1, CANCELLED_AFTER_PERFORM: -2 } as const;
@@ -194,6 +194,7 @@ export class PaymeMerchantApi {
 
     const { payable, amount } = await this.payable(params);
 
+    await this.deps.payments.closeAbandoned(payable.subject);
     const live = (await this.deps.repository.findBySubject(payable.subject)).find(
       (payment) =>
         payment.externalId !== null &&
@@ -333,28 +334,23 @@ export class PaymeMerchantApi {
   private async statement(params: Record<string, unknown>) {
     const from = num(params['from']) ?? 0;
     const to = num(params['to']) ?? Date.now();
-    const rows = await this.deps.repository.list({
-      from: new Date(from),
-      to: new Date(to),
-      pageSize: 1000,
-    });
-    const transactions = [];
-    for (const payment of rows.items) {
-      if (payment.provider !== 'payme' || payment.externalId === null) continue;
+    const rows = await this.deps.repository.paymeTransactions(from, to);
+    const transactions = rows.map(({ payment, externalId, raw, createdAt }) => {
       const state = stateOf(payment);
-      transactions.push({
-        id: payment.externalId,
-        time: await this.createTime(payment),
+      const time = (raw as { time?: number } | null)?.time ?? createdAt.getTime();
+      return {
+        id: externalId,
+        time,
         amount: payment.amount,
         account: { order_id: payment.orderId },
-        create_time: await this.createTime(payment),
+        create_time: time,
         perform_time: payment.paidAt?.getTime() ?? 0,
         cancel_time: state < 0 ? payment.updatedAt.getTime() : 0,
         transaction: payment.id,
         state,
         reason: state < 0 ? Number(payment.failureReason?.replace(/\D/g, '') || 0) || null : null,
-      });
-    }
+      };
+    });
     return { transactions };
   }
 
@@ -368,7 +364,7 @@ export class PaymeMerchantApi {
     if (subject === null)
       throw new PaymeError(PAYME_ERROR.ORDER_NOT_FOUND, MESSAGES.order, 'order_id');
 
-    const payable = await this.deps.payments.resolvePayable(subject).catch(() => null);
+    const payable = await findPayable(this.deps.payments, subject);
     if (payable === null)
       throw new PaymeError(PAYME_ERROR.ORDER_NOT_FOUND, MESSAGES.order, 'order_id');
     if (payable.paid) {
@@ -397,7 +393,7 @@ export class PaymeMerchantApi {
 
   /** The transaction may still be performed: its order is open, unpaid, and costs what it holds. */
   private async stillPayable(payment: Payment): Promise<boolean> {
-    const payable = await this.deps.payments.resolvePayable(payment.subject).catch(() => null);
+    const payable = await findPayable(this.deps.payments, payment.subject);
     return (
       payable !== null &&
       !payable.paid &&
@@ -423,12 +419,16 @@ export class PaymeMerchantApi {
     });
   }
 
-  /** Payme's `time` from CreateTransaction, kept on the CHARGE row. */
+  /**
+   * Payme's `time` from CreateTransaction, kept on that call's own row. The checkout link writes a
+   * CHARGE row too, hours earlier perhaps: its age is not the transaction's.
+   */
   private async createTime(payment: Payment): Promise<number> {
     const rows = await this.deps.repository.transactionsOf(payment.id);
-    const charge = rows.find((row: PaymentTransaction) => row.type === 'CHARGE');
-    const raw = charge?.raw as { time?: number } | null | undefined;
-    return raw?.time ?? charge?.createdAt.getTime() ?? payment.createdAt.getTime();
+    const key = `payme:${payment.externalId}:create`;
+    const created = rows.find((row: PaymentTransaction) => row.idempotencyKey === key);
+    const raw = created?.raw as { time?: number } | null | undefined;
+    return raw?.time ?? created?.createdAt.getTime() ?? payment.createdAt.getTime();
   }
 }
 

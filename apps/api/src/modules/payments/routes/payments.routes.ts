@@ -21,6 +21,7 @@ export function paymentsRoutes(controller: PaymentsController) {
 
     app.post('/', { preHandler: validate({ body: createPaymentSchema }) }, controller.create);
     app.get('/', { preHandler: validate({ query: paymentsListQuerySchema }) }, controller.list);
+    app.get('/providers', controller.providers);
     app.get('/:id', { preHandler: validate({ params: paymentIdParamsSchema }) }, controller.get);
 
     // Refunds move real money back, so they need the explicit permission

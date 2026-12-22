@@ -213,9 +213,7 @@ export const envSchema = z
       ), 'CLICK_MERCHANT_ID', 'Click credentials required');
     }
     if (env.PAYMENTS_DEFAULT_PROVIDER === 'uzum') {
-      require(Boolean(
-        env.UZUM_MERCHANT_ID && env.UZUM_SECRET_KEY,
-      ), 'UZUM_MERCHANT_ID', 'Uzum credentials required');
+      require(false, 'PAYMENTS_DEFAULT_PROVIDER', 'Uzum is not finished: pick another provider');
     }
     if (env.STORAGE_PROVIDER === 's3') {
       require(Boolean(

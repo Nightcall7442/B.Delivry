@@ -5,12 +5,15 @@
  * machine both providers expect us to keep.
  */
 import { createHash } from 'node:crypto';
+import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 import { ClickShopApi } from '../../src/modules/payments/service/click-shop.js';
 import {
   PAYME_ERROR,
   PaymeMerchantApi,
 } from '../../src/modules/payments/service/payme-merchant.js';
+import { NotFoundError } from '../../src/common/errors/index.js';
+import { registerRateLimit } from '../../src/middleware/rate-limit.middleware.js';
 import { silentLogger } from '../support/index.js';
 
 // ---------------------------------------------------------------- fakes
@@ -46,6 +49,8 @@ function fakes(order: { id: string; total: number; status: string; paymentStatus
     idempotencyKey: string;
   }[] = [];
   const events: string[] = [];
+  /** Set by a test to make the database fail where the real one can. */
+  const faults = { lookup: false };
   let seq = 0;
 
   const repository = {
@@ -81,6 +86,17 @@ function fakes(order: { id: string; total: number; status: string; paymentStatus
         pagination: { page: 1, pageSize: 1000, total: payments.length, totalPages: 1 },
       };
     },
+    async takeUpLink(id: string, externalId: string, amount: number) {
+      const link = payments.find((p) => p.id === id);
+      if (link?.status !== 'PENDING' || link.externalId !== null) return false;
+      Object.assign(link, { status: 'AUTHORIZED', externalId, amount });
+      return true;
+    },
+    async cancelIfOpen(id: string, reason: string) {
+      const open = payments.find((p) => p.id === id);
+      if (open?.status !== 'PENDING' && open?.status !== 'AUTHORIZED') return null;
+      return Object.assign(open, { status: 'CANCELLED', failureReason: reason });
+    },
     async updateStatus(id: string, status: string, extra: Record<string, unknown> = {}) {
       const row = payments.find((p) => p.id === id)!;
       Object.assign(row, extra, { status, updatedAt: new Date() });
@@ -111,7 +127,8 @@ function fakes(order: { id: string; total: number; status: string; paymentStatus
   const paymentsService = {
     // The real one resolves orders, Plus months and tips; the tests only have the order.
     async resolvePayable(subject: string) {
-      if (subject !== order.id) throw new Error('not found');
+      if (faults.lookup) throw new Error('connection timed out');
+      if (subject !== order.id) throw new NotFoundError('Order', subject);
       return {
         subject,
         purpose: 'ORDER',
@@ -124,6 +141,7 @@ function fakes(order: { id: string; total: number; status: string; paymentStatus
         refundable: order.status !== 'DELIVERED',
       };
     },
+    async closeAbandoned() {},
     async capture(id: string) {
       events.push(`capture:${id}`);
       order.paymentStatus = 'CAPTURED';
@@ -135,7 +153,16 @@ function fakes(order: { id: string; total: number; status: string; paymentStatus
     },
   };
 
-  return { repository, orders, paymentsService, logger: silentLogger, payments, events };
+  return {
+    repository,
+    orders,
+    paymentsService,
+    logger: silentLogger,
+    payments,
+    transactions,
+    events,
+    faults,
+  };
 }
 
 const ORDER = () => ({
@@ -143,6 +170,27 @@ const ORDER = () => ({
   total: 4_989_400,
   status: 'CONFIRMED',
   paymentStatus: 'PENDING',
+});
+
+it('gives payment callbacks a limit of their own, apart from everyone else on that IP', async () => {
+  const app = Fastify();
+  const asked: [string, number][] = [];
+  const limiter = {
+    async consume(key: string, max: number) {
+      asked.push([key.split(':')[0]!, max]);
+      return { allowed: true, remaining: 1, retryAfter: 0 };
+    },
+  };
+  const rateLimit = { windowMs: 60_000, max: 100, authMax: 10, paymentCallbackMax: 6000 };
+  registerRateLimit(app, limiter as never, { rateLimit } as never);
+  app.post('/webhooks/payments/click', async () => 'ok');
+  app.post('/orders', async () => 'ok');
+  await app.inject({ method: 'POST', url: '/webhooks/payments/click' });
+  await app.inject({ method: 'POST', url: '/orders' });
+  expect(asked).toEqual([
+    ['payment-callback', 6000],
+    ['global', 100],
+  ]);
 });
 
 // ---------------------------------------------------------------- Payme
@@ -215,6 +263,29 @@ describe('Payme merchant API', () => {
     expect('error' in retry && retry.error.code).toBe(PAYME_ERROR.CANNOT_PERFORM);
     const check = await call('CheckTransaction', { id: 'tx-old' });
     expect(check).toMatchObject({ result: { state: -1, reason: 4 } });
+  });
+
+  it('counts the 12 hours from its own transaction, not from the checkout link', async () => {
+    const { call, repository, transactions, order } = build();
+    const link = await repository.create({
+      subject: order.id,
+      provider: 'payme',
+      amount: order.total,
+      currency: 'UZS',
+    });
+    transactions.push({
+      paymentId: link.id,
+      type: 'CHARGE',
+      raw: null,
+      createdAt: new Date(Date.now() - 13 * 60 * 60 * 1000),
+      idempotencyKey: 'order-1:charge',
+    });
+    const time = Date.now();
+    await call('CreateTransaction', { id: 'tx-3', time, amount: 4_989_400, account });
+    const check = await call('CheckTransaction', { id: 'tx-3' });
+    expect(check).toMatchObject({ result: { create_time: time } });
+    const performed = await call('PerformTransaction', { id: 'tx-3' });
+    expect(performed).toMatchObject({ result: { state: 2 } });
   });
 
   it('cancels a created transaction and reports state -1', async () => {
@@ -322,6 +393,153 @@ describe('Click SHOP API', () => {
     };
     const res = await api.handle({ ...complete, sign_string: sign(complete, true) });
     expect(res.error).toBe(-9);
+    expect(payments[0]?.status).toBe('CANCELLED');
+  });
+
+  /** Signs and sends one callback the way Click does. */
+  const send = (api: ClickShopApi, fields: Record<string, string>) =>
+    api.handle({ ...fields, sign_string: sign(fields, fields['action'] === '1') });
+
+  /** Click repeats a callback seconds later, never within the same millisecond. */
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it('hands out a prepare id that fits the int Click declares for it', async () => {
+    const { api } = build();
+    const { merchant_prepare_id: id } = await send(api, { ...base, action: '0' });
+    expect(Number.isInteger(id)).toBe(true);
+    expect(id).toBeGreaterThan(0);
+    expect(id).toBeLessThanOrEqual(2_147_483_647);
+  });
+
+  it('answers a repeated Prepare with the same id, and completes on it', async () => {
+    const { api, order } = build();
+    const first = await send(api, { ...base, action: '0' });
+    await later();
+    const second = await send(api, { ...base, action: '0' });
+    expect(second.error).toBe(0);
+    expect(second.merchant_prepare_id).toBe(first.merchant_prepare_id);
+
+    const done = await send(api, {
+      ...base,
+      action: '1',
+      merchant_prepare_id: String(second.merchant_prepare_id),
+    });
+    expect(done.error).toBe(0);
+    expect(order.paymentStatus).toBe('CAPTURED');
+  });
+
+  it('keeps each Click transaction on its own prepare id when one is retried after another', async () => {
+    const { api, order } = build();
+    const first = await send(api, { ...base, action: '0' });
+    await later();
+    await send(api, { ...base, click_trans_id: '556', action: '0' });
+    await later();
+    const retried = await send(api, { ...base, action: '0' });
+    expect(retried.merchant_prepare_id).toBe(first.merchant_prepare_id);
+
+    const done = await send(api, {
+      ...base,
+      action: '1',
+      merchant_prepare_id: String(first.merchant_prepare_id),
+    });
+    expect(done.error).toBe(0);
+    expect(order.paymentStatus).toBe('CAPTURED');
+  });
+
+  it('lets the first of two open transactions complete, and refuses the second', async () => {
+    const { api, payments, order } = build();
+    const first = await send(api, { ...base, action: '0' });
+    const second = await send(api, { ...base, click_trans_id: '556', action: '0' });
+    const complete = (click_trans_id: string, id: number | undefined) =>
+      send(api, { ...base, click_trans_id, action: '1', merchant_prepare_id: String(id) });
+
+    expect((await complete('555', first.merchant_prepare_id)).error).toBe(0);
+    expect(order.paymentStatus).toBe('CAPTURED');
+
+    // Charged a second time: «already paid» would confirm it to Click, and the money would be lost.
+    expect((await complete('556', second.merchant_prepare_id)).error).toBe(-9);
+    expect(payments.map((p) => [p.externalId, p.status])).toEqual([
+      ['555', 'CAPTURED'],
+      ['556', 'CANCELLED'],
+    ]);
+    // The one that was paid still says so when it is repeated.
+    expect((await complete('555', first.merchant_prepare_id)).error).toBe(-4);
+  });
+
+  it('cancels on a decline whatever has happened to the order since', async () => {
+    for (const change of [{ total: 1 }, { status: 'CANCELLED' }, { paymentStatus: 'CAPTURED' }]) {
+      const { api, payments, order } = build();
+      const prepared = await send(api, { ...base, action: '0' });
+      Object.assign(order, change);
+      const res = await send(api, {
+        ...base,
+        action: '1',
+        error: '-5017',
+        merchant_prepare_id: String(prepared.merchant_prepare_id),
+      });
+      expect(res.error).toBe(-9);
+      expect(payments[0]?.status).toBe('CANCELLED');
+    }
+  });
+
+  it('never captures for an order repriced or called off after Prepare', async () => {
+    for (const change of [{ total: 1 }, { status: 'CANCELLED' }]) {
+      const { api, payments, order, events } = build();
+      const prepared = await send(api, { ...base, action: '0' });
+      Object.assign(order, change);
+      const res = await send(api, {
+        ...base,
+        action: '1',
+        merchant_prepare_id: String(prepared.merchant_prepare_id),
+      });
+      expect(res.error).toBe(-9);
+      expect(payments[0]?.status).toBe('CANCELLED');
+      expect(events).toEqual([]);
+    }
+  });
+
+  it('answers a database failure as one, and completes on the retry', async () => {
+    const { api, payments, faults } = build();
+    const prepared = await send(api, { ...base, action: '0' });
+    const complete = {
+      ...base,
+      action: '1',
+      merchant_prepare_id: String(prepared.merchant_prepare_id),
+    };
+    faults.lookup = true;
+    expect((await send(api, complete)).error).toBe(-7);
+    expect(payments[0]?.status).toBe('AUTHORIZED');
+    faults.lookup = false;
+    expect((await send(api, complete)).error).toBe(0);
+  });
+
+  it('answers two copies of one Prepare arriving together with a single usable id', async () => {
+    const { api, payments } = build();
+    const both = await Promise.all([
+      send(api, { ...base, action: '0' }),
+      send(api, { ...base, action: '0' }),
+    ]);
+    const given = both.filter((res) => res.error === 0).map((res) => res.merchant_prepare_id);
+    expect(given.length).toBeGreaterThan(0);
+    expect(new Set(given).size).toBe(1);
+    expect(payments.filter((p) => p.externalId === '555')).toHaveLength(1);
+
+    const retried = await send(api, { ...base, action: '0' });
+    expect(retried.merchant_prepare_id).toBe(given[0]);
+  });
+
+  it('does not reopen a cancelled transaction on a repeated Prepare', async () => {
+    const { api, payments } = build();
+    const prepared = await send(api, { ...base, action: '0' });
+    await send(api, {
+      ...base,
+      action: '1',
+      error: '-5017',
+      merchant_prepare_id: String(prepared.merchant_prepare_id),
+    });
+    const again = await send(api, { ...base, action: '0' });
+    expect(again.error).toBe(-9);
+    expect(payments).toHaveLength(1);
     expect(payments[0]?.status).toBe('CANCELLED');
   });
 });

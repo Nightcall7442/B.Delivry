@@ -45,8 +45,8 @@ export class PaymentsRepository extends BaseRepository {
   }
 
   /** Every charge for one subject: an order id, or a "plus:…" / "tip:…" key. */
-  async findBySubject(subject: string): Promise<Payment[]> {
-    return this.prisma.payment.findMany({
+  async findBySubject(subject: string, tx?: PrismaTransaction): Promise<Payment[]> {
+    return this.client(tx).payment.findMany({
       where: this.scoped({ subject }),
       orderBy: { createdAt: 'desc' },
     });
@@ -113,6 +113,19 @@ export class PaymentsRepository extends BaseRepository {
   }
 
   /**
+   * Ties a checkout link nobody has used yet to the gateway transaction that is paying through it, in
+   * one statement: of two transactions reaching for the same link only one gets it, and a link that
+   * was cancelled a moment ago is not brought back. False when it had moved on.
+   */
+  async takeUpLink(id: string, externalId: string, amount: number): Promise<boolean> {
+    const { count } = await this.prisma.payment.updateMany({
+      where: this.scoped({ id, status: PAYMENT_STATUS.PENDING, externalId: null }),
+      data: { status: PAYMENT_STATUS.AUTHORIZED, externalId, amount },
+    });
+    return count > 0;
+  }
+
+  /**
    * Cancels a charge only while it is still open (pending or authorized). The status is the guard:
    * a capture that committed between the caller's read and this write is money taken, and is not
    * overwritten as cancelled. Null when it was no longer open.
@@ -171,6 +184,25 @@ export class PaymentsRepository extends BaseRepository {
   async transactionsOf(paymentId: string): Promise<PaymentTransaction[]> {
     return this.prisma.paymentTransaction.findMany({
       where: { paymentId },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /**
+   * Every transaction Payme created in a period, by Payme's own `time` (kept in the row's `raw`), with
+   * its payment. Not paged: a statement that leaves some out does not reconcile.
+   */
+  async paymeTransactions(
+    from: number,
+    to: number,
+  ): Promise<(PaymentTransaction & { payment: Payment })[]> {
+    return this.prisma.paymentTransaction.findMany({
+      where: {
+        payment: this.scoped({ provider: 'payme' }),
+        idempotencyKey: { startsWith: 'payme:', endsWith: ':create' },
+        raw: { path: ['time'], gte: from, lte: to },
+      },
+      include: { payment: true },
       orderBy: { createdAt: 'asc' },
     });
   }
@@ -263,8 +295,8 @@ export class PaymentsRepository extends BaseRepository {
     return rows.filter((row) => !marked.has(`expired:${row.id}`));
   }
 
-  async walletBalance(userId: string): Promise<number> {
-    const last = await this.prisma.walletTransaction.findFirst({
+  async walletBalance(userId: string, tx?: PrismaTransaction): Promise<number> {
+    const last = await this.client(tx).walletTransaction.findFirst({
       where: this.scoped({ userId }),
       orderBy: { createdAt: 'desc' },
       select: { balanceAfter: true },

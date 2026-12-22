@@ -22,13 +22,16 @@ export function registerRateLimit(
   config: SecurityConfig,
 ): void {
   app.addHook('onRequest', async (request, reply) => {
+    // A refused callback is a customer charged for an order that stays unpaid.
+    const callback = request.routeOptions.url?.startsWith('/webhooks/payments/') === true;
+    const max = callback ? config.rateLimit.paymentCallbackMax : config.rateLimit.max;
     const result = await limiter.consume(
-      bucketFor(request, 'global'),
-      config.rateLimit.max,
+      bucketFor(request, callback ? 'payment-callback' : 'global'),
+      max,
       config.rateLimit.windowMs,
     );
 
-    void reply.header('x-ratelimit-limit', config.rateLimit.max);
+    void reply.header('x-ratelimit-limit', max);
     void reply.header('x-ratelimit-remaining', result.remaining);
 
     if (!result.allowed) throw new RateLimitedError(result.retryAfter);

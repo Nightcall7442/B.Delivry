@@ -11,7 +11,6 @@ import {
 } from '@bazar/constants';
 import { haversineMeters } from '@bazar/maps';
 import {
-  ONLINE_PROVIDERS,
   SLOT_HOURS,
   WEEKDAY_ORDER,
   alpha,
@@ -33,7 +32,7 @@ import {
   unitLabel,
   addressLabel,
 } from '@bazar/storefront';
-import { useAskClock } from '@bazar/storefront/react';
+import { useAskClock, useOnlineProviders } from '@bazar/storefront/react';
 import type { MessageKey } from '@bazar/i18n';
 import type { CourierPublicDto, LatLngDto, OrderDto } from '@bazar/types';
 import { useRouter } from 'expo-router';
@@ -191,6 +190,7 @@ function OrderSheet({
     router.push({ pathname: '/checkout', params: { store: order.storeId } });
   };
   const payDue = onlinePaymentDue(order);
+  const providers = useOnlineProviders(api);
   // Delivered: the two promises. Late → the fee is already back (API did it);
   // freshness → one line and a button, for two hours.
   const [complaint, setComplaint] = useState('');
@@ -482,7 +482,7 @@ function OrderSheet({
             )}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-            {ONLINE_PROVIDERS.map((option) => (
+            {providers.map((option) => (
               <Button
                 key={option.id}
                 label={option.title}

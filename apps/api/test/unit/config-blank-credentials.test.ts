@@ -5,6 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { envSchema } from '../../src/config/env.schema.js';
+import { createPaymentProviders } from '../../src/integrations/payments/index.js';
+import { silentLogger } from '../support/index.js';
 
 const base = {
   NODE_ENV: 'test',
@@ -42,6 +44,16 @@ describe('provider credentials in the environment', () => {
     const env = parse({ PAYME_MERCHANT_ID: 'm-1', PAYME_SECRET_KEY: 'k-1' });
     expect(env.PAYME_MERCHANT_ID).toBe('m-1');
     expect(env.PAYME_SECRET_KEY).toBe('k-1');
+  });
+
+  it('leaves Uzum off even with keys: its integration is not finished', () => {
+    const uzum = { merchantId: 'm', secretKey: 's' };
+    const click = { ...uzum, serviceId: '1' };
+    const config = { defaultProvider: 'cash', timeoutMs: 1, uzum, click } as const;
+    expect([...createPaymentProviders(config, silentLogger as never).keys()]).toEqual([
+      'cash',
+      'click',
+    ]);
   });
 
   it('refuses to start with Payme as the default provider and a blank key', () => {

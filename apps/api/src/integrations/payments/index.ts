@@ -7,7 +7,6 @@ import type { Logger } from '../../infrastructure/logger/index.js';
 import { CashPaymentProvider } from './providers/cash.provider.js';
 import { ClickPaymentProvider } from './providers/click.provider.js';
 import { PaymePaymentProvider } from './providers/payme.provider.js';
-import { UzumPaymentProvider } from './providers/uzum.provider.js';
 
 export * from './payment-provider.interface.js';
 
@@ -33,8 +32,10 @@ export function createPaymentProviders(
   if (config.click !== undefined) {
     providers.set('click', new ClickPaymentProvider(config.click, logger));
   }
+  // Not finished: its refund moves no money and its callbacks find no payment (`uzum.provider.ts`).
+  // Keys alone must not switch it on.
   if (config.uzum !== undefined) {
-    providers.set('uzum', new UzumPaymentProvider(config.uzum, logger));
+    logger.warn('uzum has credentials but its integration is not finished: left off');
   }
 
   logger.info({ providers: [...providers.keys()] }, 'payment providers configured');

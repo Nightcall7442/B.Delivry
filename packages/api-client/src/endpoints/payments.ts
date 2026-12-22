@@ -31,6 +31,8 @@ export const paymentsApi = (http: Http) => ({
     http.request<PaymentDto>('POST', '/payments', {
       body: { subject: `promo:${storeId}:${new Date().toISOString().slice(0, 10)}`, ...body },
     }),
+  /** The online providers this deployment has keys for. */
+  providers: () => http.request<string[]>('GET', '/payments/providers'),
   balance: () =>
     http.request<{ amount: number; currency: string }>('GET', '/payments/wallet/balance'),
   forOrder: (orderId: string) =>

@@ -2,6 +2,7 @@
 
 import { PROMOTION } from '@bazar/constants';
 import { PAYMENT_STATUS_TEXT } from '@bazar/storefront';
+import { useOnlineProviders } from '@bazar/storefront/react';
 import { formatMoney } from '@bazar/utils/money';
 
 import { deskDate } from '@/features/labels';
@@ -17,6 +18,7 @@ import type { StallCardProps } from './stall-card';
  */
 export function PromotionCard({ store, onChange, say }: StallCardProps) {
   const { busy, run } = useStallAction(say);
+  const providers = useOnlineProviders(api);
   const live = store.promotedUntil !== null && Date.parse(store.promotedUntil) > Date.now();
   const buy = (provider: 'payme' | 'click') =>
     run(async () => {
@@ -42,22 +44,17 @@ export function PromotionCard({ store, onChange, say }: StallCardProps) {
             : `${PROMOTION.DAYS} дней первым в списке точек за ${formatMoney(PROMOTION.PRICE_MINOR)}`}
         </div>
       </div>
-      <button
-        type="button"
-        className="btn-primary"
-        disabled={busy}
-        onClick={() => void buy('payme')}
-      >
-        Payme
-      </button>
-      <button
-        type="button"
-        className="btn-primary"
-        disabled={busy}
-        onClick={() => void buy('click')}
-      >
-        Click
-      </button>
+      {providers.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          className="btn-primary"
+          disabled={busy}
+          onClick={() => void buy(option.id)}
+        >
+          {option.title}
+        </button>
+      ))}
     </div>
   );
 }

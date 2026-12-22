@@ -50,6 +50,9 @@ export class PaymentsController extends BaseController {
     return this.paginated(reply, { ...page, items: page.items.map(toPaymentDto) });
   };
 
+  providers = async (_request: FastifyRequest, reply: FastifyReply) =>
+    this.ok(reply, this.service.onlineProviders());
+
   get = async (request: FastifyRequest, reply: FastifyReply) => {
     const { id } = params<{ id: string }>(request);
     return this.ok(reply, toPaymentDto(await this.service.get(id)));

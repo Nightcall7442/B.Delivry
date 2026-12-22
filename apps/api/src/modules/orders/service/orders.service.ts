@@ -28,6 +28,7 @@ import { unitPriceFor } from '@bazar/storefront';
 import type { OrderQuoteDto, QuoteOrderDto } from '@bazar/types';
 import { orderNumber } from '@bazar/utils';
 import type { ChatMessage, PrismaClient } from '@prisma/client';
+import type { PrismaTransaction } from '../../../common/base/base.repository.js';
 import { BaseService, type ServiceDeps } from '../../../common/base/base.service.js';
 import { ERROR_CODE } from '../../../common/errors/error-codes.js';
 import {
@@ -1083,9 +1084,16 @@ export class OrdersService extends BaseService {
     await this.repository.setEta(orderId, etaAt);
   }
 
-  /** Follows the payment; called from the payment event handlers only. */
-  async setPaymentStatus(orderId: string, status: PaymentStatus): Promise<void> {
-    await this.repository.setPaymentStatus(orderId, status);
+  /**
+   * Follows the payment; called from the payment event handlers, and by a capture inside its own
+   * transaction (`tx`), so money taken and an order marked paid are one write.
+   */
+  async setPaymentStatus(
+    orderId: string,
+    status: PaymentStatus,
+    tx?: PrismaTransaction,
+  ): Promise<void> {
+    await this.repository.setPaymentStatus(orderId, status, tx);
   }
 
   async assignCourier(orderId: string, courierId: string): Promise<void> {

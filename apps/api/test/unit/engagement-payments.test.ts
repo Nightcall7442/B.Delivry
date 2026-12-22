@@ -126,7 +126,7 @@ function world() {
       subject: 'o1',
       customerId: 'cust-1',
       method: PAYMENT_METHOD.ONLINE,
-      provider: 'uzum',
+      provider: 'acquirer',
       status: 'AUTHORIZED',
       amount: TOTAL,
       refundedAmount: 0,
@@ -184,6 +184,17 @@ function world() {
     async list() {
       return { items: payments, pagination: { page: 1, pageSize: 1000, total: 0, totalPages: 1 } };
     },
+    async takeUpLink(id: string, externalId: string, amount: number) {
+      const link = payments.find((p) => p.id === id);
+      if (link?.status !== 'PENDING' || link.externalId !== null) return false;
+      Object.assign(link, { status: 'AUTHORIZED', externalId, amount });
+      return true;
+    },
+    async cancelIfOpen(id: string, reason: string) {
+      const open = payments.find((p) => p.id === id);
+      if (open?.status !== 'PENDING' && open?.status !== 'AUTHORIZED') return null;
+      return Object.assign(open, { status: 'CANCELLED', failureReason: reason });
+    },
     async updateStatus(id: string, status: string, extra: Record<string, unknown> = {}) {
       const target = payments.find((p) => p.id === id)!;
       Object.assign(target, extra, { status, updatedAt: new Date() });
@@ -233,6 +244,9 @@ function world() {
       return order;
     },
     totalsOf: () => ({ total: money(order.total, 'UZS') }),
+    async setPaymentStatus(_id: string, status: string) {
+      order.paymentStatus = status;
+    },
   };
 
   /** A webhook body is `{ externalId, status, amount? }`, and its "signature" is `valid`. */
@@ -278,7 +292,7 @@ function world() {
     repository,
     orders,
     providers: new Map([
-      ['uzum', provider('uzum')],
+      ['acquirer', provider('acquirer')],
       ['payme', provider('payme')],
       ['click', provider('click')],
     ]),
@@ -326,7 +340,7 @@ describe('settling a payment', () => {
   it.each(NOT_THE_DESK)('is not %s’s to do, even for their own payment', async (_, who) => {
     for (const method of [PAYMENT_METHOD.CASH, PAYMENT_METHOD.INVOICE, PAYMENT_METHOD.ONLINE]) {
       const w = world();
-      const payment = w.row({ method, provider: 'uzum', status: 'PENDING' });
+      const payment = w.row({ method, provider: 'acquirer', status: 'PENDING' });
       await expect(runWithContext(who, () => w.svc.capture(payment.id))).rejects.toBeInstanceOf(
         ForbiddenError,
       );
@@ -408,7 +422,7 @@ describe('settling a payment', () => {
 
 describe('a provider’s webhook', () => {
   const settle = (w: World, body: Record<string, unknown>, who = asAnonymous) =>
-    runWithContext(who, () => w.svc.handleWebhook('uzum', hook(body)));
+    runWithContext(who, () => w.svc.handleWebhook('acquirer', hook(body)));
 
   it('refuses a bad signature before it touches anything', async () => {
     const w = world();
@@ -826,6 +840,28 @@ describe('Payme and Click transactions', () => {
     expect(done.error).toBe(-2);
     expect(w.published).toEqual([]);
     expect(w.payments[0]?.status).toBe('AUTHORIZED');
+  });
+
+  it('a Complete repeated after the capture died half way still settles the payment', async () => {
+    const w = world();
+    const { click } = apis(w);
+    const prepared = await click({ ...clickBase, action: '0' });
+    // The first try wrote its CAPTURE row and the database went away before the payment was settled.
+    const { id } = w.payments[0]!;
+    w.transactions.push({
+      paymentId: id,
+      type: 'CAPTURE',
+      raw: null,
+      idempotencyKey: `payment:${id}:capture`,
+    });
+    const done = await click({
+      ...clickBase,
+      action: '1',
+      merchant_prepare_id: String(prepared.merchant_prepare_id),
+    });
+    expect(done.error).toBe(0);
+    expect(w.payments[0]?.status).toBe('CAPTURED');
+    expect(w.published).toEqual(['payment.captured']);
   });
 
   it('Click settles the prepared amount, once', async () => {
