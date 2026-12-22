@@ -4,3 +4,4 @@
  */
 export * from './ask-clock.js';
 export * from './live-order.js';
+export * from './online-providers.js';

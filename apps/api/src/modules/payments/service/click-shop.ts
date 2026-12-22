@@ -5,12 +5,13 @@
  * an MD5 over the fields and the merchant secret; both answer with Click's
  * flat JSON and its own error codes.
  */
-import { PAYMENT_METHOD, PAYMENT_STATUS } from '@bazar/constants';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { PAYMENT_METHOD, PAYMENT_STATUS, type PaymentStatus } from '@bazar/constants';
+import type { Payment } from '@prisma/client';
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import type { Logger } from '../../../infrastructure/logger/index.js';
 import type { PaymentsRepository } from '../repository/payments.repository.js';
 import type { Payable } from '../types/index.js';
-import type { PaymentsService } from './payments.service.js';
+import { findPayable, type PaymentsService } from './payments.service.js';
 
 export const CLICK_ERROR = {
   SUCCESS: 0,
@@ -25,7 +26,14 @@ export const CLICK_ERROR = {
   TRANSACTION_CANCELLED: -9,
 } as const;
 
+/** Click declares `merchant_prepare_id` an int: a millisecond timestamp does not fit one. */
+const MAX_PREPARE_ID = 2_147_483_647;
+
+const PROVIDER = 'click';
+
 const ACTION = { PREPARE: 0, COMPLETE: 1 } as const;
+
+const prepareKey = (clickTransId: string): string => `click:${clickTransId}:prepare`;
 
 export interface ClickRequest {
   click_trans_id?: string;
@@ -57,162 +65,211 @@ interface Deps {
   settings: { serviceId: string; secretKey: string };
 }
 
+/** Click sends soum with two decimals; everything here is stored in tiyin. */
+const tiyin = (amount: string | undefined): number => Math.round(Number(amount) * 100);
+
+const answer = (body: ClickRequest, error: number, note: string): ClickResponse => ({
+  click_trans_id: body.click_trans_id ?? '',
+  merchant_trans_id: body.merchant_trans_id ?? '',
+  error,
+  error_note: note,
+});
+
+/**
+ * What a transaction that is already over answers, or null while it is open. «Already paid» is said
+ * only of the transaction that was itself paid: Click takes it as our confirmation of the charge.
+ */
+function settledAnswer(body: ClickRequest, status: PaymentStatus): ClickResponse | null {
+  switch (status) {
+    case PAYMENT_STATUS.PENDING:
+    case PAYMENT_STATUS.AUTHORIZED:
+      return null;
+    case PAYMENT_STATUS.CANCELLED:
+    case PAYMENT_STATUS.FAILED:
+      return answer(body, CLICK_ERROR.TRANSACTION_CANCELLED, 'Transaction cancelled');
+    default:
+      return answer(body, CLICK_ERROR.ALREADY_PAID, 'Already paid');
+  }
+}
+
 export class ClickShopApi {
   constructor(private readonly deps: Deps) {}
 
   async handle(body: ClickRequest): Promise<ClickResponse> {
-    const base = {
-      click_trans_id: body.click_trans_id ?? '',
-      merchant_trans_id: body.merchant_trans_id ?? '',
-    };
-    const fail = (error: number, note: string): ClickResponse => ({
-      ...base,
-      error,
-      error_note: note,
-    });
-
-    if (!this.signed(body)) return fail(CLICK_ERROR.SIGN_CHECK_FAILED, 'SIGN CHECK FAILED');
+    if (!this.signed(body)) return answer(body, CLICK_ERROR.SIGN_CHECK_FAILED, 'SIGN CHECK FAILED');
     // Both of these are `CLICK_*` env values that may be present and blank; a blank service id
     // would match a request that simply leaves it out.
     if (this.deps.settings.serviceId === '' || body.service_id !== this.deps.settings.serviceId) {
-      return fail(CLICK_ERROR.BAD_REQUEST, 'Unknown service');
+      return answer(body, CLICK_ERROR.BAD_REQUEST, 'Unknown service');
     }
 
     const action = Number(body.action);
-    const subject = body.merchant_trans_id ?? '';
-    const payable = await this.deps.payments.resolvePayable(subject).catch(() => null);
-    if (payable === null) return fail(CLICK_ERROR.USER_NOT_FOUND, 'Order not found');
-    if (payable.paid) {
-      return fail(CLICK_ERROR.ALREADY_PAID, 'Already paid');
-    }
-    if (payable.closed) {
-      return fail(CLICK_ERROR.TRANSACTION_CANCELLED, 'Order is closed');
-    }
-    // Click sends soum with two decimals; totals are stored in tiyin.
-    if (Math.round(Number(body.amount) * 100) !== payable.amount.amount) {
-      return fail(CLICK_ERROR.INCORRECT_AMOUNT, 'Incorrect parameter amount');
-    }
-
     try {
-      if (action === ACTION.PREPARE) return await this.prepare(body, base, payable);
-      if (action === ACTION.COMPLETE) return await this.complete(body, base, payable);
+      if (action === ACTION.PREPARE) return await this.prepare(body);
+      if (action === ACTION.COMPLETE) return await this.complete(body);
     } catch (error) {
       this.deps.logger.error({ err: error, action }, 'click callback failed');
-      return fail(CLICK_ERROR.FAILED_TO_UPDATE, 'Failed to update');
+      return answer(body, CLICK_ERROR.FAILED_TO_UPDATE, 'Failed to update');
     }
-    return fail(CLICK_ERROR.ACTION_NOT_FOUND, 'Action not found');
+    return answer(body, CLICK_ERROR.ACTION_NOT_FOUND, 'Action not found');
   }
 
-  private async prepare(
-    body: ClickRequest,
-    base: { click_trans_id: string; merchant_trans_id: string },
-    payable: Payable,
-  ): Promise<ClickResponse> {
-    const existing = (await this.deps.repository.findBySubject(payable.subject)).find(
-      (payment) =>
-        payment.provider === 'click' &&
-        (payment.status === PAYMENT_STATUS.PENDING || payment.status === PAYMENT_STATUS.AUTHORIZED),
-    );
-    const payment =
-      existing ??
-      (await this.deps.repository.create({
-        orderId: payable.orderId,
-        purpose: payable.purpose,
-        subject: payable.subject,
-        customerId: payable.customerId,
-        method: PAYMENT_METHOD.ONLINE,
-        provider: 'click',
-        amount: payable.amount.amount,
-        currency: payable.amount.currency,
-      }));
+  /** May this be paid, for this amount? Nothing has been charged yet, so any doubt is a refusal. */
+  private async prepare(body: ClickRequest): Promise<ClickResponse> {
+    const payable = await findPayable(this.deps.payments, body.merchant_trans_id ?? '');
+    if (payable === null) return answer(body, CLICK_ERROR.USER_NOT_FOUND, 'Order not found');
+    if (payable.paid) return answer(body, CLICK_ERROR.ALREADY_PAID, 'Already paid');
+    if (payable.closed) return answer(body, CLICK_ERROR.TRANSACTION_CANCELLED, 'Order is closed');
+    if (tiyin(body.amount) !== payable.amount.amount) {
+      return answer(body, CLICK_ERROR.INCORRECT_AMOUNT, 'Incorrect parameter amount');
+    }
 
-    // Click wants an integer prepare id back and repeats it on Complete.
-    const prepareId = Date.now();
-    await this.deps.repository.recordTransaction({
-      paymentId: payment.id,
-      type: 'CHARGE',
-      status: PAYMENT_STATUS.AUTHORIZED,
-      amount: payable.amount.amount,
-      currency: payable.amount.currency,
-      externalId: base.click_trans_id,
-      idempotencyKey: `click:${base.click_trans_id}:prepare`,
-      raw: { prepareId, body },
-    });
-    // The amount Click was just told to charge, already checked against the order in `handle`.
-    await this.deps.repository.updateStatus(payment.id, PAYMENT_STATUS.AUTHORIZED, {
-      externalId: base.click_trans_id,
-      amount: payable.amount.amount,
-    });
+    // Click repeats a Prepare it got no answer to: the same transaction gets the same answer.
+    const transId = body.click_trans_id ?? '';
+    const known = await this.deps.repository.findByExternalId(transId, PROVIDER);
+    if (known !== null) {
+      if (known.subject !== payable.subject) {
+        return answer(body, CLICK_ERROR.BAD_REQUEST, 'Transaction belongs to another order');
+      }
+      const over = settledAnswer(body, known.status);
+      if (over !== null) return over;
+    }
 
-    return {
-      ...base,
-      merchant_prepare_id: prepareId,
-      error: CLICK_ERROR.SUCCESS,
-      error_note: 'Success',
-    };
+    const payment = known ?? (await this.takeUp(payable, transId));
+    const prepareId =
+      (await this.prepareIdOf(payment.id, transId)) ??
+      (await this.recordPrepare(payment, body, transId));
+    if (prepareId === null) {
+      // The same Prepare is being handled twice at once and the other one got to write its id. This
+      // row must not stay behind under the same transaction; Click asks again and finds that one.
+      if (known === null) {
+        await this.deps.repository.updateStatus(payment.id, PAYMENT_STATUS.CANCELLED, {
+          externalId: null,
+          failureReason: 'duplicate click prepare',
+        });
+      }
+      return answer(body, CLICK_ERROR.FAILED_TO_UPDATE, 'Failed to update');
+    }
+
+    return { ...answer(body, CLICK_ERROR.SUCCESS, 'Success'), merchant_prepare_id: prepareId };
   }
 
-  private async complete(
-    body: ClickRequest,
-    base: { click_trans_id: string; merchant_trans_id: string },
-    payable: Payable,
-  ): Promise<ClickResponse> {
+  /**
+   * The card has been charged, or the customer gave up. The transaction is looked at before the
+   * order: what Click says about its own transaction holds whatever has happened to the order since.
+   */
+  private async complete(body: ClickRequest): Promise<ClickResponse> {
+    const transId = body.click_trans_id ?? '';
     // Click's own transactions only, inside this tenant: another provider's id is not ours to settle.
-    const payment = await this.deps.repository.findByExternalId(base.click_trans_id, 'click');
-    if (payment === null || payment.subject !== payable.subject) {
-      return {
-        ...base,
-        error: CLICK_ERROR.TRANSACTION_NOT_FOUND,
-        error_note: 'Transaction not found',
-      };
+    const payment = await this.deps.repository.findByExternalId(transId, PROVIDER);
+    if (payment === null || payment.subject !== body.merchant_trans_id) {
+      return answer(body, CLICK_ERROR.TRANSACTION_NOT_FOUND, 'Transaction not found');
     }
-    const prepareId = await this.prepareIdOf(payment.id);
+    const prepareId = await this.prepareIdOf(payment.id, transId);
     if (prepareId === null || String(prepareId) !== body.merchant_prepare_id) {
-      return {
-        ...base,
-        error: CLICK_ERROR.TRANSACTION_NOT_FOUND,
-        error_note: 'Prepare id mismatch',
-      };
+      return answer(body, CLICK_ERROR.TRANSACTION_NOT_FOUND, 'Prepare id mismatch');
     }
+
+    const over = settledAnswer(body, payment.status);
+    if (over !== null) return over;
 
     // Click reports its own failure (customer backed out, card declined).
     if (Number(body.error) < 0) {
-      if (payment.status !== PAYMENT_STATUS.CANCELLED) {
-        await this.deps.repository.updateStatus(payment.id, PAYMENT_STATUS.CANCELLED, {
-          failureReason: body.error_note ?? `click error ${body.error}`,
-        });
+      return this.callOff(body, payment.id, body.error_note ?? `click error ${body.error}`);
+    }
+    // What Click reports it took has to be what this payment was opened for.
+    if (tiyin(body.amount) !== payment.amount) {
+      return answer(body, CLICK_ERROR.INCORRECT_AMOUNT, 'Incorrect parameter amount');
+    }
+
+    // Since Prepare the order may have been called off, paid another way or repriced. This money
+    // buys nothing then: it is refused, never confirmed, and a person has to see that it goes back.
+    const payable = await findPayable(this.deps.payments, payment.subject);
+    if (
+      payable === null ||
+      payable.paid ||
+      payable.closed ||
+      payable.amount.amount !== payment.amount
+    ) {
+      const refused = await this.callOff(body, payment.id, 'order changed after click prepare');
+      if (refused.error === CLICK_ERROR.TRANSACTION_CANCELLED) {
+        this.deps.logger.error(
+          { paymentId: payment.id, subject: payment.subject, clickTransId: transId },
+          'click charged for an order that can no longer be paid: check the refund with Click',
+        );
       }
-      return {
-        ...base,
-        error: CLICK_ERROR.TRANSACTION_CANCELLED,
-        error_note: 'Transaction cancelled',
-      };
+      return refused;
     }
 
-    if (payment.status === PAYMENT_STATUS.CANCELLED) {
-      return {
-        ...base,
-        error: CLICK_ERROR.TRANSACTION_CANCELLED,
-        error_note: 'Transaction cancelled',
-      };
-    }
-    // What Click reports it took has to be what this payment was opened for, not only what the
-    // order costs today (a reprice between Prepare and Complete changes one and not the other).
-    if (Math.round(Number(body.amount) * 100) !== payment.amount) {
-      return {
-        ...base,
-        error: CLICK_ERROR.INCORRECT_AMOUNT,
-        error_note: 'Incorrect parameter amount',
-      };
-    }
-    if (payment.status !== PAYMENT_STATUS.CAPTURED) await this.deps.payments.capture(payment.id);
+    await this.deps.payments.capture(payment.id);
+    return { ...answer(body, CLICK_ERROR.SUCCESS, 'Success'), merchant_confirm_id: prepareId };
+  }
 
-    return {
-      ...base,
-      merchant_confirm_id: prepareId,
-      error: CLICK_ERROR.SUCCESS,
-      error_note: 'Success',
-    };
+  /**
+   * The payment row this transaction pays through: the link the checkout made, if nobody has used
+   * it, or one of its own. Never another transaction's, which may still complete.
+   */
+  private async takeUp(payable: Payable, transId: string): Promise<Payment> {
+    const { repository } = this.deps;
+    const amount = payable.amount.amount;
+    const mine = (await repository.findBySubject(payable.subject)).filter(
+      (payment) => payment.provider === PROVIDER,
+    );
+    for (const link of mine) {
+      if (link.status !== PAYMENT_STATUS.PENDING || link.externalId !== null) continue;
+      if (await repository.takeUpLink(link.id, transId, amount)) return link;
+    }
+    const created = await repository.create({
+      orderId: payable.orderId,
+      purpose: payable.purpose,
+      subject: payable.subject,
+      customerId: payable.customerId,
+      method: PAYMENT_METHOD.ONLINE,
+      provider: PROVIDER,
+      amount,
+      currency: payable.amount.currency,
+    });
+    // The checkout hands the newest open payment back to a customer who asks again, so it keeps the
+    // way to pay the earlier attempt had.
+    const link = mine.find((payment) => payment.amount === amount && payment.confirmationUrl);
+    return repository.updateStatus(created.id, PAYMENT_STATUS.AUTHORIZED, {
+      externalId: transId,
+      confirmationUrl: link?.confirmationUrl ?? null,
+    });
+  }
+
+  /** Writes down a new prepare id; null when this transaction already has one. */
+  private async recordPrepare(
+    payment: Payment,
+    body: ClickRequest,
+    transId: string,
+  ): Promise<number | null> {
+    const prepareId = randomInt(1, MAX_PREPARE_ID);
+    const recorded = await this.deps.repository.recordTransaction({
+      paymentId: payment.id,
+      type: 'CHARGE',
+      status: PAYMENT_STATUS.AUTHORIZED,
+      amount: tiyin(body.amount),
+      currency: payment.currency,
+      externalId: transId,
+      idempotencyKey: prepareKey(transId),
+      raw: { prepareId, body },
+    });
+    return recorded ? prepareId : null;
+  }
+
+  /** Cancels the payment while it is still open; one captured a moment ago keeps its money. */
+  private async callOff(
+    body: ClickRequest,
+    paymentId: string,
+    reason: string,
+  ): Promise<ClickResponse> {
+    if ((await this.deps.repository.cancelIfOpen(paymentId, reason)) === null) {
+      const current = await this.deps.repository.findById(paymentId);
+      const over = current === null ? null : settledAnswer(body, current.status);
+      if (over !== null) return over;
+    }
+    return answer(body, CLICK_ERROR.TRANSACTION_CANCELLED, 'Transaction cancelled');
   }
 
   /** md5(click_trans_id + service_id + secret + merchant_trans_id [+ prepare_id] + amount + action + sign_time). */
@@ -237,13 +294,13 @@ export class ClickShopApi {
     );
   }
 
-  private async prepareIdOf(paymentId: string): Promise<number | null> {
-    // The checkout link also wrote a CHARGE row; the Prepare one carries the id.
+  /** The id Click was given for this transaction, if its Prepare got that far. */
+  private async prepareIdOf(paymentId: string, clickTransId: string): Promise<number | null> {
     const rows = await this.deps.repository.transactionsOf(paymentId);
-    for (const row of [...rows].reverse()) {
-      const raw = row.raw as { prepareId?: number } | null;
-      if (row.type === 'CHARGE' && typeof raw?.prepareId === 'number') return raw.prepareId;
-    }
-    return null;
+    const key = prepareKey(clickTransId);
+    const raw = rows.find((row) => row.idempotencyKey === key)?.raw as {
+      prepareId?: number;
+    } | null;
+    return typeof raw?.prepareId === 'number' ? raw.prepareId : null;
   }
 }

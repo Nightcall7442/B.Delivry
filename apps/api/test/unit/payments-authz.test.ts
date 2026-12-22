@@ -221,6 +221,17 @@ function world(opts: { status?: string; vendorProfile?: boolean } = {}) {
         pagination: { page: 1, pageSize: 1000, total: payments.length, totalPages: 1 },
       };
     },
+    async takeUpLink(id: string, externalId: string, amount: number) {
+      const link = payments.find((p) => p.id === id);
+      if (link?.status !== 'PENDING' || link.externalId !== null) return false;
+      Object.assign(link, { status: 'AUTHORIZED', externalId, amount });
+      return true;
+    },
+    async cancelIfOpen(id: string, reason: string) {
+      const open = payments.find((p) => p.id === id);
+      if (open?.status !== 'PENDING' && open?.status !== 'AUTHORIZED') return null;
+      return Object.assign(open, { status: 'CANCELLED', failureReason: reason });
+    },
     async updateStatus(id: string, status: string, extra: Record<string, unknown> = {}) {
       const row = payments.find((p) => p.id === id)!;
       Object.assign(row, extra, { status, updatedAt: new Date() });
@@ -271,6 +282,9 @@ function world(opts: { status?: string; vendorProfile?: boolean } = {}) {
       return order;
     },
     totalsOf: () => ({ total: money(order.total, 'UZS') }),
+    async setPaymentStatus(_id: string, status: string) {
+      order.paymentStatus = status;
+    },
   };
 
   const provider = {

@@ -4,7 +4,8 @@
 import { isApiError } from '@bazar/api-client';
 import { PLUS } from '@bazar/constants';
 import { createT } from '@bazar/i18n';
-import { ONLINE_PROVIDERS, plusActive } from '@bazar/storefront';
+import { plusActive } from '@bazar/storefront';
+import { useOnlineProviders } from '@bazar/storefront/react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 
@@ -21,6 +22,7 @@ export function PlusScreen({ locale }: { locale: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const active = plusActive(user);
+  const providers = useOnlineProviders(api, Boolean(user));
   const price = t.money(PLUS.PRICE_MINOR);
 
   useEffect(() => {
@@ -97,7 +99,7 @@ export function PlusScreen({ locale }: { locale: string }) {
             {active ? t('plus.extend', { price }) : t('plus.buy', { price })}
           </p>
           <div className="flex gap-2">
-            {ONLINE_PROVIDERS.map((option) => (
+            {providers.map((option) => (
               <button
                 key={option.id}
                 type="button"

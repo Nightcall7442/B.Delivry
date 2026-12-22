@@ -333,8 +333,9 @@ export class OrdersRepository extends BaseRepository {
   async setPaymentStatus(
     id: string,
     paymentStatus: NonNullable<Prisma.OrderUpdateInput['paymentStatus']>,
+    tx?: PrismaTransaction,
   ): Promise<void> {
-    await this.prisma.order.updateMany({ where: this.scoped({ id }), data: { paymentStatus } });
+    await this.client(tx).order.updateMany({ where: this.scoped({ id }), data: { paymentStatus } });
   }
 
   /**

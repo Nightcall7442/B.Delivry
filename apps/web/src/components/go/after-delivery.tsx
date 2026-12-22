@@ -6,7 +6,7 @@
 
 import { isApiError } from '@bazar/api-client';
 import { createT } from '@bazar/i18n';
-import { ONLINE_PROVIDERS } from '@bazar/storefront';
+import { useOnlineProviders } from '@bazar/storefront/react';
 import type { OrderDto, PaymentDto, ReviewDto } from '@bazar/types';
 import { useEffect, useState } from 'react';
 
@@ -42,6 +42,7 @@ export function AfterDelivery({ order, locale }: { order: OrderDto; locale: stri
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const providers = useOnlineProviders(api);
 
   useEffect(() => {
     api()
@@ -108,11 +109,13 @@ export function AfterDelivery({ order, locale }: { order: OrderDto; locale: stri
     try {
       try {
         await api().payments.create({ subject, method: 'BALANCE' });
-      } catch {
+      } catch (cause) {
+        const provider = providers[0];
+        if (!provider) throw cause;
         const payment = await api().payments.create({
           subject,
           method: 'ONLINE',
-          provider: ONLINE_PROVIDERS[0].id,
+          provider: provider.id,
           returnUrl: window.location.href,
         });
         if (payment.confirmationUrl) {

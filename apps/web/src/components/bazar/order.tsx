@@ -8,7 +8,6 @@
 
 import { ORDER_STATUS, PAYMENT_METHOD, isTerminalOrderStatus } from '@bazar/constants';
 import {
-  ONLINE_PROVIDERS,
   SLOT_HOURS,
   WEEKDAY_ORDER,
   freshnessDeadline,
@@ -28,7 +27,7 @@ import {
   tr,
   unitLabel,
 } from '@bazar/storefront';
-import { useAskClock } from '@bazar/storefront/react';
+import { useAskClock, useOnlineProviders } from '@bazar/storefront/react';
 import { createT, type MessageKey } from '@bazar/i18n';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -62,6 +61,7 @@ const cssUrl = (url: string): string =>
 export function BazaarOrder({ orderId, locale }: { orderId: string; locale: string }) {
   const t = createT(locale);
   const { user, ready: authReady } = useAuth();
+  const providers = useOnlineProviders(api, Boolean(user));
   const {
     order,
     courier,
@@ -355,7 +355,7 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
               )}
             </p>
             <div className={s.chips}>
-              {ONLINE_PROVIDERS.map((option) => (
+              {providers.map((option) => (
                 <button
                   key={option.id}
                   type="button"

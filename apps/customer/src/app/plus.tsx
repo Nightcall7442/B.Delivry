@@ -4,7 +4,8 @@ import { isApiError } from '@bazar/api-client';
 import { Button, Panel, Text, api, color, useAuth, useLocale } from '@bazar/mobile';
 
 import { Ornament } from '@/components/ui/Ornament';
-import { ONLINE_PROVIDERS, plusActive } from '@bazar/storefront';
+import { plusActive } from '@bazar/storefront';
+import { useOnlineProviders } from '@bazar/storefront/react';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Linking, View } from 'react-native';
@@ -22,6 +23,7 @@ export default function PlusRoute() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const active = plusActive(user);
+  const providers = useOnlineProviders(api, Boolean(user));
   const price = t.money(PLUS.PRICE_MINOR);
 
   useEffect(() => {
@@ -96,7 +98,7 @@ export default function PlusRoute() {
             {active ? t('plus.extend', { price }) : t('plus.buy', { price })}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            {ONLINE_PROVIDERS.map((option) => (
+            {providers.map((option) => (
               <Button
                 key={option.id}
                 label={option.title}

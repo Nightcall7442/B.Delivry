@@ -136,9 +136,13 @@ function world(opts: { paymentMethod?: string; status?: string; wallet?: number 
     return made;
   };
 
+  // Serializable: two that touch the same rows end up as if one ran after the other.
+  let chain: Promise<unknown> = Promise.resolve();
   const prisma = {
     async $transaction<T>(fn: (tx: unknown) => Promise<T>) {
-      return fn({});
+      const run = chain.then(() => fn({}));
+      chain = run.catch(() => undefined);
+      return run;
     },
   };
 
@@ -188,6 +192,11 @@ function world(opts: { paymentMethod?: string; status?: string; wallet?: number 
       ledger.push({ userId: entry.userId, type: entry.type, amount: entry.amount.amount });
       return {};
     },
+    async cancelIfOpen(id: string, reason: string) {
+      const open = payments.find((p) => p.id === id);
+      if (open?.status !== 'PENDING' && open?.status !== 'AUTHORIZED') return null;
+      return Object.assign(open, { status: 'CANCELLED', failureReason: reason });
+    },
     // The real ones are single compare-and-set statements; these hold the same conditions.
     async cancelUnusedLink(id: string, reason: string) {
       const target = payments.find((p) => p.id === id)!;
@@ -219,6 +228,9 @@ function world(opts: { paymentMethod?: string; status?: string; wallet?: number 
       return order;
     },
     totalsOf: () => ({ total: money(order.total, 'UZS') }),
+    async setPaymentStatus(_id: string, status: string) {
+      order.paymentStatus = status;
+    },
   };
 
   /** A checkout link: nothing at the provider until the customer opens it; its amount baked in. */
@@ -256,7 +268,7 @@ function world(opts: { paymentMethod?: string; status?: string; wallet?: number 
     providers: new Map([
       ['payme', provider('payme')],
       ['click', provider('click')],
-      ['uzum', provider('uzum')],
+      ['acquirer', provider('acquirer')],
     ]),
     defaultProvider: 'payme',
   } as never);
@@ -296,6 +308,17 @@ const platform = <T>(fn: () => Promise<T>) => runWithContext(asPlatform, fn);
 // ---------------------------------------------------------------- a BALANCE order at pickup
 
 describe('a BALANCE order, once the goods have left the stall', () => {
+  it('debits the wallet once when it is charged twice at the same moment', async () => {
+    const w = world({ paymentMethod: BALANCE, wallet: TOTAL * 3 });
+    const charge = () => platform(() => w.svc.chargeOrderFromWallet('o1'));
+    const [first, second] = await Promise.all([charge(), charge()]);
+    expect(w.payments).toHaveLength(2);
+    expect(second?.id).toBe(first?.id);
+    expect(w.payments.map((p) => p.status)).toEqual(['CAPTURED', 'CANCELLED']);
+    expect(w.moves()).toHaveLength(1);
+    expect(w.published.filter((name) => name === 'payment.captured')).toHaveLength(1);
+  });
+
   it('is charged by the platform to its own customer’s wallet, at the order’s total now', async () => {
     const w = world({ paymentMethod: BALANCE, wallet: TOTAL * 2 });
     // Weighed lighter than the estimate: the bill is what the scale said.
@@ -321,15 +344,10 @@ describe('a BALANCE order, once the goods have left the stall', () => {
     expect(w.published).toEqual(['payment.created', 'payment.failed']);
   });
 
-  it('is charged once: a replayed pickup gets the same payment back', async () => {
+  it('is charged once: a replayed pickup finds the order paid', async () => {
     const w = world({ paymentMethod: BALANCE, wallet: TOTAL * 2 });
     const first = await platform(() => w.svc.chargeOrderFromWallet('o1'));
-    const again = await platform(() => w.svc.chargeOrderFromWallet('o1'));
-
-    expect(again?.id).toBe(first?.id);
-    expect(w.moves()).toHaveLength(1);
-    // And once the order reads paid, there is nothing to charge.
-    w.order.paymentStatus = 'CAPTURED';
+    expect(first?.status).toBe('CAPTURED');
     expect(await platform(() => w.svc.chargeOrderFromWallet('o1'))).toBeNull();
     expect(w.moves()).toHaveLength(1);
   });
@@ -498,9 +516,9 @@ describe('a desk refund of a Payme or Click payment', () => {
 
   it('of a gateway that does send money back still goes through that gateway', async () => {
     const w = world();
-    const paid = w.row({ provider: 'uzum', status: 'CAPTURED', externalId: 'uzum-tx-1' });
+    const paid = w.row({ provider: 'acquirer', status: 'CAPTURED', externalId: 'acquirer-tx-1' });
     await refund(w, paid.id);
-    expect(w.gateway).toEqual(['refund:uzum:uzum-tx-1']);
+    expect(w.gateway).toEqual(['refund:acquirer:acquirer-tx-1']);
     expect(w.moves()).toEqual([]);
   });
 });
@@ -511,6 +529,24 @@ describe('Payme', () => {
   const ACCOUNT = { order_id: 'o1' };
   const create = (w: World, id = 'tx-1', amount = TOTAL) =>
     w.rpc('CreateTransaction', { id, time: Date.now(), amount, account: ACCOUNT });
+
+  it('takes an order over from a Click attempt nobody completed, not from one under way', async () => {
+    const w = world();
+    const click = w.row({ provider: 'click', status: 'AUTHORIZED', externalId: '555' });
+    expect((await create(w)).error?.code).toBe(-31099);
+
+    click.updatedAt = new Date(Date.now() - 16 * 60 * 1000);
+    expect((await create(w)).result).toMatchObject({ state: 1 });
+    expect(click.status).toBe('CANCELLED');
+  });
+
+  it('marks the order paid even when the event that says so is lost', async () => {
+    const w = world();
+    await create(w);
+    await w.rpc('PerformTransaction', { id: 'tx-1' });
+    // Nothing listens to events here: the status can only have come with the capture itself.
+    expect(w.order.paymentStatus).toBe('CAPTURED');
+  });
 
   it('performs a transaction for an order that is still as it was', async () => {
     const w = world();
