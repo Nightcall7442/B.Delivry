@@ -11,6 +11,14 @@ import { metricsContentType, renderMetrics } from '../infrastructure/telemetry/m
 
 const VERSION = process.env.npm_package_version ?? '0.0.1';
 
+function sameSecret(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+const bearer = (header = ''): string => (header.startsWith('Bearer ') ? header.slice(7) : '');
+
 /**
  * Mounted outside the API prefix and outside auth: a load balancer cannot send
  * a bearer token, and a probe that needs the database to answer would take the
@@ -36,7 +44,13 @@ export function healthRoutes(container: Container) {
       return reply.code(report.status === 'up' ? 200 : 503).send(report);
     });
 
-    app.get(container.config.observability.metricsPath, async (_request, reply) => {
+    app.get(container.config.observability.metricsPath, async (request, reply) => {
+      // Order, payment and courier counts are the business's own: never open in production.
+      const access = container.config.observability.metricsAccess;
+      if (access === 'closed') return reply.code(404).send({ ok: false });
+      if (access !== 'open' && !sameSecret(bearer(request.headers.authorization), access.token)) {
+        return reply.code(401).header('www-authenticate', 'Bearer').send({ ok: false });
+      }
       void reply.header('content-type', metricsContentType);
       return reply.send(await renderMetrics());
     });
@@ -55,9 +69,7 @@ export function healthRoutes(container: Container) {
         const given = header.startsWith('Basic ')
           ? (Buffer.from(header.slice(6), 'base64').toString('utf8').split(':')[1] ?? '')
           : '';
-        const a = Buffer.from(given);
-        const b = Buffer.from(key);
-        if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        if (!sameSecret(given, key)) {
           return reply.code(401).header('www-authenticate', 'Basic realm="dev-sms"').send('');
         }
         const esc = (s: string) =>

@@ -165,6 +165,8 @@ export const envSchema = z
     OTEL_SERVICE_NAME: z.string().default('bazar-api'),
     OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().default('http://localhost:4318'),
     PROMETHEUS_METRICS_PATH: z.string().startsWith('/').default('/metrics'),
+    /** Bearer token for the metrics page. In production the page does not exist without one. */
+    METRICS_TOKEN: blankIsUnset,
     // Error reporting (Sentry). One variable switches it on: SENTRY_DSN. It is deliberately NOT
     // validated here: a typo in an optional monitoring variable must never stop the API from
     // booting. `initErrorReporting` checks the shape and, if it is wrong, logs a warning and runs

@@ -16,9 +16,17 @@ export interface ObservabilityConfig {
   serviceName: string;
   otlpEndpoint: string;
   metricsPath: string;
+  /** Who may read the metrics: anyone (outside production), the token's holder, or nobody. */
+  metricsAccess: 'open' | 'closed' | { token: string };
   /** Paths kept out of the access log and the latency histogram. */
   ignoredPaths: string[];
   errorReporting: ErrorReportingConfig;
+}
+
+function metricsAccess(env: Env): ObservabilityConfig['metricsAccess'] {
+  const token = env.METRICS_TOKEN?.trim();
+  if (token) return { token };
+  return env.NODE_ENV === 'production' ? 'closed' : 'open';
 }
 
 export function buildObservabilityConfig(env: Env): ObservabilityConfig {
@@ -27,6 +35,7 @@ export function buildObservabilityConfig(env: Env): ObservabilityConfig {
     serviceName: env.OTEL_SERVICE_NAME,
     otlpEndpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT,
     metricsPath: env.PROMETHEUS_METRICS_PATH,
+    metricsAccess: metricsAccess(env),
     ignoredPaths: ['/health', '/ready', env.PROMETHEUS_METRICS_PATH],
     errorReporting: {
       dsn: env.SENTRY_DSN?.trim(),
