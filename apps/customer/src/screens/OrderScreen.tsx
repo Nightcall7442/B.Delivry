@@ -3,12 +3,7 @@
  * sheet. Everything here is the API's order and the tracking room — the same
  * layout for every status, only the words, the tiles and the buttons change.
  */
-import {
-  ORDER_STATUS,
-  PAYMENT_METHOD,
-  isTerminalOrderStatus,
-  type SubstitutionAnswer,
-} from '@bazar/constants';
+import { ORDER_STATUS, isTerminalOrderStatus, type SubstitutionAnswer } from '@bazar/constants';
 import { haversineMeters } from '@bazar/maps';
 import {
   SLOT_HOURS,
@@ -27,12 +22,11 @@ import {
   shownBillLimit,
   slotLabel,
   slotTime,
-  startOnlinePayment,
   tr,
   unitLabel,
   addressLabel,
 } from '@bazar/storefront';
-import { useAskClock, useOnlineProviders } from '@bazar/storefront/react';
+import { useAskClock } from '@bazar/storefront/react';
 import type { MessageKey } from '@bazar/i18n';
 import type { CourierPublicDto, LatLngDto, OrderDto } from '@bazar/types';
 import { useRouter } from 'expo-router';
@@ -75,6 +69,7 @@ import {
 } from '@bazar/mobile';
 import { scene, sceneFont } from '@/components/bazar';
 import { AfterDelivery } from '@/components/order/AfterDelivery';
+import { PayOnline } from '@/components/order/PayOnline';
 import { SubstitutionQuestions, SubstitutionSummary } from '@/components/order/SubstitutionAsks';
 import { Shell } from '@/components/ui/Shell';
 
@@ -190,7 +185,6 @@ function OrderSheet({
     router.push({ pathname: '/checkout', params: { store: order.storeId } });
   };
   const payDue = onlinePaymentDue(order);
-  const providers = useOnlineProviders(api);
   // Delivered: the two promises. Late → the fee is already back (API did it);
   // freshness → one line and a button, for two hours.
   const [complaint, setComplaint] = useState('');
@@ -470,35 +464,7 @@ function OrderSheet({
       ) : null}
 
       {payDue === 'due' ? (
-        <View style={s.payDue}>
-          <Text role="body" style={{ fontWeight: '500' }}>
-            {t(
-              order.paymentMethod === PAYMENT_METHOD.BALANCE
-                ? 'order.payBalanceShort'
-                : 'order.payNow',
-              {
-                amount: t.money(order.totals.total.amount),
-              },
-            )}
-          </Text>
-          <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-            {providers.map((option) => (
-              <Button
-                key={option.id}
-                label={option.title}
-                style={{ flex: 1, height: 44 }}
-                onPress={() => {
-                  void startOnlinePayment(
-                    api(),
-                    order.id,
-                    option.id,
-                    `bazar-customer://order/${order.id}`,
-                  ).then((url) => url && Linking.openURL(url).catch(() => undefined));
-                }}
-              />
-            ))}
-          </View>
-        </View>
+        <PayOnline order={order} />
       ) : payDue === 'waiting' ? (
         <Panel style={[s.paper, { marginTop: 12, padding: 12 }]}>
           <Text role="muted">{t('order.payLater')}</Text>
@@ -865,12 +831,6 @@ const s = StyleSheet.create({
     borderBottomColor: color.line,
   },
   thumb: { width: 40, height: 40 },
-  payDue: {
-    marginTop: 12,
-    backgroundColor: color.saffron100,
-    borderRadius: radius.paper,
-    padding: 12,
-  },
   storyRow: { flexDirection: 'row', gap: 12 },
   storyRail: { width: 14, alignItems: 'center' },
   storyDot: {

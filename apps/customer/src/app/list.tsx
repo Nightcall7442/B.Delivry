@@ -30,14 +30,18 @@ import { Pressable, View } from 'react-native';
 
 import { scene } from '@/components/bazar';
 import { Shell } from '@/components/ui/Shell';
-import { useList } from '@/lib/use-data';
+import { EMPTY, useData } from '@/lib/use-data';
+import { DEFAULT_POINT, useAddress, useAskAddress } from '@/features/address/store';
 import { useCartActions, useCartQuantities } from '@/features/cart/store';
-import { listProducts } from '@/lib/catalog';
+import { listCityGoods } from '@/lib/catalog';
 
 export default function ListRoute() {
   const router = useRouter();
   const { locale, t } = useLocale();
-  const products = useList(() => listProducts(), []);
+  const { address } = useAddress();
+  const askAddress = useAskAddress();
+  const here = address?.point ?? DEFAULT_POINT;
+  const products = useData(() => listCityGoods(here), [here.lat, here.lng])?.products ?? EMPTY;
   const quantities = useCartQuantities();
   const { setQuantity } = useCartActions();
   const units = unitLabel(locale);
@@ -100,6 +104,7 @@ export default function ListRoute() {
   };
 
   const addAll = () => {
+    if (askAddress()) return;
     // Demand analytics: what the bazaar could not offer today is what to bring tomorrow.
     for (const line of resolved) {
       if (line.product === null) {

@@ -6,7 +6,7 @@
  */
 'use client';
 
-import { ORDER_STATUS, PAYMENT_METHOD, isTerminalOrderStatus } from '@bazar/constants';
+import { ORDER_STATUS, isTerminalOrderStatus } from '@bazar/constants';
 import {
   SLOT_HOURS,
   WEEKDAY_ORDER,
@@ -15,6 +15,7 @@ import {
   lateMinutes,
   lateRefundDue,
   onlinePaymentDue,
+  payDueKey,
   orderStatusText,
   orderSteps,
   paymentMethodText,
@@ -74,6 +75,7 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
   } = useLiveOrder(orderId);
   const askClock = useAskClock(order?.substitutionAsks ?? [], order?.status ?? null);
   const [confirming, setConfirming] = useState(false);
+  const [payFailed, setPayFailed] = useState(false);
   const [chat, setChat] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   // Delivered: the two promises. Late → the fee is already back (API did it);
@@ -345,14 +347,7 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
         {payDue === 'due' ? (
           <section className={`${s.receipt} ${s.sheet}`}>
             <p className={s.rcName}>
-              {t(
-                order.paymentMethod === PAYMENT_METHOD.BALANCE
-                  ? 'order.payBalanceShort'
-                  : 'order.payNow',
-                {
-                  amount: t.money(order.totals.total.amount),
-                },
-              )}
+              {t(payDueKey(order), { amount: t.money(order.totals.total.amount) })}
             </p>
             <div className={s.chips}>
               {providers.map((option) => (
@@ -361,9 +356,11 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
                   type="button"
                   className={s.rcCta}
                   onClick={() => {
+                    setPayFailed(false);
                     void startOnlinePayment(api(), order.id, option.id, window.location.href).then(
                       (url) => {
                         if (url) window.location.assign(url);
+                        else setPayFailed(true);
                       },
                     );
                   }}
@@ -372,6 +369,11 @@ export function BazaarOrder({ orderId, locale }: { orderId: string; locale: stri
                 </button>
               ))}
             </div>
+            {payFailed ? (
+              <p className={s.rcHint} role="alert">
+                {t('order.payFailed')}
+              </p>
+            ) : null}
           </section>
         ) : null}
         {status === ORDER_STATUS.COURIER_ARRIVED ? (

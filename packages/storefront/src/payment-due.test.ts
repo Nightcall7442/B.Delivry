@@ -1,12 +1,12 @@
 /**
- * When the order screen asks for money. An online order is paid once the goods have left the stall
- * (every line weighed, the bill final), not after the first weighing; a BALANCE order is charged at
+ * When the order screen asks for money. An online order is paid from its confirmation on, never
+ * while it may still be declined; a BALANCE order is charged at
  * pickup by itself, and asked for only when the wallet came up short; a partly refunded order is
  * paid, never asked again.
  */
 import { describe, expect, it } from 'vitest';
 
-import { onlinePaymentDue } from './checkout.js';
+import { onlinePaymentDue, payDueKey } from './checkout.js';
 
 const order = (over: Partial<Parameters<typeof onlinePaymentDue>[0]> = {}) => ({
   paymentMethod: 'ONLINE' as const,
@@ -16,16 +16,32 @@ const order = (over: Partial<Parameters<typeof onlinePaymentDue>[0]> = {}) => ({
 });
 
 describe('online payment on the order screen', () => {
-  it('waits while the goods are still at the stall, weighed or not', () => {
-    for (const status of ['PENDING', 'CONFIRMED', 'COURIER_ASSIGNED', 'PICKING_UP'] as const) {
-      expect(onlinePaymentDue(order({ status }))).toBe('waiting');
+  it('waits while the order may still be declined', () => {
+    expect(onlinePaymentDue(order({ status: 'PENDING' }))).toBe('waiting');
+  });
+
+  it('is due from the confirmation to the door', () => {
+    for (const status of [
+      'CONFIRMED',
+      'SEARCHING_COURIER',
+      'COURIER_ASSIGNED',
+      'COURIER_ARRIVED_PICKUP',
+      'PICKING_UP',
+      'PICKED_UP',
+      'IN_DELIVERY',
+      'COURIER_ARRIVED',
+    ] as const) {
+      expect(onlinePaymentDue(order({ status }))).toBe('due');
     }
   });
 
-  it('is due once the goods have left the stall', () => {
-    for (const status of ['PICKED_UP', 'IN_DELIVERY', 'COURIER_ARRIVED'] as const) {
-      expect(onlinePaymentDue(order({ status }))).toBe('due');
-    }
+  it('calls the amount final only once the goods have left the stall', () => {
+    expect(payDueKey(order({ status: 'CONFIRMED' }))).toBe('order.payEarly');
+    expect(payDueKey(order({ status: 'PICKING_UP' }))).toBe('order.payEarly');
+    expect(payDueKey(order({ status: 'PICKED_UP' }))).toBe('order.payNow');
+    expect(payDueKey(order({ paymentMethod: 'BALANCE', status: 'IN_DELIVERY' }))).toBe(
+      'order.payBalanceShort',
+    );
   });
 
   it('is paid when the money is taken, partly returned since or not', () => {

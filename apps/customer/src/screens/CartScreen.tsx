@@ -22,6 +22,7 @@ import {
   onTier,
   tr,
   unitLabel,
+  withinReach,
 } from '@bazar/storefront';
 import { createT } from '@bazar/i18n';
 import { CASHBACK } from '@bazar/constants';
@@ -155,9 +156,16 @@ export function CartScreen() {
   const storeById = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
   // Cross-bazaar: stalls of one bazaar → one courier trip on offer; shops always ride alone.
   const oneTrip = useMemo(() => oneTripStores(groups, storeById), [groups, storeById]);
+  // Stalls of another city than the address: they cannot be ordered, said here and not at checkout.
+  const strays = groups.filter((group) => {
+    const store = storeById.get(group.storeId);
+    return store && address ? !withinReach(store.point, address.point) : false;
+  });
+  const dropStrays = () =>
+    clear(strays.flatMap((g) => [...g.lines, ...g.unavailable].map((l) => l.product.id)));
   const estimates = groups.map((group) => {
     const store = storeById.get(group.storeId);
-    return store && address
+    return store && address && !strays.includes(group)
       ? estimateDelivery(store.point, address.point, store.preparationMinutes, {
           subtotal: group.subtotal.amount,
           freeDeliveryThreshold: store.freeDeliveryThreshold,
@@ -176,15 +184,17 @@ export function CartScreen() {
     });
   // One stall, or every stall on one bazaar: a single «Оформить»; otherwise each slip has its own.
   const single =
-    groups.length === 1
-      ? [groups[0]!.storeId]
-      : oneTrip && oneTrip.length === groups.length
-        ? oneTrip
-        : null;
+    strays.length > 0
+      ? null
+      : groups.length === 1
+        ? [groups[0]!.storeId]
+        : oneTrip && oneTrip.length === groups.length
+          ? oneTrip
+          : null;
   const backdrop = storeById.get(groups[0]?.storeId ?? '')?.coverUrl ?? null;
   const firstEta = estimates.find((e) => e)?.etaMinutes ?? null;
   const subtitle =
-    groups.length === 0
+    groups.length === 0 || strays.length > 0
       ? ''
       : single
         ? groups.length === 1
@@ -224,12 +234,22 @@ export function CartScreen() {
             {notice}
           </Say>
         ) : null}
-        {groups.length > 1 && !single ? (
+        {strays.length > 0 ? (
+          <View style={{ paddingHorizontal: 24, gap: 4 }}>
+            <Say step="lead" color={scene.ochreLight}>
+              {t('cart.otherCity')}
+            </Say>
+            <Pressable onPress={dropStrays} style={s.emptyCta}>
+              <Text style={s.emptyCtaText}>{t('cart.otherCityRemove')}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {groups.length > 1 && !single && strays.length === 0 ? (
           <Text style={s.hint}>
             {oneTrip ? t('cart.oneTripHint', { count: oneTrip.length }) : t('cart.multi')}
           </Text>
         ) : null}
-        {oneTrip && !single ? (
+        {oneTrip && !single && strays.length === 0 ? (
           <Pressable
             onPress={() => toCheckout(oneTrip)}
             style={[s.cta, s.ctaLift, { marginHorizontal: 20 }]}
@@ -261,7 +281,9 @@ export function CartScreen() {
                 onChange={setQuantity}
                 onClear={() => clear(ids)}
                 onClearUnavailable={() => clear(group.unavailable.map((l) => l.product.id))}
-                onCheckout={single ? null : () => toCheckout([group.storeId])}
+                onCheckout={
+                  single || strays.includes(group) ? null : () => toCheckout([group.storeId])
+                }
               />
             </Printed>
           );

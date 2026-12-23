@@ -37,9 +37,10 @@ import {
 } from '@/components/bazar';
 import { GuestStepper } from '@/components/shop/GuestStepper';
 import { Bone } from '@/components/ui/Page';
+import { DEFAULT_POINT, useAddress, useAskAddress } from '@/features/address/store';
 import { useCartActions, useCartCount, useCartQuantities } from '@/features/cart/store';
-import { listProducts, listStores } from '@/lib/catalog';
-import { useData, useList } from '@/lib/use-data';
+import { listCityGoods } from '@/lib/catalog';
+import { EMPTY, useData } from '@/lib/use-data';
 
 export function BundleScreen({ slug, guests: asked }: { slug: string; guests?: number | null }) {
   const router = useRouter();
@@ -55,8 +56,12 @@ export function BundleScreen({ slug, guests: asked }: { slug: string; guests?: n
   const [added, setAdded] = useState(false);
   const units = unitLabel(locale);
 
-  const products = useData(() => listProducts(), []);
-  const stores = useList(() => listStores(), []);
+  const { address } = useAddress();
+  const askAddress = useAskAddress();
+  const here = address?.point ?? DEFAULT_POINT;
+  const goods = useData(() => listCityGoods(here), [here.lat, here.lng]);
+  const products = goods?.products ?? null;
+  const stores: readonly MapStoreDto[] = goods?.stores ?? EMPTY;
   const resolved = useMemo(
     () => (bundle && products ? resolveBundle(bundle, products, guests) : null),
     [bundle, products, guests],
@@ -67,7 +72,7 @@ export function BundleScreen({ slug, guests: asked }: { slug: string; guests?: n
     .filter((store): store is MapStoreDto => store !== undefined);
 
   const addAll = () => {
-    if (!resolved) return;
+    if (!resolved || askAddress()) return;
     for (const line of resolved.lines) {
       setQuantity(line.product.id, (quantities[line.product.id] ?? 0) + line.quantity);
     }
@@ -155,7 +160,9 @@ export function BundleScreen({ slug, guests: asked }: { slug: string; guests?: n
                           count: `${t.qty(qty)} ${units[line.product.unit]}`,
                         })}
                         onPress={() => router.push(`/product/${line.product.id}`)}
-                        onAdd={() => setQuantity(line.product.id, qty + line.quantity)}
+                        onAdd={() => {
+                          if (!askAddress()) setQuantity(line.product.id, qty + line.quantity);
+                        }}
                       />
                     );
                   })}

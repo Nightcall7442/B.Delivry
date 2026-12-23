@@ -19,8 +19,8 @@ import {
   stallGoods,
   tr,
   firstWords,
+  withinReach,
 } from '@bazar/storefront';
-import { haversineMeters } from '@bazar/maps';
 import type { CategoryDto, LatLngDto, ProductDto } from '@bazar/types';
 import * as Location from 'expo-location';
 import { useRouter } from 'expo-router';
@@ -65,7 +65,7 @@ import { LoadError } from '@/components/ui/Page';
 import { DEFAULT_POINT, useAddress } from '@/features/address/store';
 import { useDeliverable } from '@/features/address/zone';
 import { useCart } from '@/features/cart/store';
-import { REACH_METERS, listCategories, listProducts, listStores } from '@/lib/catalog';
+import { listCategories, listProducts, listStores } from '@/lib/catalog';
 import { EMPTY, useLoad } from '@/lib/use-data';
 import { Mic, Receipt, User, api, radius, scale, shadow, useAuth, useLocale } from '@bazar/mobile';
 
@@ -88,7 +88,7 @@ function useAwayFrom(here: LatLngDto): boolean {
         const fix = await Location.getLastKnownPositionAsync({ maxAge: 30 * 60_000 });
         if (!fix || !live) return;
         const phone = { lat: fix.coords.latitude, lng: fix.coords.longitude };
-        setAway(haversineMeters(phone, here) > REACH_METERS);
+        setAway(!withinReach(phone, here));
       } catch {
         // No fix, no nudge.
       }

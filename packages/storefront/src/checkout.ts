@@ -71,11 +71,11 @@ const ON_THE_WAY: readonly OrderStatus[] = [
 ];
 
 /**
- * Online orders are paid once the goods have left the stall: by then every line is weighed, so the
- * customer pays for what is actually in the bag, never an estimate or a bill still being weighed.
- * Before that the order screen explains the wait instead of showing a pay button; at the door the
- * courier takes whatever is still unpaid. A BALANCE order is charged at pickup by itself, and when
- * the wallet was short then it is due the same way.
+ * Online orders are paid from the moment the order is confirmed: before that it may still be
+ * declined, so the order screen explains the wait instead of showing a pay button. Paid before the
+ * weighing, the bill can only go down (the API holds the courier to it) and what was paid above it
+ * goes back to the balance; at the door the courier takes whatever is still unpaid. A BALANCE order
+ * is charged at pickup by itself, and is due here only when the wallet was short then.
  */
 export function onlinePaymentDue(order: {
   paymentMethod: PaymentMethod;
@@ -90,12 +90,21 @@ export function onlinePaymentDue(order: {
   }
   const onTheWay = ON_THE_WAY.includes(order.status);
   if (order.paymentMethod === PAYMENT_METHOD.ONLINE) {
-    if (onTheWay) return 'due';
-    return ACTIVE_ORDER_STATUSES.includes(order.status) ? 'waiting' : 'not-online';
+    if (order.status === ORDER_STATUS.PENDING) return 'waiting';
+    return ACTIVE_ORDER_STATUSES.includes(order.status) ? 'due' : 'not-online';
   }
   const walletShort =
     order.paymentMethod === PAYMENT_METHOD.BALANCE && order.paymentStatus === PAYMENT_STATUS.FAILED;
   return walletShort && onTheWay ? 'due' : 'not-online';
+}
+
+/** What the pay card says: a final bill once the goods have left the stall, an estimate before. */
+export function payDueKey(order: {
+  paymentMethod: PaymentMethod;
+  status: OrderStatus;
+}): 'order.payBalanceShort' | 'order.payNow' | 'order.payEarly' {
+  if (order.paymentMethod === PAYMENT_METHOD.BALANCE) return 'order.payBalanceShort';
+  return ON_THE_WAY.includes(order.status) ? 'order.payNow' : 'order.payEarly';
 }
 
 /** The API's code for both credit refusals (`ERROR_CODE.CREDIT_LIMIT` in apps/api). */
