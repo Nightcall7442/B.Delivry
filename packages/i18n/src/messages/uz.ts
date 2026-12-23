@@ -152,6 +152,10 @@ export const uz: Catalogue = {
     'Toʻlovga — {amount}. Tarozida kamroq chiqsa, farq balansga qaytadi. Onlayn toʻlang:',
   'order.payFailed':
     'Toʻlovni ochib boʻlmadi. Qayta urinib koʻring yoki qabul qilishda kuryerga toʻlang.',
+  'pay.checking': 'Toʻlovni tekshiryapmiz…',
+  'pay.unconfirmed':
+    'Toʻlov hali kelmadi. Toʻlagan boʻlsangiz, qayta toʻlamang: holat oʻzi yangilanadi.',
+  'pay.openPage': 'Sahifada toʻlash',
   'order.payLater':
     'Buyurtma tasdiqlanishini kutyapmiz: tasdiqlangach, shu yerda toʻlov tugmasi chiqadi.',
   'order.payBalanceShort':

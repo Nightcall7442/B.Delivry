@@ -102,6 +102,7 @@ export function OrderScreen({ orderId }: { orderId: string }) {
     etaMinutes,
     cancellable,
     ready,
+    reload,
     cancel,
     answerSubstitution,
   } = useLiveOrder(orderId);
@@ -148,6 +149,7 @@ export function OrderScreen({ orderId }: { orderId: string }) {
       cancellable={cancellable}
       onCancel={() => void cancel(t('order.cancelReason')).catch(() => undefined)}
       onAnswer={answerSubstitution}
+      onReload={reload}
     />
   );
 }
@@ -160,6 +162,7 @@ function OrderSheet({
   cancellable,
   onCancel,
   onAnswer,
+  onReload,
 }: {
   order: OrderDto;
   courier: LatLngDto | null;
@@ -168,6 +171,7 @@ function OrderSheet({
   cancellable: boolean;
   onCancel: () => void;
   onAnswer: (askId: string, answer: SubstitutionAnswer) => Promise<void>;
+  onReload: () => void;
 }) {
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
@@ -464,7 +468,7 @@ function OrderSheet({
       ) : null}
 
       {payDue === 'due' ? (
-        <PayOnline order={order} />
+        <PayOnline order={order} onCheck={onReload} />
       ) : payDue === 'waiting' ? (
         <Panel style={[s.paper, { marginTop: 12, padding: 12 }]}>
           <Text role="muted">{t('order.payLater')}</Text>
