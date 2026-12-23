@@ -39,6 +39,8 @@ export interface LiveOrder {
   etaMinutes: number | null;
   cancellable: boolean;
   ready: boolean;
+  /** Reads the order again now; a failed read waits for the next one. */
+  reload: () => void;
   cancel: (reason: string) => Promise<void>;
   /**
    * The customer's answer to the courier's question. A question the clock or the desk settled
@@ -255,6 +257,7 @@ export function createLiveOrderHook({
       etaMinutes,
       cancellable: order ? CUSTOMER_CANCELLABLE_STATUSES.includes(order.status) : false,
       ready,
+      reload,
       cancel,
       answerSubstitution,
     };

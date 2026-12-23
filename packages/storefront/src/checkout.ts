@@ -63,6 +63,12 @@ export async function startOnlinePayment(
   }
 }
 
+const CLICK_SITE = 'https://my.click.uz/';
+
+/** Click's payment page as a link into its app (its own site builds the same one); null for other links. */
+export const clickAppUrl = (url: string): string | null =>
+  url.startsWith(CLICK_SITE) ? `click://my.click.uz/${url.slice(CLICK_SITE.length)}` : null;
+
 /** The goods have left the stall and are on their way: every line is weighed, the bill is final. */
 const ON_THE_WAY: readonly OrderStatus[] = [
   ORDER_STATUS.PICKED_UP,

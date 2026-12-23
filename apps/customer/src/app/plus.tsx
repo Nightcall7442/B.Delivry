@@ -8,10 +8,12 @@ import { plusActive } from '@bazar/storefront';
 import { useOnlineProviders } from '@bazar/storefront/react';
 import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Linking, View } from 'react-native';
+import { View } from 'react-native';
 
 import { scene } from '@/components/bazar';
 import { Shell } from '@/components/ui/Shell';
+import { PaymentWait } from '@/components/order/PaymentWait';
+import { usePaymentTrip } from '@/lib/pay';
 
 const PERKS = ['plus.perk1', 'plus.perk2', 'plus.perk3'] as const;
 
@@ -22,6 +24,8 @@ export default function PlusRoute() {
   const [balance, setBalance] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const trip = usePaymentTrip(() => void refresh().catch(() => undefined));
+  const { settle } = trip;
   const active = plusActive(user);
   const providers = useOnlineProviders(api, Boolean(user));
   const price = t.money(PLUS.PRICE_MINOR);
@@ -34,6 +38,9 @@ export default function PlusRoute() {
       .catch(() => setBalance(0));
   }, [user]);
 
+  // A new end date is the payment itself: nothing left to check.
+  useEffect(() => settle(), [user?.plusUntil, settle]);
+
   const buy = async (method: 'BALANCE' | 'ONLINE', provider?: 'payme' | 'click') => {
     if (!user?.customerId) return;
     setBusy(true);
@@ -45,7 +52,7 @@ export default function PlusRoute() {
         returnUrl: 'bazar-customer://plus',
       });
       if (payment.confirmationUrl) {
-        await Linking.openURL(payment.confirmationUrl);
+        await trip.open(payment.confirmationUrl);
       }
       await refresh();
     } catch (cause) {
@@ -102,7 +109,7 @@ export default function PlusRoute() {
               <Button
                 key={option.id}
                 label={option.title}
-                disabled={busy}
+                disabled={busy || trip.stage === 'checking'}
                 style={{ flex: 1, height: 44 }}
                 onPress={() => void buy('ONLINE', option.id)}
               />
@@ -111,13 +118,14 @@ export default function PlusRoute() {
           {balance !== null && balance >= PLUS.PRICE_MINOR ? (
             <Button
               label={t('plus.fromBalance', { balance: t.money(balance) })}
-              disabled={busy}
+              disabled={busy || trip.stage === 'checking'}
               style={{ height: 44, backgroundColor: color.sand200 }}
               onPress={() => void buy('BALANCE')}
             />
           ) : balance !== null ? (
             <Text role="caption">{t('plus.notEnough', { balance: t.money(balance) })}</Text>
           ) : null}
+          <PaymentWait trip={trip} onFailed={() => setError(t('common.error'))} />
           {error ? (
             <Text role="caption" style={{ color: color.danger }}>
               {error}

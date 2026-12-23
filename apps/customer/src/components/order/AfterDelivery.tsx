@@ -8,7 +8,11 @@ import { useOnlineProviders } from '@bazar/storefront/react';
 import type { OrderDto, PaymentDto, ReviewDto } from '@bazar/types';
 import * as ImagePicker from 'expo-image-picker';
 import { useEffect, useState } from 'react';
-import { Linking, Pressable, View } from 'react-native';
+import { Pressable, View } from 'react-native';
+
+import { usePaymentTrip } from '@/lib/pay';
+
+import { PaymentWait } from './PaymentWait';
 
 const TIPS = [200_000, 500_000, 1_000_000];
 
@@ -37,6 +41,12 @@ export function AfterDelivery({ order }: { order: OrderDto }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const providers = useOnlineProviders(api);
+  const trip = usePaymentTrip(() => {
+    api()
+      .payments.forOrder(order.id)
+      .then(setPayments)
+      .catch(() => undefined);
+  });
 
   useEffect(() => {
     api()
@@ -107,6 +117,7 @@ export function AfterDelivery({ order }: { order: OrderDto }) {
   };
 
   const tip = async (amount: number) => {
+    if (busy || trip.stage === 'checking') return;
     setBusy(true);
     setNote(null);
     const subject = `tip:${order.id}:${amount}`;
@@ -123,7 +134,7 @@ export function AfterDelivery({ order }: { order: OrderDto }) {
           provider: provider.id,
           returnUrl: `bazar-customer://order/${order.id}`,
         });
-        if (payment.confirmationUrl) await Linking.openURL(payment.confirmationUrl);
+        if (payment.confirmationUrl) await trip.open(payment.confirmationUrl);
       }
       setPayments(await api().payments.forOrder(order.id));
     } catch (cause) {
@@ -188,6 +199,7 @@ export function AfterDelivery({ order }: { order: OrderDto }) {
                 ))}
               </View>
               <Text role="caption">{t('tip.hint')}</Text>
+              <PaymentWait trip={trip} onFailed={() => setNote(t('common.error'))} />
             </>
           )}
         </View>
