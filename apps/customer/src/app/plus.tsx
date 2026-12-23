@@ -45,7 +45,7 @@ export default function PlusRoute() {
         returnUrl: 'bazar-customer://plus',
       });
       if (payment.confirmationUrl) {
-        await Linking.openURL(payment.confirmationUrl).catch(() => undefined);
+        await Linking.openURL(payment.confirmationUrl);
       }
       await refresh();
     } catch (cause) {

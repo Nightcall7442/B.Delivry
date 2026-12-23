@@ -39,7 +39,7 @@ import {
 } from '@/components/bazar';
 import { Bone, LoadError } from '@/components/ui/Page';
 import { useCart, useCartActions, useCartCount } from '@/features/cart/store';
-import { DEFAULT_POINT, useAddress } from '@/features/address/store';
+import { DEFAULT_POINT, useAddress, useAskAddress } from '@/features/address/store';
 import { listCategories, listProducts, listStores } from '@/lib/catalog';
 import { EMPTY, useLoad } from '@/lib/use-data';
 import { ArrowLeft, Chevron, Photo, Search, radius, scale, shadow, useLocale } from '@bazar/mobile';
@@ -243,6 +243,7 @@ function StallPage({
   const { locale, t } = useLocale();
   const { quantities } = useCart();
   const { setQuantity } = useCartActions();
+  const askAddress = useAskAddress();
   const { store, products } = stall;
   const units = unitLabel(locale);
   const shown = products.slice(0, SIGNS_ON_PAGE);
@@ -303,14 +304,15 @@ function StallPage({
                 count={qty}
                 countLabel={t('scene.inCart', { count: `${t.qty(qty)} ${units[product.unit]}` })}
                 onPress={() => onProduct(product.id)}
-                onAdd={() =>
+                onAdd={() => {
+                  if (askAddress()) return;
                   setQuantity(
                     product.id,
                     qty === 0
                       ? product.minQuantity || product.quantityStep || 1
                       : qty + (product.quantityStep || 1),
-                  )
-                }
+                  );
+                }}
               />
             );
           })}

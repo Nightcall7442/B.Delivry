@@ -56,7 +56,12 @@ export function registerOrderGuaranteeHandlers(events: EventBus, deps: Guarantee
       systemContext(event.tenantId, `late-refund:${event.id}`, 'uz'),
       async () => {
         const { status } = await deps.orders.get(orderId);
-        if (status !== ORDER_STATUS.CANCELLED && status !== ORDER_STATUS.FAILED) return;
+        if (status !== ORDER_STATUS.CANCELLED && status !== ORDER_STATUS.FAILED) {
+          // Paid while the courier was weighing: a bill that went down a moment before the money
+          // landed found nothing to return then.
+          await deps.payments.refundOverpayment(orderId);
+          return;
+        }
         await deps.payments.refundRemainder(
           orderId,
           `paid after the order was ${status.toLowerCase()}`,

@@ -17,6 +17,7 @@ import {
 
 import { readJson, writeJson } from '@bazar/mobile';
 
+import { useAskAddress } from '@/features/address/store';
 import { tap } from '@/lib/haptics';
 
 export type { CartLine, CartNotes, CartQuantities, CartStoreGroup } from '@bazar/storefront';
@@ -150,11 +151,13 @@ export const useCartCount = (): number => Object.keys(useCart().quantities).leng
 /** The stepper on a product tile. */
 export function useCartItem(productId: string, step = 1, min = 1) {
   const { quantities, setQuantity } = useCart();
+  const askAddress = useAskAddress();
   const quantity = quantities[productId] ?? 0;
   return {
     quantity,
     add: () => {
       tap();
+      if (askAddress()) return;
       setQuantity(productId, quantity === 0 ? min : quantity + step);
     },
     remove: () => {

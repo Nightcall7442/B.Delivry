@@ -4,14 +4,11 @@
  * here can show or price them.
  */
 import { api } from '@bazar/mobile';
-import type { MapStoreDto } from '@bazar/storefront';
+import { REACH_METERS, type MapStoreDto } from '@bazar/storefront';
 import type { CategoryDto, LatLngDto, ProductDto, StoreDto } from '@bazar/types';
 
 const withPoint = (stores: StoreDto[]): MapStoreDto[] =>
   stores.filter((store): store is MapStoreDto => store.point !== null);
-
-/** A city and its outskirts: the stores an address can be delivered from. */
-export const REACH_METERS = 50_000;
 
 /**
  * Every store, or — with `near` — the stores within reach of that point: the discovery screens
@@ -44,6 +41,15 @@ export async function listProducts(
 ): Promise<ProductDto[]> {
   const page = await api().catalog.products({ ...query, pageSize: 100 });
   return page.items;
+}
+
+/** The goods of the stores within reach of that point, and those stores: one city's offer. */
+export async function listCityGoods(
+  near: LatLngDto,
+): Promise<{ products: ProductDto[]; stores: MapStoreDto[] }> {
+  const [products, stores] = await Promise.all([listProducts(), listStores(near)]);
+  const here = new Set(stores.map((store) => store.id));
+  return { products: products.filter((product) => here.has(product.storeId)), stores };
 }
 
 /** The basket's own products, sold out ones included, so every line can be priced. */

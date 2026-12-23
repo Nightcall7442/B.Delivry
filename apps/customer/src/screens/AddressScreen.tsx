@@ -63,7 +63,12 @@ export function AddressScreen() {
   const { t, locale } = useLocale();
   const fmt = (p: LatLngDto) => t('address.pin', { coords: coords(p) });
   // `locate`: sent from the home screen's «you are far from the address» — find the phone at once.
-  const { next, locate: locateNow } = useLocalSearchParams<{ next?: string; locate?: string }>();
+  // `back`: asked for before the first goods (useAskAddress), so it returns to those goods.
+  const {
+    next,
+    locate: locateNow,
+    back,
+  } = useLocalSearchParams<{ next?: string; locate?: string; back?: string }>();
   const { address, setAddress } = useAddress();
 
   const [point, setPoint] = useState<LatLngDto>(address?.point ?? DEFAULT_POINT);
@@ -175,14 +180,19 @@ export function AddressScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const leave = () => {
+    if (back && router.canGoBack()) router.back();
+    else router.replace((next as Href | undefined) ?? '/');
+  };
+
   const save = () => {
     setAddress({ ...address, text: text.trim() || fmt(point), point });
-    router.replace((next as Href | undefined) ?? '/');
+    leave();
   };
 
   const pick = (chosen: DeliveryAddress) => {
     setAddress(chosen);
-    router.replace((next as Href | undefined) ?? '/');
+    leave();
   };
 
   // The tariff board: every bazaar's ride to this pin, nearest first — it
@@ -199,6 +209,7 @@ export function AddressScreen() {
       header={<Text style={s.head}>{t('address.title').toUpperCase()}</Text>}
       footer={<Button label={`${t('common.done')} →`} onPress={save} />}
     >
+      {back ? <Text style={s.hint}>{t('address.first')}</Text> : null}
       {/* The address is written on the slip; the target finds the phone's own spot. */}
       <View style={s.line}>
         <TextInput

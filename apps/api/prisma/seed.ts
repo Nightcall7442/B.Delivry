@@ -637,16 +637,14 @@ async function seedUrganchTest(tenantId: string): Promise<void> {
       },
       update: profile,
     });
+    // The test stall trades round the clock: an order can be checked in the evening too.
+    const { opensAt, closesAt } =
+      stall.slug === 'urganch-test' ? { opensAt: 0, closesAt: 24 * 60 - 1 } : HOURS.stall;
     for (let weekday = 0; weekday < 7; weekday += 1) {
       await prisma.storeSchedule.upsert({
         where: { storeId_weekday: { storeId: store.id, weekday } },
-        create: {
-          storeId: store.id,
-          weekday,
-          opensAt: HOURS.stall.opensAt,
-          closesAt: HOURS.stall.closesAt,
-        },
-        update: { opensAt: HOURS.stall.opensAt, closesAt: HOURS.stall.closesAt },
+        create: { storeId: store.id, weekday, opensAt, closesAt },
+        update: { opensAt, closesAt },
       });
     }
 

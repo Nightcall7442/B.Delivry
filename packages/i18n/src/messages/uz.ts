@@ -80,6 +80,8 @@ export const uz: Catalogue = {
   'cart.multi': 'Bir nechta nuqta — har biri oʻz kuryeri bilan alohida buyurtma boʻladi.',
   'cart.items.other': '{count} ta mahsulot',
   'cart.clear': 'Tozalash',
+  'cart.otherCity': 'Baʼzi mahsulotlar boshqa shahardan — bu manzilga yetkazib boʻlmaydi.',
+  'cart.otherCityRemove': 'Ularni savatdan olib tashlash',
   'cart.unavailable': 'Sotuvda yoʻq:',
   'cart.goods': 'Mahsulotlar',
   'cart.delivery': 'Yetkazish',
@@ -111,7 +113,7 @@ export const uz: Catalogue = {
     'Ertalabki oyna — bozordan nonushtaga: sotuvchilar eng yangisini beradi, kuryer oyna boshiga yetkazadi.',
   'checkout.payment': 'Toʻlov',
   'checkout.onlineHint':
-    'Toʻlov — kuryer buyurtmani sotuvchidan olganda: hammasi tortilgan boʻladi, aniq summani koʻrasiz va Payme yoki Click orqali toʻlaysiz.',
+    'Toʻlov — buyurtma tasdiqlangandan soʻng darhol, tugma buyurtma ekranida chiqadi. Tarozida kamroq chiqsa, farq balansga qaytadi.',
   'checkout.emptyStore': 'Bu nuqta savati boʻsh.',
   'checkout.addItems': 'Mahsulot qoʻshish',
   'checkout.serviceFee': 'Xizmat haqi',
@@ -146,8 +148,12 @@ export const uz: Catalogue = {
   'order.call': 'Kuryerga qoʻngʻiroq',
   'order.chat': 'Kuryerga yozish',
   'order.payNow': 'Tortishdan keyingi summa — {amount}. Onlayn toʻlang:',
+  'order.payEarly':
+    'Toʻlovga — {amount}. Tarozida kamroq chiqsa, farq balansga qaytadi. Onlayn toʻlang:',
+  'order.payFailed':
+    'Toʻlovni ochib boʻlmadi. Qayta urinib koʻring yoki qabul qilishda kuryerga toʻlang.',
   'order.payLater':
-    'Toʻlov — kuryer buyurtmani sotuvchidan olganda: bu yerda tarozidagi aniq summa va toʻlov tugmasi chiqadi.',
+    'Buyurtma tasdiqlanishini kutyapmiz: tasdiqlangach, shu yerda toʻlov tugmasi chiqadi.',
   'order.payBalanceShort':
     'Balansda buyurtmaga yetmadi — {amount}. Onlayn yoki qabul qilishda kuryerga toʻlang:',
   'order.arrived': 'Kuryer podyezd oldida{entrance}. Chiqa olmasangiz — unga qoʻngʻiroq qiling.',
@@ -183,6 +189,8 @@ export const uz: Catalogue = {
   'orders.emptyCancelled': 'Bekor qilingan buyurtmalar yoʻq',
 
   'address.title': 'Qayerga olib kelamiz',
+  'address.first':
+    'Manzilni koʻrsating: shahringizdagi mahsulotlarni koʻrsatamiz va tanlovga qaytamiz.',
   'address.street': 'Koʻcha, uy',
   'address.myLocation': 'Mening joylashuvim',
   'address.pin': 'Xaritadagi nuqta · {coords}',
@@ -285,7 +293,7 @@ export const uz: Catalogue = {
     'Kuryer buyurtmani sotuvchidan olmaguncha bekor qilish mumkin. Buyurtma toʻlangan boʻlsa, yechilgan hamma pul balansga qaytadi.',
   'help.estimate.title': 'Nega savatdagi summa «taxminan»?',
   'help.estimate.body':
-    'Goʻsht, sabzavot va mevalar tarozida sotiladi: savatda — taxminiy, aniq summa — sotuvchi oldida tortilgandan keyin. Onlayn toʻlov ham tortilgandan keyin.',
+    'Goʻsht, sabzavot va mevalar tarozida sotiladi: savatda — taxminiy, aniq summa — sotuvchi oldida tortilgandan keyin. Onlayn toʻlov — buyurtma tasdiqlangandan keyin: tarozida kamroq chiqsa, farq balansga qaytadi.',
   'help.stalls.title': 'Bir nechta sotuvchidan buyurtma qilsa boʻladimi?',
   'help.stalls.body':
     'Ha: bitta bozorning rastalarini bitta kuryer yigʻadi, yetkazib berish bitta. Turli bozorlardagi doʻkonlar — alohida buyurtmalar.',
@@ -557,7 +565,7 @@ export const uz: Catalogue = {
   'payment.CARD.title': 'Kuryerga karta',
   'payment.CARD.hint': 'Kuryerdagi terminal',
   'payment.ONLINE.title': 'Payme / Click',
-  'payment.ONLINE.hint': 'Onlayn, tortishdan keyin',
+  'payment.ONLINE.hint': 'Onlayn, buyurtma tasdiqlangach',
   'payment.BALANCE.title': 'Balans',
   'payment.BALANCE.hint': 'Ilovadagi hisobdan',
   'paymentStatus.PENDING': 'Toʻlanmagan',

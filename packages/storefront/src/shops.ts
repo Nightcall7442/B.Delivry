@@ -34,6 +34,13 @@ const NEVER_SHOP: ReadonlySet<string> = new Set([STORE_TYPE.BAZAAR_STALL, STORE_
 export const isShopfront = (store: Pick<StoreDto, 'type' | 'ownerName'>): boolean =>
   ALWAYS_SHOP.has(store.type) || (!NEVER_SHOP.has(store.type) && store.ownerName === null);
 
+/** A city and its outskirts: the stores an address can be delivered from. */
+export const REACH_METERS = 50_000;
+
+/** Whether a store is in the address's own city: a courier never rides from another one. */
+export const withinReach = (store: LatLngDto, address: LatLngDto): boolean =>
+  haversineMeters(store, address) <= REACH_METERS;
+
 /** Goods of the bazaar rows only — shop shelves stay behind their boards. */
 export function stallGoods<T extends { storeId: string }>(
   products: readonly T[],

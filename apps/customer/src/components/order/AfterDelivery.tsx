@@ -123,8 +123,7 @@ export function AfterDelivery({ order }: { order: OrderDto }) {
           provider: provider.id,
           returnUrl: `bazar-customer://order/${order.id}`,
         });
-        if (payment.confirmationUrl)
-          await Linking.openURL(payment.confirmationUrl).catch(() => undefined);
+        if (payment.confirmationUrl) await Linking.openURL(payment.confirmationUrl);
       }
       setPayments(await api().payments.forOrder(order.id));
     } catch (cause) {

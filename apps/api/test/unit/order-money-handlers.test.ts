@@ -116,6 +116,10 @@ describe('money that lands after the order was called off', () => {
           calls.push(`${orderId}:${reason}`);
           return null;
         },
+        async refundOverpayment(orderId: string) {
+          calls.push(`${orderId}:overpayment`);
+          return null;
+        },
       },
       queue: { async enqueue() {} },
     } as never);
@@ -128,10 +132,10 @@ describe('money that lands after the order was called off', () => {
     expect(calls).toEqual([`o1:paid after the order was ${to.toLowerCase()}`]);
   });
 
-  it('stays taken for an order that is going ahead, and for a tip', async () => {
+  it('stays taken up to the bill for an order that is going ahead, and for a tip', async () => {
     const live = guarantee('IN_DELIVERY');
     await live.events.publish(paymentEvent(PAYMENT_EVENT.CAPTURED, 'ORDER'));
-    expect(live.calls).toEqual([]);
+    expect(live.calls).toEqual(['o1:overpayment']);
 
     const tip = guarantee('CANCELLED');
     await tip.events.publish(paymentEvent(PAYMENT_EVENT.CAPTURED, 'TIP'));
