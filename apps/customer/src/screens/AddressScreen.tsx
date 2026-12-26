@@ -1,7 +1,7 @@
 /**
  * Address by pin: drag the map under the fixed marker, the text follows.
- * Geolocation through expo-location; reverse geocoding through the same API
- * (no Yandex key needed for that part).
+ * Geolocation through expo-location; the address from the API's map vendor for a signed-in user,
+ * from the phone's own geocoder otherwise.
  */
 import type { MessageKey } from '@bazar/i18n';
 import { haversineMeters } from '@bazar/maps';
@@ -35,28 +35,24 @@ import {
   addressLabel,
   alpha,
   fromAddressDto,
-  placeLabel,
   tripsTo,
   type DeliveryAddress,
 } from '@bazar/storefront';
+import {
+  ADDRESS_MAX,
+  KEEP_TEXT_METERS,
+  isPinText,
+  useAddressSearch,
+  useLatest,
+} from '@bazar/storefront/react';
 
+import { describe } from '@/features/address/describe';
 import { DEFAULT_POINT, useAddress } from '@/features/address/store';
 import { useDeliverable } from '@/features/address/zone';
 
 const coords = (p: LatLngDto) => `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}`;
 /** Past this the pin is out among the fields, and the board says so. */
 const FAR_METERS = 20_000;
-/** The text saved for a spot describes it while the pin is still about there; beyond, another place. */
-const KEEP_TEXT_METERS = 300;
-
-async function describe(point: LatLngDto): Promise<string | null> {
-  try {
-    const [hit] = await Location.reverseGeocodeAsync({ latitude: point.lat, longitude: point.lng });
-    return hit ? placeLabel(hit) : null;
-  } catch {
-    return null;
-  }
-}
 
 export function AddressScreen() {
   const router = useRouter();
@@ -75,7 +71,8 @@ export function AddressScreen() {
   const [text, setText] = useState(address?.text ?? '');
   // Saved text belongs to the spot it was saved at; geocoded text is replaced when the pin moves
   // away from there. What was typed in this session stays wherever the pin goes.
-  const [typed, setTyped] = useState(Boolean(address?.text));
+  const [anchor, setAnchor] = useState<LatLngDto | null>(null);
+  const latest = useLatest();
   const [edited, setEdited] = useState(false);
   const [locating, setLocating] = useState(false);
   // Why the target could not find the phone, and whether the settings can fix it.
@@ -98,21 +95,32 @@ export function AddressScreen() {
     if (address) {
       setPoint(address.point);
       setText(address.text);
-      setTyped(true);
+      setAnchor(isPinText(address.text) ? null : address.point);
     }
   }, [address]);
+
+  const rename = useCallback(
+    async (center: LatLngDto) => {
+      const current = latest();
+      setAnchor(null);
+      const name = await describe(center, user !== null);
+      if (current()) setText(name ?? t('address.pin', { coords: coords(center) }));
+    },
+    [latest, t, user],
+  );
+
+  // An address kept as bare coordinates gets its name as soon as there is someone to ask for.
+  useEffect(() => {
+    if (user && address && isPinText(address.text)) void rename(address.point);
+  }, [address, rename, user]);
 
   const onMoveEnd = useCallback(
     async (center: LatLngDto) => {
       setPoint(center);
-      const stillThere = address
-        ? haversineMeters(center, address.point) < KEEP_TEXT_METERS
-        : false;
-      if (edited || (typed && stillThere)) return;
-      setTyped(false);
-      setText((await describe(center)) ?? t('address.pin', { coords: coords(center) }));
+      if (edited || (anchor && haversineMeters(center, anchor) < KEEP_TEXT_METERS)) return;
+      await rename(center);
     },
-    [typed, edited, address, t],
+    [anchor, edited, rename],
   );
 
   // A located pin always describes itself anew: the text the customer typed was for another spot.
@@ -120,11 +128,10 @@ export function AddressScreen() {
     async (position: { latitude: number; longitude: number }) => {
       const center = { lat: position.latitude, lng: position.longitude };
       setPoint(center);
-      setTyped(false);
       setEdited(false);
-      setText((await describe(center)) ?? t('address.pin', { coords: coords(center) }));
+      await rename(center);
     },
-    [t],
+    [rename],
   );
 
   /**
@@ -180,6 +187,8 @@ export function AddressScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const hits = useAddressSearch(api, user && edited ? text : null, point);
+
   const leave = () => {
     if (back && router.canGoBack()) router.back();
     else router.replace((next as Href | undefined) ?? '/');
@@ -216,11 +225,11 @@ export function AddressScreen() {
           style={s.field}
           value={text}
           onChangeText={(value) => {
+            latest(); // an address still on its way must not land over what is typed
             setText(value);
-            setTyped(true);
             setEdited(true);
           }}
-          maxLength={120}
+          maxLength={ADDRESS_MAX}
           placeholder={t('address.street')}
           placeholderTextColor={scene.inkSoft}
           autoComplete="street-address"
@@ -243,7 +252,26 @@ export function AddressScreen() {
           {locateError.text}
         </Text>
       ) : null}
-      {saved.map((row) => (
+      {hits.map((hit) => (
+        <Pressable
+          key={hit.text}
+          onPress={() => {
+            setPoint(hit.point);
+            setText(hit.text);
+            setAnchor(hit.point);
+            setEdited(false);
+          }}
+          style={({ pressed }) => [s.row, pressed && { opacity: 0.7 }]}
+        >
+          <View style={s.rowIcon}>
+            <Target size={18} color={scene.pomegranate} />
+          </View>
+          <Text style={[s.rowName, { flex: 1 }]} numberOfLines={2}>
+            {hit.text}
+          </Text>
+        </Pressable>
+      ))}
+      {(hits.length > 0 ? [] : saved).map((row) => (
         <Pressable
           key={row.serverId}
           onPress={() => pick(row)}

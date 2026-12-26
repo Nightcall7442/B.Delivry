@@ -1,7 +1,8 @@
 /**
  * The map behind every GO-style screen.
  *
- * Yandex Maps 3.0 when NEXT_PUBLIC_YANDEX_MAPS_API_KEY is set; otherwise
+ * 2GIS when the API hands out a map key (GET /geo/map-key); Yandex Maps 3.0 when
+ * NEXT_PUBLIC_YANDEX_MAPS_API_KEY is set; otherwise — or when 2GIS refuses the key —
  * MapLibre with OpenFreeMap's vector tiles — free, keyless, and a real map of
  * Tashkent rather than a placeholder. The kraft-paper canvas remains as the
  * last resort when neither can load (offline, blocked CDN).
@@ -29,8 +30,10 @@ import {
   type YMapMarkerInstance,
   type Ymaps3,
 } from '@/lib/map/ymaps';
+import { loadMapgl, type Mapgl } from '@/lib/map/mapgl';
 
-import { PIN_SVG, type MarkerKind } from './map-pins';
+import { DgisMap } from './dgis-map';
+import { PIN_SVG, pinElement, type MarkerKind } from './map-pins';
 
 export { PIN_SVG, type MarkerKind };
 
@@ -62,22 +65,6 @@ setWorkerUrl('/maplibre/maplibre-gl-worker.mjs');
 
 const toLngLat = (p: LatLngDto): LngLat => [p.lng, p.lat];
 
-function pinElement(marker: MapMarker): HTMLDivElement {
-  const el = document.createElement('div');
-  el.className = `map-pin map-pin--${marker.kind}`;
-  const glyph = document.createElement('span');
-  glyph.className = 'map-pin__glyph';
-  glyph.innerHTML = PIN_SVG[marker.kind];
-  el.appendChild(glyph);
-  if (marker.label) {
-    const label = document.createElement('span');
-    label.className = 'map-pin__label';
-    label.textContent = marker.label;
-    el.appendChild(label);
-  }
-  return el;
-}
-
 type Engine = 'maplibre' | 'none';
 
 export function MapView({
@@ -90,11 +77,14 @@ export function MapView({
   interactive = true,
 }: MapViewProps) {
   const [ymaps, setYmaps] = useState<Ymaps3 | null | undefined>(undefined);
+  // Undefined while asking: the free map must not load only to be swapped a moment later.
+  const [dgis, setDgis] = useState<Mapgl | null | undefined>(undefined);
   const [engine, setEngine] = useState<Engine>('maplibre');
 
   useEffect(() => {
     let alive = true;
-    loadYmaps().then((loaded) => alive && setYmaps(loaded));
+    void loadYmaps().then((loaded) => alive && setYmaps(loaded));
+    void loadMapgl().then((loaded) => alive && setDgis(loaded));
     return () => {
       alive = false;
     };
@@ -107,7 +97,9 @@ export function MapView({
       className="absolute inset-x-0 top-0 bottom-[calc(var(--map-inset)-24px)] bg-sand-100 md:bottom-0 md:left-[436px]"
       style={{ '--map-inset': `${inset * 100}%` } as CSSProperties}
     >
-      {ymaps ? (
+      {dgis === undefined ? null : dgis ? (
+        <DgisMap mapgl={dgis} {...common} onFail={() => setDgis(null)} />
+      ) : ymaps ? (
         <YandexMap api={ymaps} {...common} />
       ) : engine === 'maplibre' ? (
         <LibreMap {...common} onFail={() => setEngine('none')} />
@@ -127,7 +119,7 @@ export function MapView({
   );
 }
 
-type RendererProps = Required<
+export type RendererProps = Required<
   Pick<MapViewProps, 'center' | 'zoom' | 'markers' | 'pin' | 'interactive'>
 > & {
   onMoveEnd: MapViewProps['onMoveEnd'] | undefined;

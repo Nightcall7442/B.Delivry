@@ -556,7 +556,7 @@ export function buildContainer(config: Config, options: BuildOptions = {}): Cont
     couriers: new CouriersController(couriers),
     customers: new CustomersController(customers),
     delivery: new DeliveryController(delivery),
-    geo: new GeoController(geo),
+    geo: new GeoController(geo, config.maps.dgisMapKey ?? null),
     favorites: new FavoritesController(favorites),
     haggle: new HaggleController(haggle),
     looks: new LooksController(looks),

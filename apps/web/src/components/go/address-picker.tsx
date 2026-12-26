@@ -4,6 +4,7 @@
  */
 'use client';
 
+import { haversineMeters } from '@bazar/maps';
 import {
   FREE_DELIVERY_THRESHOLD,
   PHOTOS,
@@ -11,6 +12,14 @@ import {
   tripsTo,
   type DeliveryAddress,
 } from '@bazar/storefront';
+import {
+  ADDRESS_MAX,
+  KEEP_TEXT_METERS,
+  addressAt,
+  isPinText,
+  useAddressSearch,
+  useLatest,
+} from '@bazar/storefront/react';
 import type { AddressDto, LatLngDto } from '@bazar/types';
 import { createT, type MessageKey } from '@bazar/i18n';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -43,8 +52,11 @@ export function AddressPicker({ locale }: { locale: string }) {
 
   const [point, setPoint] = useState<LatLngDto>(address?.point ?? DEFAULT_POINT);
   const [text, setText] = useState(address?.text ?? '');
-  // Typed text is the user's; geocoded text is replaced on the next move.
-  const [typed, setTyped] = useState(Boolean(address?.text));
+  // Where the text was saved or picked: it stays while the pin is about there. Null — geocoded text,
+  // replaced on the next move. What is typed in this session stays wherever the pin goes.
+  const [anchor, setAnchor] = useState<LatLngDto | null>(null);
+  const [edited, setEdited] = useState(false);
+  const latest = useLatest();
   const [locating, setLocating] = useState(false);
   const { user } = useAuth();
   const [saved, setSaved] = useState<DeliveryAddress[]>([]);
@@ -64,20 +76,38 @@ export function AddressPicker({ locale }: { locale: string }) {
     if (address) {
       setPoint(address.point);
       setText(address.text);
-      setTyped(true);
+      setAnchor(isPinText(address.text) ? null : address.point);
     }
   }, [address]);
+
+  const describe = useCallback(
+    async (center: LatLngDto) => {
+      const current = latest();
+      const ymaps = await loadYmaps();
+      const name =
+        (user ? await addressAt(api(), center) : null) ??
+        (ymaps ? await describePoint(ymaps, [center.lng, center.lat]) : null);
+      if (current()) setText(name ?? t('address.pin', { coords: coords(center) }));
+    },
+    [latest, t, user],
+  );
+
+  // An address kept as bare coordinates gets its name as soon as there is someone to ask for.
+  useEffect(() => {
+    if (user && address && isPinText(address.text)) void describe(address.point);
+  }, [address, describe, user]);
 
   const onMoveEnd = useCallback(
     async (center: LatLngDto) => {
       setPoint(center);
-      if (typed) return;
-      const api = await loadYmaps();
-      const name = api ? await describePoint(api, [center.lng, center.lat]) : null;
-      setText(name ?? t('address.pin', { coords: coords(center) }));
+      if (edited || (anchor && haversineMeters(center, anchor) < KEEP_TEXT_METERS)) return;
+      setAnchor(null);
+      await describe(center);
     },
-    [typed, t],
+    [anchor, describe, edited],
   );
+
+  const hits = useAddressSearch(api, user && edited ? text : null, point);
 
   const locate = () => {
     if (!navigator.geolocation) return;
@@ -85,8 +115,12 @@ export function AddressPicker({ locale }: { locale: string }) {
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
         setLocating(false);
-        setTyped(false);
-        void onMoveEnd({ lat: coords.latitude, lng: coords.longitude });
+        // A located pin always describes itself anew: the text was for another spot.
+        const here = { lat: coords.latitude, lng: coords.longitude };
+        setPoint(here);
+        setAnchor(null);
+        setEdited(false);
+        void describe(here);
       },
       () => setLocating(false),
       { enableHighAccuracy: true, timeout: 8000 },
@@ -135,12 +169,14 @@ export function AddressPicker({ locale }: { locale: string }) {
           <input
             value={text}
             onChange={(event) => {
+              latest(); // an address still on its way must not land over what is typed
               setText(event.target.value);
-              setTyped(true);
+              setEdited(true);
             }}
+            maxLength={ADDRESS_MAX}
             className={bz.field}
             placeholder={t('address.street')}
-            autoComplete="street-address"
+            autoComplete={user ? 'off' : 'street-address'}
           />
           <button
             type="button"
@@ -152,7 +188,32 @@ export function AddressPicker({ locale }: { locale: string }) {
             <Target />
           </button>
         </div>
-        {saved.length > 0 ? (
+        {hits.length > 0 ? (
+          <ul className={`${bz.rcLines} mt-2`} aria-label={t('address.found')}>
+            {hits.map((hit) => (
+              <li key={hit.text}>
+                <button
+                  type="button"
+                  className={bz.payRow}
+                  onClick={() => {
+                    setPoint(hit.point);
+                    setText(hit.text);
+                    setAnchor(hit.point);
+                    setEdited(false);
+                  }}
+                >
+                  <span className={bz.payIcon} aria-hidden>
+                    <Target />
+                  </span>
+                  <span className={bz.rcName} style={{ minWidth: 0, flex: 1 }}>
+                    {hit.text}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {saved.length > 0 && hits.length === 0 ? (
           <ul className={`${bz.rcLines} mt-2`}>
             {saved.map((row) => (
               <li key={row.serverId}>

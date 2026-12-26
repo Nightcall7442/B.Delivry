@@ -201,6 +201,7 @@ export const uz: Catalogue = {
   'address.apt': '{value}-xonadon',
   'address.entrance': '{value}-podyezd',
   'address.saved': 'saqlangan manzil',
+  'address.found': 'Topilgan manzillar',
   'address.hint':
     'Nuqtani podyezd oldiga qoʻyish uchun xaritani suring. Xonadon va qavatni rasmiylashtirishda kiritasiz.',
   'address.from': 'Qayerdan olib kelamiz',

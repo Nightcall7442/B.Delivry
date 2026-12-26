@@ -1,6 +1,6 @@
 /**
- * The page inside the map WebView: Yandex Maps JS API 3.0 with a key, MapLibre
- * over OpenFreeMap's free vector tiles without one — plus the tile markers,
+ * The page inside the map WebView: 2GIS MapGL or Yandex Maps JS API 3.0 with a key, MapLibre
+ * over OpenFreeMap's free vector tiles without one, or when 2GIS refuses its key — plus the tile markers,
  * driven from React Native through `window.__map.update(...)` and answering
  * with `ReactNativeWebView.postMessage`. On the web the same page sits in an
  * iframe and the two talk through `postMessage` instead.
@@ -27,10 +27,13 @@ const MAPLIBRE = '5.6.0';
 /** Light, quiet basemap: the tiles and the sheet are the colour, not the streets. */
 const FREE_STYLE = 'https://tiles.openfreemap.org/styles/positron';
 
-export function mapHtml(apiKey: string, lang = 'ru_RU'): string {
+const LIBRE = `https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/${MAPLIBRE}/maplibre-gl`;
+
+export function mapHtml(apiKey: string, lang = 'ru_RU', dgisKey: string | null = null): string {
+  const free = !dgisKey && !apiKey;
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-${apiKey ? '' : `<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/${MAPLIBRE}/maplibre-gl.css">`}
+${free ? `<link rel="stylesheet" href="${LIBRE}.css">` : ''}
 <style>
   html, body, #map { margin: 0; height: 100%; background: #f4ede1; overflow: hidden; }
   .maplibregl-ctrl-attrib { font-size: 10px; color: #71767B; background: rgba(255,255,255,.8); border-radius: 6px; }
@@ -46,9 +49,11 @@ ${apiKey ? '' : `<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/
 </style></head>
 <body><div id="map"></div>
 ${
-  apiKey
-    ? `<script src="https://api-maps.yandex.ru/v3/?apikey=${encodeURIComponent(apiKey)}&lang=${lang}"></script>`
-    : `<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/${MAPLIBRE}/maplibre-gl.js"></script>`
+  dgisKey
+    ? '' // loaded by bootDgis, which goes on without it
+    : apiKey
+      ? `<script src="https://api-maps.yandex.ru/v3/?apikey=${encodeURIComponent(apiKey)}&lang=${lang}"></script>`
+      : `<script src="${LIBRE}.js"></script>`
 }
 <script>
 (function () {
@@ -63,7 +68,7 @@ ${
     if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(text);
     else if (window.parent !== window) window.parent.postMessage(text, '*');
   };
-  var pending = null, map = null, pins = {}, api = null;
+  var pending = null, last = null, map = null, pins = {}, api = null;
 
   function el(m) {
     var d = document.createElement('div');
@@ -74,6 +79,7 @@ ${
   }
 
   function apply(state) {
+    last = state;
     if (!map) { pending = state; return; }
     map.setLocation({ center: [state.center.lng, state.center.lat], zoom: state.zoom, duration: 400 });
     var seen = {};
@@ -119,7 +125,77 @@ ${
     if (pending) { var p = pending; pending = null; apply(p); }
   }
 
+  function script(src, ok, bad) {
+    var s = document.createElement('script'), done = false;
+    var once = function (f) { return function () { if (!done) { done = true; f(); } }; };
+    s.src = src; s.onload = once(ok); s.onerror = once(bad); setTimeout(once(bad), 8000);
+    document.head.appendChild(s);
+  }
+
+  // No 2GIS (blocked, or the key has run out): the free map instead, from where this one stopped.
+  function dgisFailed() {
+    Object.keys(pins).forEach(function (id) { map.removeChild(pins[id]); });
+    if (map) map.destroy();
+    map = null; pins = {}; pending = last;
+    var css = document.createElement('link'); css.rel = 'stylesheet'; css.href = '${LIBRE}.css'; document.head.appendChild(css);
+    script('${LIBRE}.js', bootLibre, bootLibre);
+  }
+
+  function bootDgis(key) {
+    if (!window.mapgl) { dgisFailed(); return; }
+    var init = pending || { center: { lat: 41.3111, lng: 69.2797 }, zoom: 13, markers: [], interactive: true };
+    // 2GIS counts zoom over 256 px tiles, the other maps over 512: the same view is one step more.
+    var m, failed = false, zoom = init.zoom + 1;
+    var fail = function () { if (!failed) { failed = true; setTimeout(dgisFailed, 0); } };
+    try {
+      m = new mapgl.Map('map', {
+        key: key, center: [init.center.lng, init.center.lat], zoom: zoom, maxZoom: 19, lang: '${lang.slice(0, 2)}',
+        zoomControl: false, disableRotationByUserInteraction: true, disablePitchByUserInteraction: true,
+        disableDragging: !init.interactive, disableZoomOnScroll: !init.interactive
+      });
+    } catch (err) { fail(); return; }
+    m.on('error', function (e) {
+      if (['invalidtilekey', 'styleloaderror', 'webglcontextlost', 'webgpucontextlost', 'webgpuinitfailed'].indexOf(e.type) >= 0) fail();
+    });
+    // Only a hand moves the pin: our own easing ends in a moveend too.
+    m.on('moveend', function (e) {
+      if (failed || !e.isUser) return;
+      var c = m.getCenter(); send({ type: 'moveEnd', lat: c[1], lng: c[0] });
+    });
+    api = {
+      YMapMarker: function (props, el) {
+        var mk = null;
+        return {
+          _add: function () { mk = new mapgl.HtmlMarker(m, { coordinates: props.coordinates, html: el, zIndex: props.zIndex, interactive: false }); },
+          _remove: function () { mk.destroy(); },
+          update: function (p) { mk.setCoordinates(p.coordinates); }
+        };
+      }
+    };
+    map = {
+      setLocation: function (l) {
+        var c = m.getCenter();
+        if (c[0] !== l.center[0] || c[1] !== l.center[1]) m.setCenter(l.center, { duration: l.duration });
+        // Only a zoom the app asks for anew: the one a pinch has set stays.
+        if (zoom !== l.zoom + 1) { zoom = l.zoom + 1; m.setZoom(zoom, { duration: l.duration }); }
+      },
+      addChild: function (p) { p._add(); },
+      removeChild: function (p) { p._remove(); },
+      destroy: function () { m.destroy(); }
+    };
+    send({ type: 'ready' });
+    if (pending) { var p = pending; pending = null; apply(p); }
+  }
+
   function boot() {
+    var dgisKey = ${JSON.stringify(dgisKey).replace(/</g, '\\u003c')};
+    if (dgisKey) {
+      var start = function () { bootDgis(dgisKey); };
+      var load = function () { script('https://mapgl.2gis.com/api/js/v1', start, start); };
+      // The library only retries in silence over an empty map when 2GIS refuses the key.
+      return fetch('https://keys.api.2gis.com/public/v1/keys/' + encodeURIComponent(dgisKey) + '/services/mapgl-js-api')
+        .then(function (r) { if ([400, 401, 402, 403, 404].indexOf(r.status) >= 0) dgisFailed(); else load(); }, load);
+    }
     if (${apiKey ? 'false' : 'true'}) return bootLibre();
     if (!window.ymaps3) { send({ type: 'error' }); return; }
     ymaps3.ready.then(function () {

@@ -15,3 +15,20 @@ export const PIN_SVG: Record<MarkerKind, string> = {
   // A scooter.
   courier: `<svg viewBox="0 0 24 24" ${STROKE}><circle cx="6" cy="17" r="2.5"/><circle cx="18" cy="17" r="2.5"/><path d="M8.5 17H14l2-8h3"/><path d="M14 9h-4l-2 4"/><path d="M15.5 5H19"/></svg>`,
 };
+
+/** The marker as every map draws it; the renderer puts its tip on the point. */
+export function pinElement(marker: { kind: MarkerKind; label?: string }): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = `map-pin map-pin--${marker.kind}`;
+  const glyph = document.createElement('span');
+  glyph.className = 'map-pin__glyph';
+  glyph.innerHTML = PIN_SVG[marker.kind];
+  el.appendChild(glyph);
+  if (marker.label) {
+    const label = document.createElement('span');
+    label.className = 'map-pin__label';
+    label.textContent = marker.label;
+    el.appendChild(label);
+  }
+  return el;
+}
