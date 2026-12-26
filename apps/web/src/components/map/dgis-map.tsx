@@ -54,6 +54,8 @@ export function DgisMap({
         maxZoom: 18 + ZOOM_STEP,
         lang: window.location.pathname.split('/')[1] === 'uz' ? 'uz' : 'ru',
         zoomControl: false,
+        // Off by default, and then a resized map reports a centre that is not under the pin.
+        enableTrackResize: true,
         // The pin is placed on a flat map that points north.
         disableRotationByUserInteraction: true,
         disablePitchByUserInteraction: true,

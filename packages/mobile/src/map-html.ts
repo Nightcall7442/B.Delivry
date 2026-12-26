@@ -150,6 +150,8 @@ ${
     try {
       m = new mapgl.Map('map', {
         key: key, center: [init.center.lng, init.center.lat], zoom: zoom, maxZoom: 19, lang: '${lang.slice(0, 2)}',
+        // Off by default, and then a resized map reports a centre that is not under the pin.
+        enableTrackResize: true,
         zoomControl: false, disableRotationByUserInteraction: true, disablePitchByUserInteraction: true,
         disableDragging: !init.interactive, disableZoomOnScroll: !init.interactive
       });

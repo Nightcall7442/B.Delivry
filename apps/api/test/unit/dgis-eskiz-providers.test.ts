@@ -37,29 +37,62 @@ describe('2GIS', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('looks a point up through the geocoder and skips items without coordinates', async () => {
+  const items = (...list: object[]) => json({ meta: { code: 200 }, result: { items: list } });
+  const at = { point: { lat: 1, lon: 2 } };
+  const street = { ...at, id: 's', type: 'street', name: 'Навои', full_name: 'Ташкент, Навои' };
+
+  it('names the house at a point, past the street and the nameless buildings', async () => {
     fetchMock.mockResolvedValue(
-      json({
-        meta: { code: 200 },
-        result: {
-          items: [
-            { id: '1', name: 'район' },
-            {
-              id: '2',
-              name: '5',
-              full_address_name: 'Ташкент, Навои, 5',
-              point: { lat: 1, lon: 2 },
-            },
-          ],
+      items(
+        street,
+        { ...at, id: 'o', type: 'building', name: 'Объект', full_name: 'Ташкент, Объект' },
+        {
+          ...at,
+          id: 'h',
+          type: 'building',
+          name: 'Lake park, гостиница',
+          address_name: 'Навои, 5',
+          full_address_name: 'Ташкент, Навои, 5',
         },
-      }),
+      ),
     );
     const found = await maps.reverseGeocode(point);
     expect(urlOf(0).pathname).toBe('/3.0/items/geocode');
+    expect(urlOf(0).searchParams.get('type')).toBe('building,street');
     expect(found).toMatchObject({
       formattedAddress: 'Ташкент, Навои, 5',
       point: { lat: 1, lng: 2 },
     });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the street where there is no house', async () => {
+    fetchMock.mockResolvedValue(items(street));
+    expect((await maps.reverseGeocode(point))?.formattedAddress).toBe('Ташкент, Навои');
+  });
+
+  it('asks OpenStreetMap where 2GIS has no addresses, and takes nothing less than a street', async () => {
+    const osm = (address: object) =>
+      json({ lat: '41.55', lon: '60.63', display_name: 'Кафе, 27, …, Узбекистан', address });
+    fetchMock
+      .mockResolvedValueOnce(json({ meta: { code: 404 } }))
+      .mockResolvedValueOnce(
+        osm({ city: 'Ургенч', road: 'улица Ал-Хорезмий', house_number: '27' }),
+      );
+    expect((await maps.reverseGeocode(point))?.formattedAddress).toBe(
+      'Ургенч, улица Ал-Хорезмий, 27',
+    );
+    expect(urlOf(1).hostname).toBe('nominatim.openstreetmap.org');
+
+    fetchMock
+      .mockResolvedValueOnce(json({ meta: { code: 404 } }))
+      .mockResolvedValueOnce(osm({ county: 'Ургенчский район' }));
+    expect(await maps.reverseGeocode(point)).toBeNull();
+
+    fetchMock
+      .mockResolvedValueOnce(json({ meta: { code: 404 } }))
+      .mockResolvedValueOnce(json({ error: 'Unable to geocode' }));
+    expect(await maps.reverseGeocode(point)).toBeNull();
   });
 
   it('prices by the estimate when routing refuses, and says so in the log', async () => {

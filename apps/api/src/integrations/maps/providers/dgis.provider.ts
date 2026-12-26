@@ -15,6 +15,7 @@ import type { MapsConfig } from '../../../config/index.js';
 import type { Logger } from '../../../infrastructure/logger/index.js';
 import { providerErrors } from '../../../infrastructure/telemetry/metrics.js';
 import { estimatedEta, fetchWithTimeout, haversineDistance } from '../map-provider.interface.js';
+import { OsmMapProvider } from './osm.provider.js';
 
 const CATALOG = 'https://catalog.api.2gis.com/3.0/items';
 const FIELDS = 'items.point,items.adm_div,items.address,items.full_address_name';
@@ -22,6 +23,7 @@ const ROUTING = 'https://routing.api.2gis.com/routing/7.0.0/global';
 
 interface DgisItem {
   id: string;
+  type?: string;
   name: string;
   full_name?: string;
   full_address_name?: string;
@@ -41,12 +43,16 @@ interface DgisCatalogBody {
  */
 export class DgisMapProvider implements MapProvider {
   readonly id = '2gis';
+  /** Names the spots 2GIS draws but has no addresses for: Urgench is one whole such city. */
+  private readonly osm: OsmMapProvider;
 
   constructor(
     private readonly config: MapsConfig,
     private readonly logger: Logger,
     private readonly apiKey: string,
-  ) {}
+  ) {
+    this.osm = new OsmMapProvider(config, logger);
+  }
 
   /**
    * The catalog answers HTTP 200 even to a wrong or expired key: the real status is `meta.code`.
@@ -102,13 +108,27 @@ export class DgisMapProvider implements MapProvider {
     return (await this.search(query, near)).flatMap(toGeocodeResult);
   }
 
+  /** Where a courier can go: a house, else its street. Never a district, a square or a «Pavilion». */
   async reverseGeocode(point: LatLng): Promise<GeocodeResult | null> {
     const items = await this.catalog(
       '/geocode',
-      { lat: String(point.lat), lon: String(point.lng), radius: '200' },
+      {
+        lat: String(point.lat),
+        lon: String(point.lng),
+        radius: '200',
+        type: 'building,street',
+      },
       'reverse_geocode',
     );
-    return items.flatMap(toGeocodeResult)[0] ?? null;
+    // Nearest first. A building without a street address of its own is «Object» or «Entrance».
+    const best =
+      items.find((item) => item.type === 'building' && item.address_name !== undefined) ??
+      items.find((item) => item.type === 'street');
+    const found = best === undefined ? undefined : toGeocodeResult(best)[0];
+    if (found !== undefined) return found;
+
+    const known = await this.osm.reverseGeocode(point);
+    return known?.components.street === undefined ? null : known;
   }
 
   async autocomplete(query: string, near?: LatLng): Promise<AutocompleteSuggestion[]> {
