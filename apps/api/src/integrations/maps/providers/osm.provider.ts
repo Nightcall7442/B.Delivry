@@ -145,6 +145,7 @@ export class OsmMapProvider implements MapProvider {
       lon: String(point.lng),
       format: 'jsonv2',
       addressdetails: '1',
+      'accept-language': 'ru',
     });
 
     try {
@@ -155,7 +156,8 @@ export class OsmMapProvider implements MapProvider {
       );
       if (!response.ok) return null;
 
-      return toGeocodeResult((await response.json()) as NominatimPlace);
+      const place = (await response.json()) as NominatimPlace | { error: string };
+      return 'error' in place ? null : toGeocodeResult(place);
     } catch (error) {
       providerErrors.labels('osm', 'reverse_geocode').inc();
       return null;
@@ -176,16 +178,19 @@ export class OsmMapProvider implements MapProvider {
 
 function toGeocodeResult(place: NominatimPlace): GeocodeResult {
   const address = place.address ?? {};
+  const city = address.city ?? address.town ?? address.village;
 
   return {
     point: { lat: Number(place.lat), lng: Number(place.lon) },
-    formattedAddress: place.display_name,
+    // The full name runs on to the postcode and the country; a courier needs the street and house.
+    formattedAddress:
+      address.road === undefined
+        ? place.display_name
+        : [city, address.road, address.house_number].filter(Boolean).join(', '),
     components: {
       ...(address.country !== undefined ? { country: address.country } : {}),
       ...(address.state !== undefined ? { region: address.state } : {}),
-      ...((address.city ?? address.town ?? address.village)
-        ? { city: address.city ?? address.town ?? address.village }
-        : {}),
+      ...(city ? { city } : {}),
       ...(address.suburb !== undefined ? { district: address.suburb } : {}),
       ...(address.road !== undefined ? { street: address.road } : {}),
       ...(address.house_number !== undefined ? { house: address.house_number } : {}),
