@@ -3,6 +3,7 @@ import type {
   GeocodeQuery,
   GeocodeResultDto,
   GeoPlaceDto,
+  MapKeyDto,
   ResolveZoneQuery,
   ResolveZoneResultDto,
 } from '@bazar/types';
@@ -10,6 +11,7 @@ import type {
 import type { Http } from '../client.js';
 
 export const geoApi = (http: Http) => ({
+  mapKey: () => http.request<MapKeyDto>('GET', '/geo/map-key'),
   cities: () => http.request<GeoPlaceDto[]>('GET', '/geo/cities'),
   places: (query: { parentId?: string; level?: string } = {}) =>
     http.request<GeoPlaceDto[]>('GET', '/geo/places', { query }),

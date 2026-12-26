@@ -214,6 +214,7 @@ export const ru = {
   'address.apt': 'кв. {value}',
   'address.entrance': 'подъезд {value}',
   'address.saved': 'сохранённый адрес',
+  'address.found': 'Найденные адреса',
   'address.hint':
     'Передвиньте карту, чтобы поставить точку у подъезда. Квартиру и этаж укажете при оформлении.',
   'address.from': 'Откуда повезём',

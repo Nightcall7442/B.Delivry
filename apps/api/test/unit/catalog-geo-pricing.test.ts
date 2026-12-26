@@ -323,7 +323,7 @@ const status = async (
 describe('the routes keep their guards', () => {
   it('geo: reference data is public, zone writes are for geo:write', async () => {
     const app = await server(geoRoutes(everything), '/geo');
-    for (const url of ['/geo/cities', '/geo/places', `/geo/zones?cityId=${ID}`]) {
+    for (const url of ['/geo/cities', '/geo/map-key', '/geo/places', `/geo/zones?cityId=${ID}`]) {
       expect(await status(app, 'GET', url), url).toBe(200);
     }
     // The paid lookups need an account.

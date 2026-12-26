@@ -44,6 +44,11 @@ export interface GeocodeQuery {
   lng?: number;
 }
 
+/** The public key that draws the 2GIS map; null — the free map. */
+export interface MapKeyDto {
+  dgis: string | null;
+}
+
 export interface GeocodeResultDto {
   formattedAddress: string;
   point: LatLngDto;

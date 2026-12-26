@@ -8,9 +8,17 @@ import type { GeoService } from '../service/geo.service.js';
 import type { PlaceListQuery, UpdateZoneInput } from '../schemas/index.js';
 
 export class GeoController extends BaseController {
-  constructor(private readonly service: GeoService) {
+  constructor(
+    private readonly service: GeoService,
+    private readonly dgisMapKey: string | null = null,
+  ) {
     super();
   }
+
+  /** Which map the clients draw. Asked at run time, so a new key needs no new app build. */
+  mapKey = async (_request: FastifyRequest, reply: FastifyReply) => {
+    return this.ok(reply, { dgis: this.dgisMapKey });
+  };
 
   listPlaces = async (request: FastifyRequest, reply: FastifyReply) => {
     const { level, parentId } = query<PlaceListQuery>(request);

@@ -22,6 +22,7 @@ export function geoRoutes(controller: GeoController) {
     // Reference data is public: the customer app needs the city list before
     // anyone has signed in.
     app.get('/cities', controller.listCities);
+    app.get('/map-key', controller.mapKey);
     app.get(
       '/places',
       { preHandler: validate({ query: placeListQuerySchema }) },

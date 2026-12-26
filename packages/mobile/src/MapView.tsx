@@ -1,5 +1,6 @@
 /**
- * The map behind every screen: a WebView running Yandex Maps 3.0 when
+ * The map behind every screen: a WebView running 2GIS when the API hands out a
+ * map key (GET /geo/map-key), Yandex Maps 3.0 when
  * EXPO_PUBLIC_YANDEX_MAPS_API_KEY is set, MapLibre over free OpenFreeMap tiles
  * otherwise; on the web the same page in an iframe. The kraft-paper canvas
  * with the same tile markers is the last resort — a page that fails to boot.
@@ -18,6 +19,7 @@ import { PanResponder, Platform, StyleSheet, View, useWindowDimensions } from 'r
 import Svg, { Circle, Defs, Pattern, Rect } from 'react-native-svg';
 import { WebView } from 'react-native-webview';
 
+import { api } from './api';
 import { Basket, Home, Scooter } from './Icons';
 import { useT } from './locale';
 import { Text } from './primitives';
@@ -46,6 +48,21 @@ export interface MapViewProps {
 }
 
 const API_KEY = process.env['EXPO_PUBLIC_YANDEX_MAPS_API_KEY'] ?? '';
+
+/** Asked once per launch; a failed or slow answer means the free map now and another try next time. */
+let dgisKey: string | null | undefined;
+async function askDgisKey(): Promise<string | null> {
+  if (dgisKey !== undefined) return dgisKey;
+  const answer = await Promise.race([
+    api()
+      .geo.mapKey()
+      .catch(() => undefined),
+    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 4_000)),
+  ]);
+  dgisKey = answer?.dgis;
+  return dgisKey ?? null;
+}
+
 /** One empty list for every render: a fresh `[]` re-sent the map on its way on each re-render. */
 const NO_MARKERS: readonly MapMarker[] = [];
 
@@ -60,7 +77,18 @@ export function MapView({
 }: MapViewProps) {
   const { height } = useWindowDimensions();
   const [webFailed, setWebFailed] = useState(false);
+  const [key, setKey] = useState<string | null | undefined>(dgisKey);
   const common = { center, zoom, markers, onMoveEnd, interactive };
+
+  useEffect(() => {
+    let current = true;
+    void askDgisKey().then((asked) => {
+      if (current) setKey(asked);
+    });
+    return () => {
+      current = false;
+    };
+  }, []);
 
   return (
     <View
@@ -68,8 +96,8 @@ export function MapView({
     >
       {webFailed ? (
         <FallbackMap {...common} />
-      ) : (
-        <WebMap {...common} onFail={() => setWebFailed(true)} />
+      ) : key === undefined ? null : (
+        <WebMap key={key} {...common} dgis={key} onFail={() => setWebFailed(true)} />
       )}
       {pin ? (
         <View style={[s.centrePin, anchor('home', true)]}>
@@ -92,14 +120,15 @@ function WebMap({
   markers,
   onMoveEnd,
   interactive,
+  dgis,
   onFail,
-}: RendererProps & { onFail: () => void }) {
+}: RendererProps & { dgis: string | null; onFail: () => void }) {
   // The class is the component, not the thing on screen: react-native-webview 13.16.2 resolves
   // `WebView` as a type to its own generic default, which makes the element's props `never`.
   const ref = useRef<ComponentRef<typeof WebView>>(null);
   const frame = useRef<HTMLIFrameElement | null>(null);
   const ready = useRef(false);
-  const html = useMemo(() => mapHtml(API_KEY), []);
+  const html = useMemo(() => mapHtml(API_KEY, 'ru_RU', dgis), [dgis]);
 
   const state: MapState = useMemo(
     () => ({

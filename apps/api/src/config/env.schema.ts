@@ -113,6 +113,9 @@ export const envSchema = z
     GOOGLE_MAPS_API_KEY: z.string().optional(),
     YANDEX_MAPS_API_KEY: z.string().optional(),
     DGIS_API_KEY: z.string().optional(),
+    // Draws the 2GIS map on the site and in the apps, which read it from GET /geo/map-key. It is
+    // public there by nature, unlike DGIS_API_KEY, which stays on the server. Unset: the free map.
+    DGIS_MAP_KEY: z.string().trim().optional(),
     OSRM_BASE_URL: z.string().url().default('http://localhost:5000'),
 
     // ---------------------------------------------------------------- PAYMENTS
